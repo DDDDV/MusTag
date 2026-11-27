@@ -546,15 +546,27 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func identify(_ ids: Set<UUID>, automaticallyApply: Bool = false) {
+    func identify(_ ids: Set<UUID>, automaticallyApply: Bool = false, skipScrapedOrComplete: Bool = false) {
         guard !isWorking else { return }
+        let targets = documents.filter { ids.contains($0.id) }
+        guard !targets.isEmpty else { return }
+        let items = skipScrapedOrComplete ? targets.filter { !$0.isScrapedOrComplete } : targets
+        let skipped = targets.count - items.count
+        let skippedSummary = L10n.text("Skipped (complete tags or already scraped): \(skipped)",
+                                       "已跳过（标签完整或已刮削）：\(skipped)")
+        guard !items.isEmpty else {
+            completedCount = 0
+            totalCount = 0
+            notice = skippedSummary + "\n" + L10n.text(
+                "No tracks need matching. To re-match a track, open its details.",
+                "没有未刮削或刮削失败的歌曲。如需重新匹配单首歌曲，请进入该歌曲详情页。")
+            return
+        }
         guard recognitionProvider != .acoustID || hasAPIKey else {
             settingsNavigationPath = NavigationPath()
             selectedTab = .settings
             return
         }
-        let items = documents.filter { ids.contains($0.id) }
-        guard !items.isEmpty else { return }
         guard begin(L10n.text("Identifying", "正在识别"), total: items.count) else { return }
         let key = apiKey
         let provider = recognitionProvider
@@ -613,6 +625,7 @@ final class AppModel: ObservableObject {
                     L10n.text("No match: \(unmatched)", "未找到匹配：\(unmatched)"),
                     L10n.text("Failed: \(failures.count)", "处理失败：\(failures.count)")
                 ]
+                if skipped > 0 { lines.append(skippedSummary) }
                 if detailWarnings > 0 {
                     lines.append(L10n.text("Metadata or cover notices: \(detailWarnings)", "补全或封面提示：\(detailWarnings)"))
                 }
