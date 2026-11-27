@@ -62,11 +62,6 @@ enum ReviewFilter: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-struct ReviewArtworkPair {
-    let original: AudioArtwork?
-    let draft: AudioArtwork?
-}
-
 struct ReviewItem: Identifiable, Equatable, Sendable {
     let id: UUID
     let fileName: String
@@ -75,10 +70,8 @@ struct ReviewItem: Identifiable, Equatable, Sendable {
     let displayTitle: String
     let fieldDiffs: [ReviewFieldDiff]
     let hasArtworkChange: Bool
-    let originalArtworkKey: ArtworkCacheKey?
-    let draftArtworkKey: ArtworkCacheKey?
-    let originalArtworkBytes: Int?
-    let draftArtworkBytes: Int?
+    let originalArtwork: ArtworkReference?
+    let draftArtwork: ArtworkReference?
     let draftShazamAttribution: ShazamAttribution?
     let originalShazamAttribution: ShazamAttribution?
     let addedCount: Int
@@ -87,11 +80,11 @@ struct ReviewItem: Identifiable, Equatable, Sendable {
     let searchIndex: String
 
     var hasOverwrite: Bool {
-        modifiedCount > 0 || clearedCount > 0 || (hasArtworkChange && originalArtworkKey != nil)
+        modifiedCount > 0 || clearedCount > 0 || (hasArtworkChange && originalArtwork != nil)
     }
 
     var isAdditionsOnly: Bool {
-        !hasOverwrite && (addedCount > 0 || (hasArtworkChange && originalArtworkKey == nil))
+        !hasOverwrite && (addedCount > 0 || (hasArtworkChange && originalArtwork == nil))
     }
 
     var totalChangeCount: Int {
@@ -117,16 +110,7 @@ struct ReviewItem: Identifiable, Equatable, Sendable {
             }
         }
 
-        let originalKey = document.originalArtwork.flatMap { $0.data.isEmpty ? nil : ArtworkCacheKey(data: $0.data) }
-        let draftKey = document.draftArtwork.flatMap { $0.data.isEmpty ? nil : ArtworkCacheKey(data: $0.data) }
-        let artworkChanged: Bool
-        if originalKey == nil && draftKey == nil {
-            artworkChanged = false
-        } else if originalKey != draftKey {
-            artworkChanged = true
-        } else {
-            artworkChanged = document.hasArtworkChanges
-        }
+        let artworkChanged = document.hasArtworkChanges
 
         guard !diffs.isEmpty || artworkChanged else { return nil }
 
@@ -157,10 +141,8 @@ struct ReviewItem: Identifiable, Equatable, Sendable {
         self.displayTitle = title
         self.fieldDiffs = diffs
         self.hasArtworkChange = artworkChanged
-        self.originalArtworkKey = originalKey
-        self.draftArtworkKey = draftKey
-        self.originalArtworkBytes = document.originalArtwork?.data.count
-        self.draftArtworkBytes = document.draftArtwork?.data.count
+        self.originalArtwork = document.originalArtwork
+        self.draftArtwork = document.draftArtwork
         self.draftShazamAttribution = document.draftShazamAttribution
         self.originalShazamAttribution = document.originalShazamAttribution
         self.addedCount = added
@@ -280,7 +262,6 @@ struct ReviewSheet: View {
     private static let inlineSearchThreshold = 5
 
     @State private var cachedSnapshot: ReviewSnapshot?
-    @State private var artworkMap: [UUID: ReviewArtworkPair] = [:]
     @State private var excludedIDs: Set<UUID> = []
     @State private var expandedIDs: Set<UUID> = []
     @State private var activeFilter: ReviewFilter = .all
@@ -595,11 +576,9 @@ struct ReviewSheet: View {
         ForEach(items) { item in
             let isExpanded = !isBatch || expandedIDs.contains(item.id)
             let isSelected = !excludedIDs.contains(item.id)
-            let artworks = resolveArtwork(for: item.id)
 
             ReviewItemCard(
                 item: item,
-                artworks: artworks,
                 isBatch: isBatch,
                 isSelected: isSelected,
                 isExpanded: isExpanded,
@@ -814,14 +793,7 @@ struct ReviewSheet: View {
         let built = ReviewSnapshot(documents: sourceDocuments, targetIDs: documentIDs)
         let retainedIDs = Set(built.items.map(\.id))
 
-        var map: [UUID: ReviewArtworkPair] = [:]
-        map.reserveCapacity(built.items.count)
-        for document in sourceDocuments where retainedIDs.contains(document.id) {
-            map[document.id] = ReviewArtworkPair(original: document.originalArtwork, draft: document.draftArtwork)
-        }
-
         cachedSnapshot = built
-        artworkMap = map
         excludedIDs.formIntersection(retainedIDs)
         expandedIDs.formIntersection(retainedIDs)
 
@@ -839,13 +811,6 @@ struct ReviewSheet: View {
         }
     }
 
-    private func resolveArtwork(for id: UUID) -> ReviewArtworkPair {
-        if let pair = artworkMap[id] { return pair }
-        if let doc = model.document(id) {
-            return ReviewArtworkPair(original: doc.originalArtwork, draft: doc.draftArtwork)
-        }
-        return ReviewArtworkPair(original: nil, draft: nil)
-    }
 }
 
 // MARK: - Summary Strip & Search
@@ -1018,7 +983,6 @@ private struct BackupInformation: ViewModifier {
 
 private struct ReviewItemCard: View, Equatable {
     let item: ReviewItem
-    let artworks: ReviewArtworkPair
     let isBatch: Bool
     let isSelected: Bool
     let isExpanded: Bool
@@ -1238,10 +1202,9 @@ private struct ReviewItemCard: View, Equatable {
     }
 
     private var headerThumbnail: some View {
-        let displayedArtwork = artworks.draft ?? artworks.original
-        let displayedKey = item.draftArtworkKey ?? item.originalArtworkKey
+        let displayedArtwork = item.draftArtwork ?? item.originalArtwork
         return ZStack(alignment: .bottomTrailing) {
-            ArtworkImage(artwork: displayedArtwork, maximumPixelSize: 114, cacheKey: displayedKey)
+            ArtworkImage(artwork: displayedArtwork, maximumPixelSize: 114)
                 .frame(width: 38, height: 38)
                 .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .overlay {
@@ -1299,7 +1262,7 @@ private struct ReviewItemCard: View, Equatable {
                     HStack(spacing: 3) {
                         Image(systemName: "photo.fill")
                             .font(.system(size: 9))
-                        Text(item.originalArtworkKey == nil
+                        Text(item.originalArtwork == nil
                              ? L10n.text("New cover", "新增封面")
                              : L10n.text("Replace cover", "替换封面"))
                     }
@@ -1351,15 +1314,14 @@ private struct ReviewItemCard: View, Equatable {
         HStack(alignment: .top, spacing: 8) {
             VStack(spacing: 4) {
                 ArtworkPreviewButton(
-                    artwork: artworks.original,
+                    artwork: item.originalArtwork,
                     size: 58,
                     cornerRadius: 9,
-                    cacheKey: item.originalArtworkKey,
                     label: L10n.text("Preview original cover", "预览原封面")
                 )
                 .accessibilityIdentifier("originalArtworkPreview")
 
-                Text(item.originalArtworkKey == nil
+                Text(item.originalArtwork == nil
                      ? L10n.text("No original cover", "原文件无封面")
                      : L10n.text("Original", "原封面"))
                     .font(.caption2)
@@ -1377,10 +1339,9 @@ private struct ReviewItemCard: View, Equatable {
 
             VStack(spacing: 4) {
                 ArtworkPreviewButton(
-                    artwork: artworks.draft,
+                    artwork: item.draftArtwork,
                     size: 58,
                     cornerRadius: 9,
-                    cacheKey: item.draftArtworkKey,
                     label: L10n.text("Preview new cover", "预览新封面")
                 )
                 .accessibilityIdentifier("draftArtworkPreview")
@@ -1397,7 +1358,7 @@ private struct ReviewItemCard: View, Equatable {
 
     private var coverDescription: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(item.originalArtworkKey == nil
+            Text(item.originalArtwork == nil
                  ? L10n.text("Embed cover", "嵌入新封面")
                  : L10n.text("Replace cover", "替换封面"))
                 .font(.caption.weight(.semibold))
@@ -1431,9 +1392,9 @@ private struct ReviewItemCard: View, Equatable {
     }
 
     private var artworkSizeCaption: String? {
-        guard let draftBytes = item.draftArtworkBytes, draftBytes > 0 else { return nil }
+        guard let draftBytes = item.draftArtwork?.byteCount, draftBytes > 0 else { return nil }
         let draftSize = ByteCountFormatter.string(fromByteCount: Int64(draftBytes), countStyle: .file)
-        if let originalBytes = item.originalArtworkBytes, originalBytes > 0 {
+        if let originalBytes = item.originalArtwork?.byteCount, originalBytes > 0 {
             let originalSize = ByteCountFormatter.string(fromByteCount: Int64(originalBytes), countStyle: .file)
             return "\(originalSize) → \(draftSize)"
         }

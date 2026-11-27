@@ -49,8 +49,8 @@ struct AudioDocument: Identifiable, Codable, Sendable {
     var duration: Double
     var error: String?
     var sourceHash: String = ""
-    var originalArtwork: AudioArtwork? = nil
-    var draftArtwork: AudioArtwork? = nil
+    var originalArtwork: ArtworkReference? = nil
+    var draftArtwork: ArtworkReference? = nil
     // Missing on pre-artwork library entries; populated on their first refresh.
     var artworkVersion: Int? = 1
     // Missing on older entries and empty for individually imported files.
@@ -75,7 +75,7 @@ struct AudioDocument: Identifiable, Codable, Sendable {
     }
     var isScraped: Bool { effectiveScrapeStatus == .matched }
     var hasCompleteMetadata: Bool {
-        missingTagFields.isEmpty && !(draftArtwork?.data.isEmpty ?? true)
+        missingTagFields.isEmpty && (draftArtwork?.byteCount ?? 0) > 0
     }
     // Complete imported metadata belongs in the same group without claiming
     // that a recognition service has processed the file.
@@ -87,7 +87,7 @@ struct AudioDocument: Identifiable, Codable, Sendable {
     }
     var isMissingArtwork: Bool {
         // A legacy entry's cover is unknown until its first successful refresh.
-        artworkVersion != nil && (draftArtwork?.data.isEmpty ?? true)
+        artworkVersion != nil && (draftArtwork?.byteCount ?? 0) == 0
     }
 }
 
@@ -288,5 +288,50 @@ enum L10n {
     }
     static func text(_ english: String, _ chinese: String) -> String {
         isChinese ? chinese : english
+    }
+}
+
+/// Built once for a library snapshot. Keep the persisted ordering in every scope.
+struct LibraryGroup {
+    var documents: [AudioDocument] = []
+    var ids: Set<UUID> = []
+    var changedIDs: [UUID] = []
+    var pending: [AudioDocument] = []
+    var completed: [AudioDocument] = []
+
+    mutating func append(_ document: AudioDocument, complete: Bool, changed: Bool) {
+        documents.append(document)
+        ids.insert(document.id)
+        if changed { changedIDs.append(document.id) }
+        if complete { completed.append(document) } else { pending.append(document) }
+    }
+}
+
+struct LibraryGroups {
+    var byFolder: [String: LibraryGroup] = [:]
+    var standalone = LibraryGroup()
+    var ids: Set<UUID> = []
+    var changedIDs: [UUID] = []
+    var folderIDs: Set<String> = []
+    var nameCounts: [String: Int] = [:]
+
+    init(_ library: AudioLibrary) {
+        for folder in library.folders {
+            folderIDs.insert(folder.id)
+            nameCounts[folder.name, default: 0] += 1
+        }
+        for document in library.documents {
+            let changed = document.hasChanges
+            let complete = document.isScrapedOrComplete
+            ids.insert(document.id)
+            if changed { changedIDs.append(document.id) }
+            if let folders = document.importFolderIDs, !folders.isEmpty {
+                for id in folders {
+                    byFolder[id, default: LibraryGroup()].append(document, complete: complete, changed: changed)
+                }
+            } else {
+                standalone.append(document, complete: complete, changed: changed)
+            }
+        }
     }
 }

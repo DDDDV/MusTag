@@ -20,6 +20,7 @@
 		0A8676BF46B1D4DA4399D28A /* id3v2header.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 3DA05713B13FBFF1688F27C3 /* id3v2header.cpp */; };
 		0B53F145E6DBA2AAB57F0AB7 /* ebmlstringelement.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 1540DB613F159CF22FA880D1 /* ebmlstringelement.cpp */; };
 		0C42523C6C276778F3449C5E /* matroskatag.cpp in Sources */ = {isa = PBXBuildFile; fileRef = CD0DAC016BC89D9F9364E2A5 /* matroskatag.cpp */; };
+		0C81453152E73F1FE86DEFCF /* LibraryIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0CBA7BEF06C8019612986806 /* LibraryIndex.swift */; };
 		0C9869F68358DCD46B37DCFD /* trueaudiofile.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 51E3CDC465FCDCB63F847FCD /* trueaudiofile.cpp */; };
 		0D2982D1AFB216C72D9C1A90 /* NativeAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1669584EDD2F27F9BC173519 /* NativeAudio.swift */; };
 		0DFE67E6EC31D7234622E4F2 /* apefile.cpp in Sources */ = {isa = PBXBuildFile; fileRef = DAA59B5041B8DE7D31CCE423 /* apefile.cpp */; };
@@ -282,6 +283,7 @@
 		0836C3FC1B9F593C9EBBBAEF /* MusTagUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = MusTagUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		09875760E2453A79350D7380 /* mp4item.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = mp4item.cpp; sourceTree = "<group>"; };
 		0AED8F8F3E85670B7F9EC4CE /* opusfile.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = opusfile.cpp; sourceTree = "<group>"; };
+		0CBA7BEF06C8019612986806 /* LibraryIndex.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryIndex.swift; sourceTree = "<group>"; };
 		0D80FE4FF9623305058810A9 /* ebmlmasterelement.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ebmlmasterelement.cpp; sourceTree = "<group>"; };
 		0E5A0DBB261EC23B41C9B0B5 /* CoverArtServiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoverArtServiceTests.swift; sourceTree = "<group>"; };
 		11CAB0CB0753C81926470C1B /* ConnectionDownloadTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionDownloadTests.swift; sourceTree = "<group>"; };
@@ -885,6 +887,7 @@
 				EC2740A34C7C2A10266ACDC2 /* ConnectionStore.swift */,
 				709F04E888C53C79B6CE88BB /* CoverArtService.swift */,
 				D551D50A36D7582B6F8379A7 /* CoverArtUITestSupport.swift */,
+				0CBA7BEF06C8019612986806 /* LibraryIndex.swift */,
 				3FD0C5696E0ACB3D35A88A4E /* LocalLibraryAccess.swift */,
 				52FCF17EB854482C14D31D07 /* MusicRecognitionService.swift */,
 				1669584EDD2F27F9BC173519 /* NativeAudio.swift */,
@@ -1361,6 +1364,7 @@
 				DF9FD25832565875D5C162FD /* CoverArtUITestSupport.swift in Sources */,
 				8A04EA1AAC24930400EB352D /* FTPFileProvider.swift in Sources */,
 				EDD9CB70168FD24C320EF9EF /* GenreLocalization.swift in Sources */,
+				0C81453152E73F1FE86DEFCF /* LibraryIndex.swift in Sources */,
 				7E157D4874CEAAC06DD7AC0A /* LibraryView.swift in Sources */,
 				5167545473A5FF444DCAD1FE /* LocalDeletionView.swift in Sources */,
 				74D5E676A187DD12AF23A644 /* LocalFileDeletion.swift in Sources */,

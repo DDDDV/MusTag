@@ -14,6 +14,71 @@ final class AudioFileStoreTests: XCTestCase {
         if let root { try? FileManager.default.removeItem(at: root) }
     }
 
+    func testStartupUsesLexicalPathsAndOperationsRevalidateOwnership() async throws {
+        let state = root.appendingPathComponent("State")
+        let store = makeStore()
+        let song = try fixture()
+        var doc = try await firstDocument(song, store: store)
+        let owned = doc.url
+        doc.url = URL(fileURLWithPath: "/old-container/Music/song.mp3")
+        doc.bookmark = Data([1, 2, 3])
+        try await store.persistDocuments([doc])
+        // A migrated library must not consult an unrelated import map.
+        try Data("{broken".utf8).write(to: state.appendingPathComponent("imports.json"))
+        let parent = owned.deletingLastPathComponent()
+        let moved = root.appendingPathComponent("Outside")
+        try FileManager.default.moveItem(at: parent, to: moved)
+        try FileManager.default.createSymbolicLink(at: parent, withDestinationURL: moved)
+        let library = try await store.loadLibrary()
+        let loaded = try XCTUnwrap(library.documents.first)
+        XCTAssertEqual(loaded.url, owned)
+        XCTAssertNil(loaded.bookmark)
+        XCTAssertNil(loaded.error, "Startup must not follow or inspect the audio file")
+        do {
+            _ = try await store.recognitionURL(loaded)
+            XCTFail("Recognition must not read audio through a symlink")
+        } catch { }
+        for invalidPath in ["", "/absolute", "folder//name", "folder/", ".", "../song", "folder/./song", "song\0name"] {
+            doc.libraryRelativePath = invalidPath
+            try await store.persistDocuments([doc])
+            do {
+                _ = try await store.loadLibrary()
+                XCTFail("Invalid relative path was accepted")
+            } catch { }
+        }
+    }
+
+    func testFailedInlineArrayMigrationKeepsIndexAndRetryPreservesDraftOnlyCover() async throws {
+        let store = makeStore()
+        let doc = try await firstDocument(fixture(), store: store)
+        let original = AudioArtwork(data: Data("first cover".utf8), mimeType: "image/png")
+        let draft = AudioArtwork(data: Data("pending cover".utf8), mimeType: "image/jpeg")
+        let index = root.appendingPathComponent("State/documents.json")
+        var row = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(doc)) as? [String: Any])
+        row["originalArtwork"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(original))
+        row["draftArtwork"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(draft))
+        let legacy = try JSONSerialization.data(withJSONObject: [row])
+        try legacy.write(to: index)
+        let covers = root.appendingPathComponent("State/Artworks")
+        try FileManager.default.createDirectory(at: covers, withIntermediateDirectories: true)
+        let conflicting = covers.appendingPathComponent(ArtworkReference(draft).digest)
+        try Data("corrupt blob".utf8).write(to: conflicting)
+        do {
+            _ = try await store.loadLibrary()
+            XCTFail("An unverified cover must never replace the inline bytes in the index")
+        } catch { }
+        XCTAssertEqual(try Data(contentsOf: index), legacy)
+        try FileManager.default.removeItem(at: conflicting)
+        let migrated = try await store.loadLibrary()
+        let loaded = try XCTUnwrap(migrated.documents.first)
+        XCTAssertEqual(loaded.id, doc.id)
+        let recoveredOriginal = try await store.readArtwork(XCTUnwrap(loaded.originalArtwork))
+        let recoveredDraft = try await store.readArtwork(XCTUnwrap(loaded.draftArtwork))
+        XCTAssertEqual(recoveredOriginal, original)
+        XCTAssertEqual(recoveredDraft, draft)
+        XCTAssertTrue(loaded.hasArtworkChanges)
+    }
+
     func testDirectoryImportSkipsUnsupportedAndDoesNotDuplicatePaths() async throws {
         let album = root.appendingPathComponent("Album", isDirectory: true)
         try FileManager.default.createDirectory(at: album, withIntermediateDirectories: true)
@@ -221,21 +286,21 @@ final class AudioFileStoreTests: XCTestCase {
         let bytes = try Data(contentsOf: song)
         let store = makeStore()
         var document = try await firstDocument(song, store: store)
-        XCTAssertEqual(document.originalArtwork, original)
-        document.draftArtwork = replacement
+        XCTAssertEqual(document.originalArtwork, ArtworkReference(original))
+        document.draftArtwork = try await store.storeArtwork(replacement)
         XCTAssertTrue(document.hasChanges)
         try await store.persistDocuments([document])
         let loaded = try await makeStore().loadDocuments()
-        XCTAssertEqual(loaded[0].draftArtwork, replacement)
+        XCTAssertEqual(loaded[0].draftArtwork, ArtworkReference(replacement))
         XCTAssertEqual(try Data(contentsOf: song), bytes, "A persisted draft must not write the audio file")
         let (saved, backup) = try await store.save(loaded[0])
         XCTAssertFalse(saved.hasChanges)
-        XCTAssertEqual(saved.originalArtwork, replacement)
+        XCTAssertEqual(saved.originalArtwork, ArtworkReference(replacement))
         XCTAssertEqual(try FixtureCodec().read(from: saved.url).artwork, replacement)
         XCTAssertEqual(try Data(contentsOf: song), bytes)
         try assertMetadataBackup(backup)
         let restored = try await store.restore(backup)
-        XCTAssertEqual(restored.draftArtwork, original)
+        XCTAssertEqual(restored.draftArtwork, ArtworkReference(original))
         XCTAssertFalse(restored.hasChanges)
         XCTAssertEqual(try Data(contentsOf: song), bytes)
     }
@@ -245,7 +310,7 @@ final class AudioFileStoreTests: XCTestCase {
         let bytes = try Data(contentsOf: song)
         let store = makeStore(codec: FixtureCodec(ignoreArtwork: true))
         var document = try await firstDocument(song, store: store)
-        document.draftArtwork = AudioArtwork(data: Data("cover".utf8), mimeType: "image/png")
+        document.draftArtwork = try await store.storeArtwork(AudioArtwork(data: Data("cover".utf8), mimeType: "image/png"))
         do {
             _ = try await store.save(document)
             XCTFail("A writer dropping the requested cover must be rejected")
@@ -283,8 +348,8 @@ final class AudioFileStoreTests: XCTestCase {
         document.artworkVersion = nil
         try await store.persistDocuments([document])
         let loaded = try await makeStore().loadDocuments()
-        XCTAssertEqual(loaded[0].originalArtwork, artwork)
-        XCTAssertEqual(loaded[0].draftArtwork, artwork)
+        XCTAssertEqual(loaded[0].originalArtwork, ArtworkReference(artwork))
+        XCTAssertEqual(loaded[0].draftArtwork, ArtworkReference(artwork))
         XCTAssertEqual(loaded[0].draft.title, "Pending text")
         XCTAssertFalse(loaded[0].hasArtworkChanges)
     }
@@ -297,12 +362,12 @@ final class AudioFileStoreTests: XCTestCase {
         let store = makeStore()
         var document = try await firstDocument(song, store: store)
         document.originalArtwork = nil
-        document.draftArtwork = downloaded
+        document.draftArtwork = try await store.storeArtwork(downloaded)
         document.artworkVersion = nil
         try await store.persistDocuments([document])
         let loaded = try await makeStore().loadDocuments()
-        XCTAssertEqual(loaded[0].originalArtwork, original)
-        XCTAssertEqual(loaded[0].draftArtwork, downloaded)
+        XCTAssertEqual(loaded[0].originalArtwork, ArtworkReference(original))
+        XCTAssertEqual(loaded[0].draftArtwork, ArtworkReference(downloaded))
     }
 
     func testSavePreservesAudioAndBackupThenUndoRestoresExactOriginal() async throws {

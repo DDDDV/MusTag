@@ -28,23 +28,28 @@ private struct LibraryContentsView: View {
         if let folder { return model.documents(in: folder) }
         return model.documents
     }
-    private var visibleDocuments: [AudioDocument] {
-        folder == nil ? model.standaloneDocuments : scopeDocuments
+    private var group: LibraryGroup {
+        if let folder { return model.groups.byFolder[folder.id] ?? LibraryGroup() }
+        return model.groups.standalone
     }
-    private var scopeIDs: Set<UUID> { Set(scopeDocuments.map(\.id)) }
-    private var scopeFolderIDs: Set<String> { folder == nil ? Set(model.folders.map(\.id)) : [] }
+    private var scopeIDs: Set<UUID> { folder == nil ? model.groups.ids : group.ids }
+    private var scopeFolderIDs: Set<String> { folder == nil ? model.groups.folderIDs : [] }
     private var targetIDs: Set<UUID> {
         guard selecting else { return scopeIDs }
-        let folderFiles = model.documents.filter { !($0.importFolderIDs ?? []).isDisjoint(with: selectedFolders) }
-        return selected.union(folderFiles.map(\.id)).intersection(scopeIDs)
+        var ids = selected
+        for id in selectedFolders { ids.formUnion(model.groups.byFolder[id]?.ids ?? []) }
+        return ids.intersection(scopeIDs)
     }
     private var allSelected: Bool { targetIDs == scopeIDs && selectedFolders == scopeFolderIDs }
     private var changedTargetIDs: [UUID] {
+        let changed = folder == nil ? model.groups.changedIDs : group.changedIDs
+        guard selecting else { return changed }
         let targets = targetIDs
-        return scopeDocuments.filter { targets.contains($0.id) && $0.hasChanges }.map(\.id)
+        return changed.filter(targets.contains)
     }
     private var isEmpty: Bool {
-        folder == nil ? model.documents.isEmpty && model.folders.isEmpty : scopeDocuments.isEmpty
+        guard model.libraryLoadState == .ready else { return false }
+        return folder == nil ? model.documents.isEmpty && model.folders.isEmpty : scopeDocuments.isEmpty
     }
     private var showsWelcome: Bool { folder == nil && isEmpty }
 
@@ -78,7 +83,21 @@ private struct LibraryContentsView: View {
                             }
                         }
                     }
-                    groupedAudioSections
+                    if let directory = model.startupDirectory {
+                        if folder != nil || directory.standalone.files > 0 {
+                            Section {
+                                ProgressView(L10n.text("Loading tracks…", "正在读取曲目…"))
+                                    .accessibilityIdentifier("folderDetailsLoading")
+                            } header: {
+                                if folder == nil {
+                                    let count = directory.standalone.files
+                                    Text(L10n.text("Individual files · \(count)", "独立文件 · \(count)"))
+                                }
+                            }
+                        }
+                    } else {
+                        groupedAudioSections
+                    }
                 }
                 .listStyle(.insetGrouped)
             }
@@ -90,7 +109,7 @@ private struct LibraryContentsView: View {
                 welcomeBrandItem
             } else {
                 ToolbarItem(placement: folder == nil ? .topBarLeading : .topBarTrailing) {
-                    if !scopeDocuments.isEmpty || !scopeFolderIDs.isEmpty {
+                    if model.libraryLoadState == .ready && (!scopeDocuments.isEmpty || !scopeFolderIDs.isEmpty) {
                         Button(selecting ? L10n.text("Done", "完成") : L10n.text("Select", "选择")) {
                             selecting.toggle()
                             selected = []
@@ -102,7 +121,7 @@ private struct LibraryContentsView: View {
                 }
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if folder == nil, !isEmpty {
+                if folder == nil, !isEmpty, model.libraryLoadState == .ready {
                     addButton.disabled(model.isWorking)
                 }
             }
@@ -110,7 +129,7 @@ private struct LibraryContentsView: View {
         .safeAreaInset(edge: .bottom) {
             if model.isWorking {
                 OperationFooter()
-            } else if !scopeDocuments.isEmpty || (selecting && !scopeFolderIDs.isEmpty) {
+            } else if model.libraryLoadState == .ready && (!scopeDocuments.isEmpty || (selecting && !scopeFolderIDs.isEmpty)) {
                 batchActions
             }
         }
@@ -150,9 +169,8 @@ private struct LibraryContentsView: View {
 
     @ViewBuilder
     private var groupedAudioSections: some View {
-        let documents = visibleDocuments
-        let pending = documents.filter { !$0.isScrapedOrComplete }
-        let completed = documents.filter(\.isScrapedOrComplete)
+        let pending = group.pending
+        let completed = group.completed
         if !pending.isEmpty {
             audioSection(pending, isCompleted: false)
         }
@@ -228,9 +246,12 @@ private struct LibraryContentsView: View {
     }
 
     private func folderRow(_ folder: AudioFolder) -> some View {
-        let documents = model.documents(in: folder)
-        let ids = Set(documents.map(\.id))
-        let selectedCount = targetIDs.intersection(ids).count
+        let group = model.groups.byFolder[folder.id]
+        let counts = model.startupDirectory?.counts[folder.id]
+        let count = counts?.files ?? group?.documents.count ?? 0
+        let changedCount = counts?.changes ?? group?.changedIDs.count ?? 0
+        let ids = group?.ids ?? []
+        let selectedCount = selecting ? targetIDs.intersection(ids).count : 0
         let folderSelected = selectedFolders.contains(folder.id)
         return HStack(spacing: 12) {
             if selecting {
@@ -265,17 +286,16 @@ private struct LibraryContentsView: View {
                             .font(.body.weight(.medium))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
-                        Text(L10n.text("\(documents.count) audio files", "\(documents.count) 个音频文件"))
+                        Text(L10n.text("\(count) audio files", "\(count) 个音频文件"))
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
-                        if model.folders.filter({ $0.name == folder.name }).count > 1 {
+                        if (model.groups.nameCounts[folder.name] ?? 0) > 1 {
                             Text(folder.url.deletingLastPathComponent().path)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                         }
-                        let changedCount = documents.filter(\.hasChanges).count
                         if changedCount > 0 {
                             Text(L10n.text("\(changedCount) changes to review", "\(changedCount) 个文件有待确认的修改"))
                                 .font(.caption)
@@ -288,7 +308,7 @@ private struct LibraryContentsView: View {
             .accessibilityIdentifier("folderRow_\(folder.name)")
         }
         .swipeActions(allowsFullSwipe: false) {
-            if !selecting {
+            if !selecting, model.libraryLoadState == .ready {
                 Button(role: .destructive) { model.prepareDeletion(folderIDs: [folder.id]) } label: {
                     Label(L10n.text("Delete local folder", "删除本地文件夹"), systemImage: "trash")
                 }
@@ -297,7 +317,7 @@ private struct LibraryContentsView: View {
             }
         }
         .contextMenu {
-            if !selecting {
+            if !selecting, model.libraryLoadState == .ready {
                 Button(role: .destructive) { model.prepareDeletion(folderIDs: [folder.id]) } label: {
                     Label(L10n.text("Delete local folder", "删除本地文件夹"), systemImage: "trash")
                 }

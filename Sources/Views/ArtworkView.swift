@@ -1,45 +1,6 @@
 import ImageIO
 import SwiftUI
 
-/// Lightweight identity key for artwork caching without comparing entire image buffers on every SwiftUI diff pass.
-struct ArtworkCacheKey: Hashable, Sendable {
-    let byteCount: Int
-    let digest: UInt64
-
-    init(data: Data) {
-        self.byteCount = data.count
-        self.digest = Self.sampledHash(data)
-    }
-
-    /// Samples up to 4 KB across the head, middle, and tail of the buffer using FNV-1a
-    /// so hashing a multi-megabyte cover takes microseconds.
-    private static func sampledHash(_ data: Data) -> UInt64 {
-        var hash: UInt64 = 14_695_981_039_346_656_037
-        let count = data.count
-        hash ^= UInt64(count)
-        hash &*= 1_099_511_628_211
-        guard count > 0 else { return hash }
-
-        data.withUnsafeBytes { raw in
-            guard let bytes = raw.bindMemory(to: UInt8.self).baseAddress else { return }
-            let step = max(1, count / 1024)
-            var index = 0
-            while index < count {
-                hash ^= UInt64(bytes[index])
-                hash &*= 1_099_511_628_211
-                index += step
-            }
-            // Always mix in the last 64 bytes where progressive/EXIF trailers differ.
-            let tailStart = max(0, count - 64)
-            for tail in tailStart..<count {
-                hash ^= UInt64(bytes[tail])
-                hash &*= 1_099_511_628_211
-            }
-        }
-        return hash
-    }
-}
-
 /// Thread-safe, memory-bounded thumbnail cache so scrolling large lists never re-decodes artwork.
 final class ArtworkThumbnailCache: @unchecked Sendable {
     static let shared = ArtworkThumbnailCache()
@@ -51,32 +12,30 @@ final class ArtworkThumbnailCache: @unchecked Sendable {
         return cache
     }()
 
-    func image(for key: ArtworkCacheKey, maximumPixelSize: Int) -> CGImage? {
+    func image(for key: ArtworkReference, maximumPixelSize: Int) -> CGImage? {
         cache.object(forKey: Self.cacheKey(key, maximumPixelSize: maximumPixelSize))
     }
 
-    func store(_ image: CGImage, for key: ArtworkCacheKey, maximumPixelSize: Int) {
+    func store(_ image: CGImage, for key: ArtworkReference, maximumPixelSize: Int) {
         let cost = max(1, image.bytesPerRow * image.height)
         cache.setObject(image, forKey: Self.cacheKey(key, maximumPixelSize: maximumPixelSize), cost: cost)
     }
 
-    private static func cacheKey(_ key: ArtworkCacheKey, maximumPixelSize: Int) -> NSString {
+    private static func cacheKey(_ key: ArtworkReference, maximumPixelSize: Int) -> NSString {
         "\(key.byteCount)-\(key.digest)-\(maximumPixelSize)" as NSString
     }
 }
 
 /// Decode only the pixels needed for this view, including for embedded artwork.
 struct ArtworkImage: View {
-    let artwork: AudioArtwork?
+    let artwork: ArtworkReference?
     var maximumPixelSize = 600
-    var cacheKey: ArtworkCacheKey? = nil
+    @EnvironmentObject private var model: AppModel
     @State private var thumbnail: CGImage?
     @State private var loadedRequest: Request?
 
-    private var resolvedKey: ArtworkCacheKey? {
-        if let cacheKey { return cacheKey }
-        guard let data = artwork?.data, !data.isEmpty else { return nil }
-        return ArtworkCacheKey(data: data)
+    private var resolvedKey: ArtworkReference? {
+        return artwork.flatMap { $0.byteCount > 0 ? $0 : nil }
     }
 
     private var request: Request {
@@ -106,7 +65,7 @@ struct ArtworkImage: View {
         }
         .background(.indigo.opacity(0.06))
         .task(id: request) {
-            guard let key = request.key, let data = artwork?.data, !data.isEmpty else {
+            guard let key = request.key else {
                 thumbnail = nil
                 loadedRequest = request
                 return
@@ -119,6 +78,7 @@ struct ArtworkImage: View {
             thumbnail = nil
             loadedRequest = nil
             let size = maximumPixelSize
+            guard let data = try? await model.artworkBytes(key), !Task.isCancelled else { return }
             let result = await Task.detached(priority: .utility) {
                 Self.makeThumbnail(data: data, maximumPixelSize: size)
             }.value
@@ -133,7 +93,7 @@ struct ArtworkImage: View {
     }
 
     private struct Request: Equatable {
-        let key: ArtworkCacheKey?
+        let key: ArtworkReference?
         let maximumPixelSize: Int
     }
 
@@ -151,17 +111,16 @@ struct ArtworkImage: View {
 }
 
 struct ArtworkPreviewButton: View {
-    let artwork: AudioArtwork?
+    let artwork: ArtworkReference?
     var size: CGFloat = 160
     var cornerRadius: CGFloat = 8
-    var cacheKey: ArtworkCacheKey? = nil
     var label = L10n.text("Preview cover", "预览封面")
     @Environment(\.displayScale) private var displayScale
     @State private var showsPreview = false
 
     var body: some View {
         Button { showsPreview = true } label: {
-            ArtworkImage(artwork: artwork, maximumPixelSize: Int(size * displayScale), cacheKey: cacheKey)
+            ArtworkImage(artwork: artwork, maximumPixelSize: Int(size * displayScale))
                 .frame(width: size, height: size)
                 .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
                 .overlay {
@@ -179,7 +138,7 @@ struct ArtworkPreviewButton: View {
 }
 
 private struct ArtworkPreviewSheet: View {
-    let artwork: AudioArtwork
+    let artwork: ArtworkReference
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {

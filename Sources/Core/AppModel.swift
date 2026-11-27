@@ -10,6 +10,7 @@ enum AppTab: Hashable {
 
 enum LibraryLoadState: Equatable {
     case loading
+    case directory
     case ready
     case failed(String)
 }
@@ -18,8 +19,8 @@ enum LibraryLoadState: Equatable {
 final class AppModel: ObservableObject {
     // An unread library must never be presented as an empty library.
     @Published private(set) var libraryLoadState: LibraryLoadState = .loading
-    @Published var documents: [AudioDocument] = []
-    @Published var folders: [AudioFolder] = []
+    @Published var documents: [AudioDocument] = [] { didSet { invalidateLibrary() } }
+    @Published var folders: [AudioFolder] = [] { didSet { invalidateLibrary() } }
     @Published var candidates: [UUID: [MetadataCandidate]] = [:]
     @Published var appliedCandidateIDs: [UUID: String] = [:]
     @Published var appliedReleaseChoices: [UUID: CandidateReleaseChoice] = [:]
@@ -51,6 +52,7 @@ final class AppModel: ObservableObject {
     private let preferences: UserDefaults
     private var operationTask: Task<Void, Never>?
     private var persistenceTask: Task<Void, Never>?
+    private var activeWrite: Task<Void, Never>?
     private var activityLease: LocalLibraryAccess.Lease?
     private var deletionLease: LocalLibraryAccess.Lease?
     private var deletionPreparationTask: Task<Void, Never>?
@@ -62,6 +64,27 @@ final class AppModel: ObservableObject {
     private var activeRecognitions: [UUID: (fileName: String, phase: String)] = [:]
     private var isLoadingLibrary = false
     private var canPersist = false
+    private(set) var startupDirectory: LibraryDirectory?
+    private var cachedGroups: LibraryGroups?
+    private var revision: UInt64 = 0
+    private var persistedRevision: UInt64?
+    private var needsArtworkCollection = false
+
+    private func invalidateLibrary() {
+        cachedGroups = nil
+        revision &+= 1
+    }
+
+    var groups: LibraryGroups {
+        if let cachedGroups { return cachedGroups }
+        let result = LibraryGroups(AudioLibrary(documents: documents, folders: folders))
+        cachedGroups = result
+        return result
+    }
+
+    func artworkBytes(_ reference: ArtworkReference) async throws -> Data {
+        try await fileStore.readArtwork(reference).data
+    }
     private var pendingLocalImports: [URL] = []
     private let uiTestDirectory: URL?
 
@@ -158,35 +181,42 @@ final class AppModel: ObservableObject {
     }
     var changedDocuments: [AudioDocument] { documents.filter(\.hasChanges) }
     var standaloneDocuments: [AudioDocument] {
-        documents.filter { ($0.importFolderIDs ?? []).isEmpty }
+        groups.standalone.documents
     }
 
     func documents(in folder: AudioFolder) -> [AudioDocument] {
-        documents.filter { $0.importFolderIDs?.contains(folder.id) == true }
+        groups.byFolder[folder.id]?.documents ?? []
     }
 
     func load() async {
         guard libraryLoadState != .ready, !isLoadingLibrary else { return }
+        canPersist = false
+        startupDirectory = nil
         isLoadingLibrary = true
         libraryLoadState = .loading
         defer { isLoadingLibrary = false }
         do {
             let lease = try LocalLibraryAccess.shared.acquire(localLibraryDirectory, deleting: true)
             defer { lease.release() }
+            let startup = try await fileStore.startupSnapshot()
+            if let directory = startup.directory,
+               !directory.folders.isEmpty || directory.standalone.files > 0 {
+                startupDirectory = directory
+                folders = directory.folders
+                libraryLoadState = .directory
+            }
             #if DEBUG
             if Self.isUITesting, uiTestDirectory != nil,
                ProcessInfo.processInfo.arguments.contains("--ui-testing-delay-library-load") {
                 try await Task.sleep(for: .seconds(8))
             }
             #endif
-            let library = try await fileStore.loadLibrary()
-            documents = library.documents
-            folders = library.folders
-            // A backup-index error must not disable an otherwise readable library.
-            await refreshBackups()
+            var library = try await fileStore.loadLibrary(from: startup)
+            var seeded = false
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--ui-testing-with-folders"),
                let directory = uiTestDirectory {
+                seeded = true
                 let fixture = try Self.makeUITestAudio(in: directory)
                 let music = directory.appendingPathComponent("Music Folder", isDirectory: true)
                 let nested = music.appendingPathComponent("Disc 2", isDirectory: true)
@@ -204,15 +234,17 @@ final class AppModel: ObservableObject {
                     }
                 }
                 let result = try await fileStore.importFiles(from: [fixture, music, other, empty])
-                documents = result.documents
-                folders = result.folders
+                library.documents = result.documents
+                library.folders = result.folders
                 if !result.failures.isEmpty { throw MusTagError.message(result.failures.joined(separator: "\n")) }
             } else if ProcessInfo.processInfo.arguments.contains("--ui-testing-review-batch"),
                       let directory = uiTestDirectory {
+                seeded = true
                 let source = try Self.makeUITestAudio(in: directory)
-                documents = try await CoverArtUITestSupport.reviewBatch(from: source, store: fileStore)
+                library.documents = try await CoverArtUITestSupport.reviewBatch(from: source, store: fileStore)
             } else if ProcessInfo.processInfo.arguments.contains("--ui-testing-with-bulk-audio"),
                       let directory = uiTestDirectory {
+                seeded = true
                 let fixture = try Self.makeUITestAudio(in: directory)
                 let downloaded = fileStore.libraryDirectory.appendingPathComponent("Connections/Bulk Downloads", isDirectory: true)
                 try await Task.detached {
@@ -224,23 +256,33 @@ final class AppModel: ObservableObject {
                 pendingLocalImports.append(downloaded)
             } else if ProcessInfo.processInfo.arguments.contains("--ui-testing-with-audio"),
                let directory = uiTestDirectory {
+                seeded = true
                 let fixture = try Self.makeUITestAudio(in: directory)
                 let result = try await fileStore.importFiles(from: [fixture])
-                documents = result.documents
+                library.documents = result.documents
                 if !result.failures.isEmpty { throw MusTagError.message(result.failures.joined(separator: "\n")) }
-                if ProcessInfo.processInfo.arguments.contains("--ui-testing-with-cover"), let document = documents.first {
+                if ProcessInfo.processInfo.arguments.contains("--ui-testing-with-cover"), let document = library.documents.first {
                     candidates[document.id] = [CoverArtUITestSupport.candidate(tags: document.original)]
                 }
             }
             #endif
-            canPersist = true
-            if uiTestDirectory != nil {
-                try await fileStore.persistLibrary(AudioLibrary(documents: documents, folders: folders))
+            if seeded {
+                try await fileStore.persistLibrary(library)
             }
+            let snapshot = library
+            let groups = await Task.detached { LibraryGroups(snapshot) }.value
+            documents = library.documents
+            folders = library.folders
+            cachedGroups = groups
+            startupDirectory = nil
+            persistedRevision = revision
+            canPersist = true
             libraryLoadState = .ready
             lease.release()
             drainLocalImports()
+            await refreshBackups()
         } catch {
+            startupDirectory = nil
             libraryLoadState = .failed(error.localizedDescription)
         }
     }
@@ -305,7 +347,7 @@ final class AppModel: ObservableObject {
         operation = L10n.text("Deleting local files", "正在删除本地文件")
         totalCount = plan.fileCount + plan.folderCount
         completedCount = 0
-        operationTask = Task {
+        runOperation { [self] in
             defer {
                 isDeletingLocalFiles = false
                 deletionLease?.release()
@@ -372,7 +414,7 @@ final class AppModel: ObservableObject {
         guard !isWorking, let document = document(id) else { return }
         guard begin(L10n.text("Loading match", "正在读取匹配结果"), total: 1) else { return }
         currentFile = document.fileName
-        operationTask = Task {
+        runOperation { [self] in
             defer { finish() }
             do {
                 notice = try await applyCandidate(candidate, to: document, releaseChoice: releaseChoice)
@@ -428,7 +470,7 @@ final class AppModel: ObservableObject {
                     downloaded = nil
                 }
                 if let downloaded {
-                    artwork = downloaded
+                    artwork = try await fileStore.storeArtwork(downloaded)
                 } else {
                     coverNotice = L10n.text(
                         "This match has no cover. Tags were added to the draft; the original cover was kept.",
@@ -540,7 +582,7 @@ final class AppModel: ObservableObject {
         guard !isWorking else { return }
         guard begin(L10n.text("Importing", "正在导入"), total: 0) else { return }
         let scopedURLs = urls.filter { $0.startAccessingSecurityScopedResource() }
-        operationTask = Task {
+        runOperation { [self] in
             defer {
                 scopedURLs.forEach { $0.stopAccessingSecurityScopedResource() }
                 finish()
@@ -598,7 +640,7 @@ final class AppModel: ObservableObject {
         guard begin(L10n.text("Identifying", "正在识别"), total: items.count) else { return }
         let key = apiKey
         let provider = recognitionProvider
-        operationTask = Task {
+        runOperation { [self] in
             defer { finish() }
             var failures: [String] = []
             var applied = 0
@@ -691,7 +733,7 @@ final class AppModel: ObservableObject {
         appliedCandidateIDs.removeValue(forKey: item.id)
         appliedReleaseChoices.removeValue(forKey: item.id)
         do {
-            let url = try accessibleURL(for: item)
+            let url = try await fileStore.recognitionURL(item)
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             let matches = try await recognition.identify(url: url, apiKey: key, provider: provider)
@@ -766,7 +808,7 @@ final class AppModel: ObservableObject {
         let items = documents.filter { ids.contains($0.id) && $0.hasChanges }
         guard !items.isEmpty else { return }
         guard begin(L10n.text("Saving", "正在保存"), total: items.count) else { return }
-        operationTask = Task {
+        runOperation { [self] in
             defer { finish() }
             var failures: [String] = []
             for item in items {
@@ -792,7 +834,7 @@ final class AppModel: ObservableObject {
         guard !isWorking else { return }
         guard begin(L10n.text("Restoring", "正在恢复"), total: 1) else { return }
         currentFile = backup.originalURL.lastPathComponent
-        operationTask = Task {
+        runOperation { [self] in
             defer { finish() }
             do {
                 var restored = try await fileStore.restore(backup)
@@ -824,17 +866,15 @@ final class AppModel: ObservableObject {
 
     func refreshBackups() async {
         do {
-            backupRecords = try await fileStore.backups()
-            var missing: Set<UUID> = []
-            for backup in backupRecords {
-                if !(await fileStore.backupAudioExists(backup)) { missing.insert(backup.id) }
-            }
-            missingBackupAudioIDs = missing
+            let availability = try await fileStore.backupAvailability()
+            backupRecords = availability.records
+            missingBackupAudioIDs = availability.missing
         }
         catch { notice = error.localizedDescription }
     }
 
     private func begin(_ name: String, total: Int) -> Bool {
+        guard canPersist else { return false }
         do { activityLease = try LocalLibraryAccess.shared.acquire(localLibraryDirectory) }
         catch { notice = error.localizedDescription; return false }
         persistenceTask?.cancel()
@@ -846,24 +886,29 @@ final class AppModel: ObservableObject {
         return true
     }
 
+    private func runOperation(_ body: @escaping @MainActor () async -> Void) {
+        // An earlier idle save may still be collecting unused covers. Let it
+        // finish before this operation stages any as-yet unpublished references.
+        let precedingWrite = activeWrite
+        operationTask = Task {
+            await precedingWrite?.value
+            await body()
+        }
+    }
+
     private func finish() {
         operation = nil
         currentFile = ""
         operationTask = nil
         activityLease?.release()
         activityLease = nil
+        if needsArtworkCollection { schedulePersistence() }
         drainLocalImports()
     }
 
     private func setError(_ message: String?, for id: UUID) {
         guard let index = documents.firstIndex(where: { $0.id == id }) else { return }
         documents[index].error = message
-    }
-
-    private func accessibleURL(for document: AudioDocument) throws -> URL {
-        guard let bookmark = document.bookmark else { return document.url }
-        var stale = false
-        return try URL(resolvingBookmarkData: bookmark, options: .withoutUI, relativeTo: nil, bookmarkDataIsStale: &stale)
     }
 
     private func schedulePersistence() {
@@ -878,13 +923,34 @@ final class AppModel: ObservableObject {
     func persistNow() async {
         // Scene transitions can arrive while the initial actor read is still pending.
         // Never replace an unread or unreadable on-disk index with an empty model.
+        // Recheck after earlier scene/debounce writes finish. A delayed older
+        // snapshot must never replace a newer draft or race a deletion.
+        while let activeWrite { await activeWrite.value }
         guard canPersist, deletionLease == nil, !isDeletingLocalFiles else { return }
-        do {
-            let lease = try LocalLibraryAccess.shared.acquire(localLibraryDirectory)
-            defer { lease.release() }
-            try await fileStore.persistLibrary(AudioLibrary(documents: documents, folders: folders))
+        let currentRevision = revision
+        let collect = operation == nil
+        guard currentRevision != persistedRevision || (collect && needsArtworkCollection) else { return }
+        let snapshot = AudioLibrary(documents: documents, folders: folders)
+        let lease: LocalLibraryAccess.Lease
+        do { lease = try LocalLibraryAccess.shared.acquire(localLibraryDirectory) }
+        catch { notice = error.localizedDescription; return }
+        let task = Task {
+            defer {
+                lease.release()
+                activeWrite = nil
+            }
+            do {
+                if currentRevision != persistedRevision {
+                    try await fileStore.persistLibrary(snapshot, collectArtwork: collect)
+                    persistedRevision = currentRevision
+                } else {
+                    await fileStore.collectUnusedArtworkFromDisk()
+                }
+                needsArtworkCollection = !collect
+            } catch { notice = error.localizedDescription }
         }
-        catch { notice = error.localizedDescription }
+        activeWrite = task
+        await task.value
     }
 
     #if DEBUG

@@ -355,7 +355,7 @@ final class ShazamFlowTests: XCTestCase {
         XCTAssertEqual(document.draft.title, match.title)
         XCTAssertEqual(document.draft.artist, match.artist)
         XCTAssertEqual(document.draft.genre, L10n.text("Pop", "流行"))
-        XCTAssertEqual(document.draftArtwork, downloaded)
+        XCTAssertEqual(document.draftArtwork, ArtworkReference(downloaded))
         XCTAssertNotNil(document.error, "Missing catalog data should remain visible without losing the Shazam match")
         let candidate = try XCTUnwrap(context.model.candidates[document.id]?.first)
         XCTAssertEqual(candidate.appleMusicURL, appleMusicURL)
@@ -367,7 +367,7 @@ final class ShazamFlowTests: XCTestCase {
         XCTAssertNil(document.originalShazamAttribution)
         let persisted = try await context.store.loadLibrary()
         XCTAssertEqual(persisted.documents.first?.draft, document.draft)
-        XCTAssertEqual(persisted.documents.first?.draftArtwork, downloaded)
+        XCTAssertEqual(persisted.documents.first?.draftArtwork, ArtworkReference(downloaded))
         XCTAssertEqual(persisted.documents.first?.draftShazamAttribution, attribution)
         let reopened = AppModel(fileStore: context.store, preferences: context.preferences)
         await reopened.load()
@@ -531,7 +531,7 @@ final class ShazamFlowTests: XCTestCase {
         draft.title = "Keep this edit"
         context.model.updateDraft(draft, for: context.document.id)
         let previousCover = try artwork(color: .green)
-        context.model.documents[0].draftArtwork = previousCover
+        context.model.documents[0].draftArtwork = try await context.store.storeArtwork(previousCover)
         let started = expectation(description: "Shazam cover started")
         ShazamFlowURLProtocol.handler = { request in
             XCTAssertEqual(request.url, self.artworkURL)
@@ -546,10 +546,10 @@ final class ShazamFlowTests: XCTestCase {
 
         let document = try XCTUnwrap(context.model.document(context.document.id))
         XCTAssertEqual(document.draft, draft)
-        XCTAssertEqual(document.draftArtwork, previousCover)
+        XCTAssertEqual(document.draftArtwork, ArtworkReference(previousCover))
         XCTAssertNil(context.model.appliedCandidateIDs[document.id])
         let persisted = try await context.store.loadLibrary()
-        XCTAssertEqual(persisted.documents.first?.draftArtwork, previousCover)
+        XCTAssertEqual(persisted.documents.first?.draftArtwork, ArtworkReference(previousCover))
         try await assertOriginalUntouched(context)
     }
 
@@ -718,7 +718,7 @@ final class ShazamFlowTests: XCTestCase {
         XCTAssertEqual(document.draft.year, "1998")
         XCTAssertEqual(document.draft.trackNumber, "7")
         XCTAssertEqual(document.draft.discNumber, "2")
-        XCTAssertEqual(document.draftArtwork, downloaded)
+        XCTAssertEqual(document.draftArtwork, ArtworkReference(downloaded))
         XCTAssertEqual(document.draftShazamAttribution?.metadata, match)
         XCTAssertEqual(document.draftShazamAttribution?.appleMusicMetadata, song)
         XCTAssertEqual(context.model.candidates[document.id]?.count, 1,
@@ -749,7 +749,7 @@ final class ShazamFlowTests: XCTestCase {
 
         let document = try XCTUnwrap(context.model.document(context.document.id))
         XCTAssertEqual(document.draft.album, song.albumTitle)
-        XCTAssertEqual(document.draftArtwork, downloaded)
+        XCTAssertEqual(document.draftArtwork, ArtworkReference(downloaded))
         XCTAssertEqual(ShazamFlowURLProtocol.requests.count, 1)
         try await assertOriginalUntouched(context)
     }
@@ -831,7 +831,7 @@ final class ShazamFlowTests: XCTestCase {
         XCTAssertEqual(selected.draft.year, "1998")
         XCTAssertEqual(selected.draft.trackNumber, "7")
         XCTAssertEqual(selected.draft.discNumber, "1")
-        XCTAssertEqual(selected.draftArtwork, catalogArtwork)
+        XCTAssertEqual(selected.draftArtwork, ArtworkReference(catalogArtwork))
         XCTAssertEqual(selected.draftShazamAttribution?.appleMusicMetadata, song)
         XCTAssertEqual(context.model.appliedCandidateIDs[selected.id], chosen.id)
         XCTAssertEqual(context.model.appliedReleaseChoices[selected.id], .appleMusic)
@@ -876,7 +876,7 @@ final class ShazamFlowTests: XCTestCase {
         draft.discNumber = "4"
         context.model.updateDraft(draft, for: context.document.id)
         let pendingCover = try artwork(color: .yellow)
-        context.model.documents[0].draftArtwork = pendingCover
+        context.model.documents[0].draftArtwork = try await context.store.storeArtwork(pendingCover)
 
         context.model.identify([context.document.id], automaticallyApply: true)
         try await waitUntilIdle(context.model)
@@ -890,12 +890,12 @@ final class ShazamFlowTests: XCTestCase {
         draft.genre = L10n.text("Pop", "流行")
         XCTAssertEqual(document.draft, draft,
                        "Neither automatic matching nor default selection should replace pending release edits")
-        XCTAssertEqual(document.draftArtwork, pendingCover)
+        XCTAssertEqual(document.draftArtwork, ArtworkReference(pendingCover))
         XCTAssertNil(context.model.appliedReleaseChoices[document.id])
         XCTAssertTrue(ShazamFlowURLProtocol.requests.isEmpty)
         let persisted = try await context.store.loadLibrary()
         XCTAssertEqual(persisted.documents.first?.draft, draft)
-        XCTAssertEqual(persisted.documents.first?.draftArtwork, pendingCover)
+        XCTAssertEqual(persisted.documents.first?.draftArtwork, ArtworkReference(pendingCover))
         try await assertOriginalUntouched(context)
     }
 

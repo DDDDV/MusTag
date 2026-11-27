@@ -30,9 +30,9 @@ final class ArtworkFlowTests: XCTestCase {
         XCTAssertEqual(result.draft.album, "Album A")
         XCTAssertEqual(result.draft.genre, context.document.original.genre,
                        "Empty provider fields must keep existing user metadata")
-        XCTAssertEqual(result.draftArtwork, downloaded)
+        XCTAssertEqual(result.draftArtwork, ArtworkReference(downloaded))
         XCTAssertEqual(result.original, context.document.original)
-        XCTAssertEqual(result.originalArtwork, originalCover)
+        XCTAssertEqual(result.originalArtwork, ArtworkReference(originalCover))
         XCTAssertTrue(result.hasChanges)
         XCTAssertTrue(result.hasArtworkChanges)
         XCTAssertNil(context.model.notice)
@@ -60,7 +60,7 @@ final class ArtworkFlowTests: XCTestCase {
             }
             context.model.useCandidate(candidate(releaseA), for: context.document.id)
             try await waitUntilIdle(context.model)
-            XCTAssertEqual(context.model.document(context.document.id)?.draftArtwork, firstCover)
+            XCTAssertEqual(context.model.document(context.document.id)?.draftArtwork, ArtworkReference(firstCover))
 
             context.model.useCandidate(candidate(releaseB), for: context.document.id)
             try await waitUntilIdle(context.model)
@@ -71,7 +71,7 @@ final class ArtworkFlowTests: XCTestCase {
             let result = try XCTUnwrap(context.model.document(context.document.id))
             XCTAssertEqual(result.draft.title, "Selected B", "HTTP \(status)")
             XCTAssertEqual(result.draft.album, "Album B", "HTTP \(status)")
-            XCTAssertEqual(result.draftArtwork, originalCover, "Another release's draft cover must not leak")
+            XCTAssertEqual(result.draftArtwork, ArtworkReference(originalCover), "Another release's draft cover must not leak")
             XCTAssertFalse(result.hasArtworkChanges)
             XCTAssertNotNil(context.model.notice)
             XCTAssertEqual(try Data(contentsOf: context.source), context.originalBytes)
@@ -91,7 +91,7 @@ final class ArtworkFlowTests: XCTestCase {
         }
         context.model.useCandidate(candidate(releaseA), for: context.document.id)
         try await waitUntilIdle(context.model)
-        XCTAssertEqual(context.model.document(context.document.id)?.draftArtwork, firstCover)
+        XCTAssertEqual(context.model.document(context.document.id)?.draftArtwork, ArtworkReference(firstCover))
 
         context.model.useCandidate(candidate(releaseB), for: context.document.id)
         try await waitUntilIdle(context.model)
@@ -130,7 +130,7 @@ final class ArtworkFlowTests: XCTestCase {
         let result = try XCTUnwrap(context.model.document(context.document.id))
         XCTAssertEqual(result.draft, previous.draft)
         XCTAssertEqual(result.draftArtwork, previous.draftArtwork)
-        XCTAssertEqual(result.originalArtwork, originalCover)
+        XCTAssertEqual(result.originalArtwork, ArtworkReference(originalCover))
         XCTAssertEqual(try Data(contentsOf: context.source), context.originalBytes)
         XCTAssertEqual(try Data(contentsOf: context.document.url), context.originalBytes)
     }
@@ -146,23 +146,33 @@ final class ArtworkFlowTests: XCTestCase {
         try await waitUntilIdle(context.model)
         let selectedTags = try XCTUnwrap(context.model.document(context.document.id)).draft
 
+        let blobs = context.root.appendingPathComponent("State/Artworks")
+        func storedDigests() throws -> Set<String> { Set(try FileManager.default.contentsOfDirectory(atPath: blobs.path)) }
+        XCTAssertEqual(try storedDigests(), [ArtworkReference(originalCover).digest, ArtworkReference(downloaded).digest])
         context.model.resetArtwork(for: context.document.id)
+        await context.model.persistNow()
+        XCTAssertEqual(try storedDigests(), [ArtworkReference(originalCover).digest])
         let reset = try XCTUnwrap(context.model.document(context.document.id))
         XCTAssertEqual(reset.draft, selectedTags)
-        XCTAssertEqual(reset.draftArtwork, originalCover)
+        XCTAssertEqual(reset.draftArtwork, ArtworkReference(originalCover))
         XCTAssertFalse(reset.hasArtworkChanges)
         XCTAssertTrue(reset.hasChanges)
         XCTAssertTrue(reset.isScraped)
 
         context.model.useCandidate(candidate(releaseA), for: context.document.id)
         try await waitUntilIdle(context.model)
-        XCTAssertEqual(context.model.document(context.document.id)?.draftArtwork, downloaded)
+        XCTAssertEqual(context.model.document(context.document.id)?.draftArtwork, ArtworkReference(downloaded))
         context.model.discardChanges(for: context.document.id)
+        await context.model.persistNow()
+        XCTAssertEqual(try storedDigests(), [ArtworkReference(originalCover).digest])
         let discarded = try XCTUnwrap(context.model.document(context.document.id))
         XCTAssertEqual(discarded.draft, context.document.original)
-        XCTAssertEqual(discarded.draftArtwork, originalCover)
+        XCTAssertEqual(discarded.draftArtwork, ArtworkReference(originalCover))
         XCTAssertFalse(discarded.hasChanges)
         XCTAssertFalse(discarded.isScraped, "Discarding an unsaved first match must restore the unprocessed group")
+        context.model.remove([context.document.id])
+        await context.model.persistNow()
+        XCTAssertTrue(try storedDigests().isEmpty)
         XCTAssertEqual(try Data(contentsOf: context.source), context.originalBytes)
         XCTAssertEqual(try Data(contentsOf: context.document.url), context.originalBytes)
     }
@@ -240,7 +250,8 @@ final class ArtworkFlowTests: XCTestCase {
         let recognition = MusicRecognitionService(session: session, minimumAcoustIDInterval: 0)
         let model = AppModel(fileStore: store, recognition: recognition, coverArt: CoverArtService(session: session),
                              recognitionProvider: .acoustID)
-        model.documents = [document]
+        try await store.persistLibrary(AudioLibrary(documents: [document], folders: []))
+        await model.load()
         return Context(root: root, source: source, originalBytes: try Data(contentsOf: source), document: document,
                        session: session, model: model)
     }

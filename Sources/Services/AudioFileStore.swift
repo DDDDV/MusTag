@@ -37,6 +37,7 @@ actor AudioFileStore {
             ?? Self.defaultLibraryDirectory).standardizedFileURL
     }
 
+    private var artworkDirectory: URL { storageDirectory.appendingPathComponent("Artworks", isDirectory: true) }
     private var documentsURL: URL { storageDirectory.appendingPathComponent("documents.json") }
     private var journalURL: URL { storageDirectory.appendingPathComponent("backups.json") }
     private var backupDirectory: URL { storageDirectory.appendingPathComponent("Backups", isDirectory: true) }
@@ -102,6 +103,7 @@ actor AudioFileStore {
         var failures: [String] = []
         var folders: [AudioFolder] = []
         var seen: [String: Int] = [:]
+        var storedCovers = Set<String>()
         let library = try readLibrary()
         let libraryIndex = ImportLibraryIndex(library)
         var locations = try readImportLocations(library: library)
@@ -160,7 +162,7 @@ actor AudioFileStore {
                                 guard values.isRegularFile == true,
                                       Self.supportedExtensions.contains(file.pathExtension.lowercased()) else { continue }
                                 try importOne(file, folderID: folder.id, locations: &locations, libraryIndex: libraryIndex,
-                                              seen: &seen, documents: &documents)
+                                              storedCovers: &storedCovers, seen: &seen, documents: &documents)
                             } catch is CancellationError {
                                 throw CancellationError()
                             } catch {
@@ -171,7 +173,7 @@ actor AudioFileStore {
                         guard Self.supportedExtensions.contains(root.pathExtension.lowercased()) else {
                             throw message("Choose an MP3, FLAC, or M4A audio file.", "请选择 MP3、FLAC 或 M4A 音频文件。")
                         }
-                        try importOne(root, locations: &locations, libraryIndex: libraryIndex, seen: &seen, documents: &documents)
+                        try importOne(root, locations: &locations, libraryIndex: libraryIndex, storedCovers: &storedCovers, seen: &seen, documents: &documents)
                     }
                 } catch is CancellationError {
                     throw CancellationError()
@@ -229,12 +231,15 @@ actor AudioFileStore {
         if document.original != document.draft {
             try codec.write(document.draft, to: staged)
         }
+        let expectedArtwork: AudioArtwork?
         if document.hasArtworkChanges {
-            guard let artwork = document.draftArtwork else {
+            guard let reference = document.draftArtwork else {
                 throw message("Choose a cover before saving.", "请先选择要保存的封面。")
             }
+            let artwork = try readArtwork(reference)
             try codec.writeArtwork(artwork, to: staged)
-        }
+            expectedArtwork = artwork
+        } else { expectedArtwork = originalArtwork }
         let verified = try codec.read(from: staged)
         guard tagsEquivalent(verified.tags, document.draft) else {
             throw message("This file format did not preserve the requested tags. The original was not changed.",
@@ -244,11 +249,11 @@ actor AudioFileStore {
             throw message("Audio verification failed. The original was not changed.",
                           "音频数据校验失败，原文件未修改。")
         }
-        let expectedArtwork = document.hasArtworkChanges ? document.draftArtwork : originalArtwork
         guard verified.artwork == expectedArtwork else {
             throw message("Cover art verification failed. The original was not changed.",
                           "封面校验失败，原文件未修改。")
         }
+        let verifiedCover = try verified.artwork.map(storeArtwork)
         let writtenHash = try Self.fileHash(staged)
         // Prove the persisted metadata and the edited file's audio can reproduce
         // the exact original, including fields the editor does not expose.
@@ -266,7 +271,7 @@ actor AudioFileStore {
         var backup = BackupRecord(
             documentID: document.id,
             originalURL: source,
-            bookmark: try refreshedBookmark(source, fallback: document.bookmark),
+            bookmark: nil,
             backupURL: backupURL,
             originalHash: originalHash,
             writtenHash: writtenHash
@@ -288,31 +293,18 @@ actor AudioFileStore {
         var updated = document
         updated.url = source
         updated.libraryRelativePath = backup.libraryRelativePath
-        var postSaveWarning: String?
-        do {
-            backup.bookmark = try refreshedBookmark(source, fallback: backup.bookmark)
-            if let index = journal.firstIndex(where: { $0.id == backup.id }) {
-                journal[index] = backup
-                try writeJSON(journal, to: journalURL)
-            }
-        } catch {
-            postSaveWarning = L10n.text(
-                "Saved with a backup, but access information could not be refreshed. Reimport this file before editing again.",
-                "文件已保存并保留备份，但访问授权更新失败。再次编辑前请重新导入此文件。"
-            )
-        }
-        updated.bookmark = backup.bookmark
+        updated.bookmark = nil
         updated.original = verified.tags
         updated.draft = verified.tags
-        updated.originalArtwork = verified.artwork
-        updated.draftArtwork = verified.artwork
+        updated.originalArtwork = verifiedCover
+        updated.draftArtwork = verifiedCover
         updated.originalShazamAttribution = document.draftShazamAttribution
         updated.originalScrapeStatus = document.effectiveScrapeStatus
         updated.draftScrapeStatus = document.effectiveScrapeStatus
         updated.artworkVersion = 1
         updated.duration = verified.duration
         updated.sourceHash = writtenHash
-        updated.error = postSaveWarning
+        updated.error = nil
         // A failed library-index write must not conceal a successful audio-file write.
         do { try updatePersistedDocument(updated) } catch {
             updated.error = L10n.text(
@@ -381,6 +373,7 @@ actor AudioFileStore {
             currentHash = try coordinatedHash(source)
         }
         let snapshot = try codec.read(from: originalCopy)
+        let restoredCover = try snapshot.artwork.map(storeArtwork)
         if currentHash != backup.originalHash {
             guard currentHash == backup.writtenHash else {
                 throw message("This file changed after it was saved. Restore newer edits first, or reimport the file.",
@@ -390,18 +383,17 @@ actor AudioFileStore {
         }
         // Equal-to-original also covers a save cancelled before replacement, or a
         // successful restore interrupted before the journal update.
-        let restoredBookmark = try refreshedBookmark(source, fallback: backup.bookmark)
         journal[index].originalURL = source
         journal[index].libraryRelativePath = try relativeLibraryPath(source)
-        journal[index].bookmark = restoredBookmark
+        journal[index].bookmark = nil
         journal[index].restored = true
         try writeJSON(journal, to: journalURL)
         var document = AudioDocument(
             id: backup.documentID, url: source,
-            bookmark: restoredBookmark,
+            bookmark: nil,
             original: snapshot.tags, draft: snapshot.tags, duration: snapshot.duration,
             error: nil, sourceHash: backup.originalHash,
-            originalArtwork: snapshot.artwork, draftArtwork: snapshot.artwork
+            originalArtwork: restoredCover, draftArtwork: restoredCover
         )
         document.originalShazamAttribution = backup.originalShazamAttribution
         document.draftShazamAttribution = backup.originalShazamAttribution
@@ -430,44 +422,89 @@ actor AudioFileStore {
         try loadLibrary().documents
     }
 
-    func loadLibrary() throws -> AudioLibrary {
-        try prepareStorage()
+    struct StartupSnapshot {
+        fileprivate let data: Data?
+        let directory: LibraryDirectory?
+    }
+
+    func startupSnapshot() throws -> StartupSnapshot {
+        try prepareForLoad()
+        guard let data = try indexData() else { return StartupSnapshot(data: nil, directory: nil) }
+        var directory = try LibraryIndex.directory(in: data)
+        for index in directory.folders.indices {
+            let old = directory.folders[index]
+            if let path = old.libraryRelativePath {
+                directory.folders[index].persistentID = old.id
+                directory.folders[index].url = try lexicalURL(path, directory: true)
+            }
+        }
+        return StartupSnapshot(data: data, directory: directory)
+    }
+
+    private func prepareForLoad() throws {
+        _ = try validatedLibraryURL(libraryDirectory)
+        if !manager.fileExists(atPath: storageDirectory.path) {
+            try prepareStorage()
+        }
         try recoverPendingDeletion()
-        var library = try readLibrary()
-        let libraryIndex = ImportLibraryIndex(library)
-        var locations = try readImportLocations(library: library)
+    }
+
+    func loadLibrary() throws -> AudioLibrary {
+        try prepareForLoad()
+        return try loadLibrary(from: StartupSnapshot(data: indexData(), directory: nil))
+    }
+
+    func loadLibrary(from snapshot: StartupSnapshot) throws -> AudioLibrary {
+        guard let data = snapshot.data else { return AudioLibrary(documents: [], folders: []) }
+        var library = try decodeLibrary(data)
+        var dirty = !LibraryIndex.hasDirectory(data)
+        let migratesLocations = library.folders.contains { $0.libraryRelativePath == nil }
+            || library.documents.contains { $0.libraryRelativePath == nil }
+        let libraryIndex = migratesLocations ? ImportLibraryIndex(library) : nil
+        var locations = migratesLocations ? try readImportLocations(library: library) : ImportLocations()
         for index in library.folders.indices {
             let old = library.folders[index]
-            do {
-                var folder: AudioFolder
-                if let relativePath = old.libraryRelativePath {
-                    folder = old
-                    folder.url = try libraryURL(relativePath: relativePath)
-                } else {
-                    folder = try localFolder(for: old.url, locations: &locations, libraryIndex: libraryIndex)
+            if let path = old.libraryRelativePath {
+                let url = try lexicalURL(path, directory: true)
+                if old.url != url || old.persistentID == nil {
+                    library.folders[index].persistentID = old.id
+                    library.folders[index].url = url
+                    dirty = true
                 }
+            } else if let libraryIndex,
+                      var folder = try? localFolder(for: old.url, locations: &locations, libraryIndex: libraryIndex) {
                 folder.persistentID = old.id
                 folder.sourceURL = old.sourceURL ?? folder.sourceURL
                 library.folders[index] = folder
-            } catch {
-                // Keep unavailable legacy group identities so a later reimport can
-                // recover them. Their documents cannot be saved outside the library.
+                dirty = true
             }
         }
-        var documents = library.documents
-        for index in documents.indices {
+        var storedCovers = Set<String>()
+        for index in library.documents.indices {
+            let old = library.documents[index]
+            if let path = old.libraryRelativePath {
+                let url = try lexicalURL(path)
+                if old.url != url || old.bookmark != nil {
+                    library.documents[index].url = url
+                    library.documents[index].bookmark = nil
+                    dirty = true
+                }
+                if old.artworkVersion != nil { continue }
+            }
             do {
-                let old = documents[index]
                 let url: URL
                 if old.libraryRelativePath != nil || isLibraryLocation(old.url) {
                     url = try ownedURL(for: old.url, relativePath: old.libraryRelativePath, bookmark: old.bookmark)
-                } else {
+                    library.documents[index].url = url
+                    library.documents[index].libraryRelativePath = try relativeLibraryPath(url)
+                    library.documents[index].bookmark = nil
+                } else if let libraryIndex {
                     let external = try resolvedURL(for: old.url, bookmark: old.bookmark)
                     let accessing = external.startAccessingSecurityScopedResource()
                     defer { if accessing { external.stopAccessingSecurityScopedResource() } }
                     var migrated: [AudioDocument] = []
                     var seen: [String: Int] = [:]
-                    try importOne(external, locations: &locations, libraryIndex: libraryIndex, seen: &seen, documents: &migrated)
+                    try importOne(external, locations: &locations, libraryIndex: libraryIndex, storedCovers: &storedCovers, seen: &seen, documents: &migrated)
                     guard var local = migrated.first else { throw localImportRequired() }
                     local.id = old.id
                     local.draft = old.draft
@@ -478,36 +515,34 @@ actor AudioFileStore {
                     local.originalScrapeStatus = old.originalScrapeStatus
                     local.draftScrapeStatus = old.draftScrapeStatus
                     if old.hasArtworkChanges { local.draftArtwork = old.draftArtwork }
-                    documents[index] = local
+                    library.documents[index] = local
                     url = local.url
                     locations.files[old.url.standardizedFileURL.absoluteString] = local.libraryRelativePath
                     try writeJSON(locations, to: importsURL)
-                }
-                documents[index].url = url
-                documents[index].libraryRelativePath = try relativeLibraryPath(url)
-                documents[index].bookmark = try refreshedBookmark(url, fallback: nil)
-                documents[index].error = nil
-                if documents[index].artworkVersion == nil {
+                } else { throw localImportRequired() }
+                if library.documents[index].artworkVersion == nil {
                     let workspace = try makeWorkspace()
                     defer { try? manager.removeItem(at: workspace) }
                     let staged = workspace.appendingPathComponent("artwork").appendingPathExtension(url.pathExtension)
                     try coordinatedCopy(from: url, to: staged)
-                    guard try Self.fileHash(staged) == documents[index].sourceHash else { throw sourceChanged() }
-                    let artwork = try codec.read(from: staged).artwork
-                    let hasPendingArtwork = documents[index].hasArtworkChanges
-                    documents[index].originalArtwork = artwork
-                    if !hasPendingArtwork { documents[index].draftArtwork = artwork }
-                    documents[index].artworkVersion = 1
+                    guard try Self.fileHash(staged) == old.sourceHash else { throw sourceChanged() }
+                    let cover = try codec.read(from: staged).artwork.map(storeArtwork)
+                    if !old.hasArtworkChanges { library.documents[index].draftArtwork = cover }
+                    library.documents[index].originalArtwork = cover
+                    library.documents[index].artworkVersion = 1
                 }
+                library.documents[index].error = nil
+                dirty = true
             } catch {
-                documents[index].error = L10n.text(
+                let warning = L10n.text(
                     "This file could not be copied into the local library. Select the source again to import it before editing.",
                     "无法将此文件复制到本地资料库。请重新选择来源并导入后再编辑。"
                 )
+                dirty = dirty || old.error != warning || old.libraryRelativePath != library.documents[index].libraryRelativePath
+                library.documents[index].error = warning
             }
         }
-        library.documents = documents
-        try writeJSON(library, to: documentsURL)
+        if dirty { try writeLibrary(library) }
         return library
     }
 
@@ -518,9 +553,10 @@ actor AudioFileStore {
         try persistLibrary(library)
     }
 
-    func persistLibrary(_ library: AudioLibrary) throws {
+    func persistLibrary(_ library: AudioLibrary, collectArtwork: Bool = true) throws {
         try prepareStorage()
-        try writeJSON(library, to: documentsURL)
+        try writeLibrary(library)
+        if collectArtwork { collectUnusedArtwork(in: library) }
     }
 
     func localFiles(in directory: URL) throws -> [LocalFileEntry] {
@@ -543,16 +579,24 @@ actor AudioFileStore {
         }
     }
 
-    func backupAudioExists(_ backup: BackupRecord) -> Bool {
-        // Match restore()'s migration path for older backups whose originalURL
-        // still identifies the external source instead of its imported copy.
-        if backup.libraryRelativePath == nil,
-           let document = try? readLibrary().documents.first(where: { $0.id == backup.documentID }),
-           let relativePath = document.libraryRelativePath {
-            return (try? ownedURL(for: document.url, relativePath: relativePath, bookmark: document.bookmark)) != nil
+    func backupAvailability() throws -> (records: [BackupRecord], missing: Set<UUID>) {
+        let records = try readJournal().sorted { $0.createdAt > $1.createdAt }
+        return (records, try missingBackupAudio(in: records))
+    }
+
+    func missingBackupAudio(in records: [BackupRecord]) throws -> Set<UUID> {
+        var legacyDocuments: [UUID: AudioDocument] = [:]
+        if records.contains(where: { $0.libraryRelativePath == nil }) {
+            for doc in try readLibrary().documents where legacyDocuments[doc.id] == nil { legacyDocuments[doc.id] = doc }
         }
-        return (try? ownedURL(for: backup.originalURL, relativePath: backup.libraryRelativePath,
-                              bookmark: backup.bookmark)) != nil
+        var missing = Set<UUID>()
+        for backup in records {
+            let doc = backup.libraryRelativePath == nil ? legacyDocuments[backup.documentID] : nil
+            let target = doc.flatMap { $0.libraryRelativePath == nil ? nil : $0.url } ?? backup.originalURL
+            if (try? ownedURL(for: target, relativePath: doc?.libraryRelativePath ?? backup.libraryRelativePath,
+                              bookmark: backup.bookmark)) == nil { missing.insert(backup.id) }
+        }
+        return missing
     }
 
     func prepareDeletion(urls: [URL]) throws -> LocalDeletionPlan {
@@ -606,7 +650,11 @@ actor AudioFileStore {
     }
 
     private func recoverPendingDeletion() throws {
-        guard manager.fileExists(atPath: deletionURL.path) else { return }
+        var info = stat()
+        guard lstat(deletionURL.path, &info) == 0 else {
+            if errno == ENOENT { return }
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
         _ = try validatedOwnedURL(deletionURL, root: storageDirectory, requireRegularFile: true)
         let plan = try JSONDecoder().decode(LocalDeletionPlan.self, from: Data(contentsOf: deletionURL))
         _ = try executeDeletion(plan)
@@ -670,10 +718,11 @@ actor AudioFileStore {
         downloads = downloads.filter { !wasDeleted($0.value) }
         // The intent remains durable until every index is updated. Replaying
         // absent files after a crash is safe and completes these writes.
-        try writeJSON(library, to: documentsURL)
+        try writeLibrary(library)
         try writeJSON(locations, to: importsURL)
         try writeJSON(downloads, to: storageDirectory.appendingPathComponent("downloads.json"))
         try manager.removeItem(at: deletionURL)
+        collectUnusedArtwork(in: library)
         return LocalDeletionResult(library: library, deletedPaths: deleted,
                                    deletedFileCount: deletedFileCount, deletedFolderCount: deletedFolderCount,
                                    failures: failures)
@@ -787,7 +836,7 @@ actor AudioFileStore {
 
     private func importOne(_ source: URL, folderID: String? = nil, locations: inout ImportLocations,
                            libraryIndex: ImportLibraryIndex,
-                           seen: inout [String: Int], documents: inout [AudioDocument]) throws {
+                           storedCovers: inout Set<String>, seen: inout [String: Int], documents: inout [AudioDocument]) throws {
         guard source.isFileURL else { throw localImportRequired() }
         let identity = source.standardizedFileURL.absoluteString
         if let index = seen[identity] {
@@ -847,12 +896,13 @@ actor AudioFileStore {
             try writeJSON(locations, to: importsURL)
         }
         let previous = libraryIndex.document(relativePath: relativePath, local: local, source: source)
+        let cover = try snapshot.artwork.map { try storeArtwork($0, verified: &storedCovers) }
         documents.append(AudioDocument(
             id: previous?.id ?? UUID(),
-            url: local, bookmark: try refreshedBookmark(local, fallback: nil),
+            url: local, bookmark: nil,
             original: snapshot.tags, draft: snapshot.tags, duration: snapshot.duration,
             error: nil, sourceHash: hash,
-            originalArtwork: snapshot.artwork, draftArtwork: snapshot.artwork,
+            originalArtwork: cover, draftArtwork: cover,
             importFolderIDs: folderID.map { Set([$0]) },
             sourceURL: isLibraryLocation(source) ? previous?.sourceURL : source.standardizedFileURL,
             libraryRelativePath: relativePath
@@ -871,9 +921,11 @@ actor AudioFileStore {
         try manager.createDirectory(at: libraryDirectory, withIntermediateDirectories: true)
         _ = try validatedLibraryURL(libraryDirectory)
         var root = storageDirectory
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try root.setResourceValues(values)
+        if try root.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup != true {
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try root.setResourceValues(values)
+        }
     }
 
     private func localFolder(for source: URL, locations: inout ImportLocations,
@@ -943,15 +995,18 @@ actor AudioFileStore {
         url.isFileURL && url.standardizedFileURL.pathComponents.starts(with: libraryDirectory.pathComponents)
     }
 
-    private func libraryURL(relativePath: String) throws -> URL {
-        if relativePath.isEmpty { return try validatedLibraryURL(libraryDirectory) }
+    private func lexicalURL(_ relativePath: String, directory: Bool = false) throws -> URL {
+        if relativePath.isEmpty, directory { return libraryDirectory }
+        guard !relativePath.isEmpty else { throw localImportRequired() }
         let components = relativePath.split(separator: "/", omittingEmptySubsequences: false)
         guard components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !$0.contains("\0") }) else {
             throw localImportRequired()
         }
-        var url = libraryDirectory
-        for component in components { url.appendPathComponent(String(component)) }
-        return try validatedLibraryURL(url)
+        return libraryDirectory.appendingPathComponent(relativePath, isDirectory: directory)
+    }
+
+    private func libraryURL(relativePath: String) throws -> URL {
+        try validatedLibraryURL(lexicalURL(relativePath, directory: relativePath.isEmpty))
     }
 
     private func relativeLibraryPath(_ url: URL) throws -> String {
@@ -962,6 +1017,10 @@ actor AudioFileStore {
         let candidate = try relativePath.map { try libraryURL(relativePath: $0) }
             ?? resolvedURL(for: url, bookmark: bookmark)
         return try validatedLibraryURL(candidate, requireRegularFile: true)
+    }
+
+    func recognitionURL(_ document: AudioDocument) throws -> URL {
+        try ownedURL(for: document.url, relativePath: document.libraryRelativePath, bookmark: document.bookmark)
     }
 
     /// Check both lexical containment and every component below the trusted root.
@@ -1028,18 +1087,6 @@ actor AudioFileStore {
         var stale = false
         return try URL(resolvingBookmarkData: bookmark, options: [.withoutUI],
                        relativeTo: nil, bookmarkDataIsStale: &stale)
-    }
-
-    private func refreshedBookmark(_ url: URL, fallback: Data?) throws -> Data? {
-        do { return try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) }
-        catch {
-            if let fallback { return fallback }
-            // App-owned fixtures and documents need no security-scoped grant.
-            let home = URL(fileURLWithPath: NSHomeDirectory()).standardizedFileURL.path + "/"
-            if url.standardizedFileURL.path.hasPrefix(home) { return nil }
-            throw message("Access to this file could not be saved. Select it again using Files.",
-                          "无法保存此文件的访问授权，请从“文件”重新选择。")
-        }
     }
 
     private func coordinatedCopy(from source: URL, to destination: URL) throws {
@@ -1127,24 +1174,116 @@ actor AudioFileStore {
             var record = record
             record.backupURL = backupDirectory.appendingPathComponent(record.backupURL.lastPathComponent)
             if let relativePath = record.libraryRelativePath {
-                record.originalURL = try libraryURL(relativePath: relativePath)
+                record.originalURL = try lexicalURL(relativePath)
                 record.bookmark = nil
             }
             return record
         }
     }
 
+    private func indexData() throws -> Data? {
+        _ = try validatedOwnedURL(documentsURL, root: storageDirectory)
+        do { return try Data(contentsOf: documentsURL, options: .alwaysMapped) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
+    }
+
     private func readLibrary() throws -> AudioLibrary {
-        guard manager.fileExists(atPath: documentsURL.path) else {
-            return AudioLibrary(documents: [], folders: [])
-        }
-        let data = try Data(contentsOf: documentsURL)
+        guard let data = try indexData() else { return AudioLibrary(documents: [], folders: []) }
+        return try decodeLibrary(data)
+    }
+
+    private func decodeLibrary(_ data: Data) throws -> AudioLibrary {
         let decoder = JSONDecoder()
-        // Earlier versions persisted the document array directly without import origins.
-        if let documents = try? decoder.decode([AudioDocument].self, from: data) {
-            return AudioLibrary(documents: documents, folders: [])
+        if !LibraryIndex.hasDirectory(data) {
+            var storedCovers = Set<String>()
+            decoder.userInfo[ArtworkReference.migrateKey] = { (artwork: AudioArtwork) throws -> ArtworkReference in
+                try self.storeArtwork(artwork, verified: &storedCovers)
+            }
+        }
+        if LibraryIndex.isArray(data) {
+            return AudioLibrary(documents: try decoder.decode([AudioDocument].self, from: data), folders: [])
         }
         return try decoder.decode(AudioLibrary.self, from: data)
+    }
+
+    private func writeLibrary(_ library: AudioLibrary) throws {
+        _ = try validatedOwnedURL(documentsURL, root: storageDirectory)
+        try LibraryIndex.encode(library).write(to: documentsURL, options: .atomic)
+        try synchronizeFile(documentsURL)
+        // Make the index rename durable before collecting blobs referenced by
+        // the previous generation.
+        try synchronizeDirectory(storageDirectory)
+    }
+
+    func storeArtwork(_ artwork: AudioArtwork) throws -> ArtworkReference {
+        var verified = Set<String>()
+        return try storeArtwork(artwork, verified: &verified)
+    }
+
+    private func storeArtwork(_ artwork: AudioArtwork, verified: inout Set<String>) throws -> ArtworkReference {
+        let ref = ArtworkReference(artwork)
+        if verified.contains(ref.digest) { return ref }
+        let url = artworkDirectory.appendingPathComponent(ref.digest)
+        _ = try validatedOwnedURL(url, root: storageDirectory)
+        if !manager.fileExists(atPath: url.path) {
+            try manager.createDirectory(at: artworkDirectory, withIntermediateDirectories: true)
+            try synchronizeDirectory(storageDirectory)
+            // A blob's final name is published only after its bytes are durable.
+            let temporary = artworkDirectory.appendingPathComponent(UUID().uuidString + ".tmp")
+            defer { try? manager.removeItem(at: temporary) }
+            try artwork.data.write(to: temporary, options: .withoutOverwriting)
+            try synchronizeFile(temporary)
+            do { try manager.moveItem(at: temporary, to: url) }
+            catch let error as CocoaError where error.code == .fileWriteFileExists {
+                // A simultaneous import published the same digest. Verify it below.
+            }
+        }
+        try synchronizeDirectory(artworkDirectory)
+        // Verify the bytes before allowing an index (especially a legacy migration)
+        // to depend on them. Checking once per distinct image suffices for a batch.
+        _ = try readArtwork(ref)
+        verified.insert(ref.digest)
+        return ref
+    }
+
+    func readArtwork(_ reference: ArtworkReference) throws -> AudioArtwork {
+        guard ArtworkReference.isDigest(reference.digest) else { throw artworkError() }
+        let url = try validatedOwnedURL(artworkDirectory.appendingPathComponent(reference.digest),
+                                        root: storageDirectory, requireRegularFile: true)
+        let artwork = AudioArtwork(data: try Data(contentsOf: url, options: .mappedIfSafe), mimeType: reference.mimeType)
+        guard artwork.data.count == reference.byteCount, ArtworkReference(artwork) == reference else { throw artworkError() }
+        return artwork
+    }
+
+    private func artworkError() -> MusTagError {
+        message("Stored cover artwork failed verification.", "已存储的封面未通过校验。")
+    }
+
+    // Run only after a complete, durable snapshot and outside in-flight import
+    // or recognition work. Backup packages carry their own original metadata.
+    func collectUnusedArtworkFromDisk() {
+        guard let data = try? indexData(), LibraryIndex.hasDirectory(data),
+              let library = try? decodeLibrary(data) else { return }
+        collectUnusedArtwork(in: library)
+    }
+
+    private func collectUnusedArtwork(in library: AudioLibrary) {
+        guard (try? validatedOwnedURL(artworkDirectory, root: storageDirectory)) != nil,
+              let files = try? manager.contentsOfDirectory(atPath: artworkDirectory.path) else { return }
+        var retained = Set<String>()
+        for doc in library.documents {
+            if let ref = doc.originalArtwork { retained.insert(ref.digest) }
+            if let ref = doc.draftArtwork { retained.insert(ref.digest) }
+        }
+        let directory = open(artworkDirectory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard directory >= 0 else { return }
+        defer { close(directory) }
+        for name in files where !retained.contains(name) && ArtworkReference.isDigest(name) {
+            var info = stat()
+            if fstatat(directory, name, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_mode & S_IFMT == S_IFREG {
+                _ = unlinkat(directory, name, 0)
+            }
+        }
     }
 
     private func updatePersistedDocument(_ document: AudioDocument) throws {
@@ -1154,7 +1293,7 @@ actor AudioFileStore {
         } else {
             library.documents.append(document)
         }
-        try writeJSON(library, to: documentsURL)
+        try writeLibrary(library)
     }
 
     private func writeJSON<T: Encodable>(_ value: T, to url: URL) throws {
@@ -1163,6 +1302,13 @@ actor AudioFileStore {
         encoder.outputFormatting = [.sortedKeys]
         try encoder.encode(value).write(to: url, options: .atomic)
         try synchronizeFile(url)
+    }
+
+    private func synchronizeDirectory(_ url: URL) throws {
+        let directory = open(url.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard directory >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        defer { close(directory) }
+        if fsync(directory) != 0 { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
     }
 
     private func synchronizeFile(_ url: URL) throws {

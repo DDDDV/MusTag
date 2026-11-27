@@ -27,7 +27,7 @@ struct MainTabView: View {
                     .accessibilityIdentifier("libraryRetryButton")
                 }
                 .accessibilityIdentifier("libraryLoadErrorState")
-            case .ready:
+            case .directory, .ready:
                 tabs
             }
         }
@@ -51,19 +51,21 @@ struct MainTabView: View {
                 }
                 .tag(AppTab.home)
 
-            ConnectionsView()
-                .environment(\.horizontalSizeClass, horizontalSizeClass)
-                .tabItem {
-                    Label(L10n.text("Connections", "连接"), systemImage: "link")
-                }
-                .tag(AppTab.connections)
+            if model.libraryLoadState == .ready {
+                ConnectionsView()
+                    .environment(\.horizontalSizeClass, horizontalSizeClass)
+                    .tabItem {
+                        Label(L10n.text("Connections", "连接"), systemImage: "link")
+                    }
+                    .tag(AppTab.connections)
 
-            SettingsView()
-                .environment(\.horizontalSizeClass, horizontalSizeClass)
-                .tabItem {
-                    Label(L10n.text("Settings", "设置"), systemImage: "gearshape")
-                }
-                .tag(AppTab.settings)
+                SettingsView()
+                    .environment(\.horizontalSizeClass, horizontalSizeClass)
+                    .tabItem {
+                        Label(L10n.text("Settings", "设置"), systemImage: "gearshape")
+                    }
+                    .tag(AppTab.settings)
+            }
         }
         // Keep navigation at the bottom on iPad, while preserving each page's layout traits.
         .environment(\.horizontalSizeClass, .compact)

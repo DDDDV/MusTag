@@ -15,8 +15,8 @@ final class ReviewFlowTests: XCTestCase {
     }
 
     func testReviewSnapshotClassifiesDiffsFiltersAndSearchesAccurately() throws {
-        let coverA = try makeArtwork(color: .red)
-        let coverB = try makeArtwork(color: .blue)
+        let coverA = try ArtworkReference(makeArtwork(color: .red))
+        let coverB = try ArtworkReference(makeArtwork(color: .blue))
 
         let addedOnly = AudioDocument(
             url: root.appendingPathComponent("Added.m4a"),
@@ -95,7 +95,7 @@ final class ReviewFlowTests: XCTestCase {
     }
 
     func testReviewSnapshotBuildsAndFilters600ChangedFilesQuickly() throws {
-        let cover = try makeArtwork(color: .systemIndigo, size: 64)
+        let cover = try ArtworkReference(makeArtwork(color: .systemIndigo, size: 64))
         var documents: [AudioDocument] = []
         documents.reserveCapacity(600)
         for index in 0..<600 {
@@ -189,9 +189,9 @@ final class ReviewFlowTests: XCTestCase {
         let red = try makeArtwork(color: .red, size: 64)
         let blue = try makeArtwork(color: .blue, size: 64)
 
-        let redKey = ArtworkCacheKey(data: red.data)
-        let blueKey = ArtworkCacheKey(data: blue.data)
-        XCTAssertEqual(redKey, ArtworkCacheKey(data: red.data))
+        let redKey = ArtworkReference(red)
+        let blueKey = ArtworkReference(blue)
+        XCTAssertEqual(redKey, ArtworkReference(red))
         XCTAssertNotEqual(redKey, blueKey)
 
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 16))

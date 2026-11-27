@@ -67,18 +67,18 @@ final class NativeAudioTests: XCTestCase {
             let imported = try await store.importFiles(from: [copy])
             var document = try XCTUnwrap(imported.documents.first, imported.failures.joined(separator: "; "))
             let local = document.url
-            XCTAssertEqual(document.originalArtwork, originalArtwork, ext)
-            document.draftArtwork = replacement
+            XCTAssertEqual(document.originalArtwork, ArtworkReference(originalArtwork), ext)
+            document.draftArtwork = try await store.storeArtwork(replacement)
             XCTAssertTrue(document.hasChanges, ext)
             let (saved, backup) = try await store.save(document)
             XCTAssertFalse(saved.hasChanges, ext)
-            XCTAssertEqual(saved.originalArtwork, replacement, ext)
+            XCTAssertEqual(saved.originalArtwork, ArtworkReference(replacement), ext)
             XCTAssertEqual(try codec.read(from: local).artwork, replacement, ext)
             XCTAssertEqual(try NativeAudio.payloadHash(url: local), payload, ext)
             try assertMetadataOnlyBackup(backup, original: originalBytes, audioURL: local)
             let restored = try await store.restore(backup)
-            XCTAssertEqual(restored.originalArtwork, originalArtwork, ext)
-            XCTAssertEqual(restored.draftArtwork, originalArtwork, ext)
+            XCTAssertEqual(restored.originalArtwork, ArtworkReference(originalArtwork), ext)
+            XCTAssertEqual(restored.draftArtwork, ArtworkReference(originalArtwork), ext)
             XCTAssertFalse(restored.hasChanges, ext)
             XCTAssertEqual(try Data(contentsOf: copy), originalBytes)
             XCTAssertEqual(try Data(contentsOf: local), originalBytes, ext)
@@ -102,7 +102,7 @@ final class NativeAudioTests: XCTestCase {
             let imported = try await store.importFiles(from: [copy])
             var document = try XCTUnwrap(imported.documents.first)
             let local = document.url
-            document.draftArtwork = cover
+            document.draftArtwork = try await store.storeArtwork(cover)
             let (_, backup) = try await store.save(document)
             XCTAssertEqual(try codec.read(from: local).artwork, cover, ext)
             let restored = try await store.restore(backup)
@@ -130,13 +130,13 @@ final class NativeAudioTests: XCTestCase {
             var firstEdit = try XCTUnwrap(imported.documents.first)
             let local = firstEdit.url
             firstEdit.draft.title = "First saved title"
-            firstEdit.draftArtwork = firstCover
+            firstEdit.draftArtwork = try await store.storeArtwork(firstCover)
             let (first, firstBackup) = try await store.save(firstEdit)
             let firstBytes = try Data(contentsOf: local)
             var secondEdit = first
             secondEdit.draft.title = "Second saved title"
             secondEdit.draft.artist = "Second saved artist"
-            secondEdit.draftArtwork = secondCover
+            secondEdit.draftArtwork = try await store.storeArtwork(secondCover)
             let (_, secondBackup) = try await store.save(secondEdit)
             let secondBytes = try Data(contentsOf: local)
             do {
@@ -186,12 +186,12 @@ final class NativeAudioTests: XCTestCase {
         let imported = try await store.importFiles(from: [copy])
         var document = try XCTUnwrap(imported.documents.first, imported.failures.joined(separator: "; "))
         let local = document.url
-        XCTAssertEqual(document.originalArtwork, front)
+        XCTAssertEqual(document.originalArtwork, ArtworkReference(front))
         XCTAssertTrue(document.original.artist.contains("First Artist"))
         XCTAssertTrue(document.original.artist.contains("Second Artist"))
         document.draft.title = "New title"
         document.draft.artist = "Replacement artist"
-        document.draftArtwork = replacement
+        document.draftArtwork = try await store.storeArtwork(replacement)
         let (_, backup) = try await store.save(document)
         let backupData = try Data(contentsOf: backup.backupURL)
         XCTAssertNotNil(backupData.range(of: front.data))
@@ -325,6 +325,157 @@ final class NativeAudioTests: XCTestCase {
         XCTAssertGreaterThan(first.fingerprint.count, 20)
         XCTAssertEqual(first.fingerprint, second.fingerprint)
         XCTAssertEqual(first.duration, 20, accuracy: 0.01)
+    }
+
+    func testColdLaunch600CoveredTracks() async throws {
+        let state = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: state) }
+        let codec = NativeMetadataCodec()
+        let store = AudioFileStore(codec: codec, storageDirectory: state)
+        let folder = AudioFolder(url: store.libraryDirectory.appendingPathComponent("Album", isDirectory: true),
+                                 libraryRelativePath: "Album", persistentID: "album")
+        try FileManager.default.createDirectory(at: folder.url, withIntermediateDirectories: true)
+        let source = try audioCopy("mp3")
+        defer { try? FileManager.default.removeItem(at: source) }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 160, height: 160), format: format).image { context in
+            var seed: UInt32 = 12345
+            for y in 0..<160 {
+                for x in 0..<160 {
+                    seed = seed &* 1664525 &+ 1013904223
+                    UIColor(red: CGFloat(seed >> 24) / 255, green: CGFloat((seed >> 16) & 255) / 255,
+                            blue: CGFloat((seed >> 8) & 255) / 255, alpha: 1).setFill()
+                    context.fill(CGRect(x: x, y: y, width: 1, height: 1))
+                }
+            }
+        }
+        let cover = AudioArtwork(data: try XCTUnwrap(image.pngData()), mimeType: "image/png")
+        let replacement = try artwork(color: .purple, jpeg: true)
+        try codec.writeArtwork(cover, to: source)
+        let snapshot = try codec.read(from: source)
+        XCTAssertEqual(snapshot.artwork, cover)
+        let hash = try AudioFileStore.fileHash(source)
+        let index = state.appendingPathComponent("documents.json")
+        let encoder = JSONEncoder()
+        let embedded = try JSONSerialization.jsonObject(with: encoder.encode(cover))
+        let alternate = try JSONSerialization.jsonObject(with: encoder.encode(replacement))
+        let folders = try encoder.encode([folder])
+        try (Data("{\"folders\":".utf8) + folders + Data(",\"documents\":[".utf8)).write(to: index)
+        let output = try FileHandle(forWritingTo: index)
+        try output.seekToEnd()
+        let attribution = ShazamAttribution(title: "Matched", artist: "Artist")
+        for i in 0..<600 {
+            try autoreleasepool {
+                let name = "Track-\(i).mp3"
+                let url = folder.url.appendingPathComponent(name)
+                try FileManager.default.copyItem(at: source, to: url)
+                var doc = AudioDocument(url: url, bookmark: nil, original: snapshot.tags, draft: snapshot.tags,
+                                        duration: snapshot.duration, sourceHash: hash, importFolderIDs: [folder.id],
+                                        libraryRelativePath: "Album/" + name)
+                if i == 0 {
+                    doc.draft.title = "Pending"
+                    doc.draftScrapeStatus = .matched
+                    doc.draftShazamAttribution = attribution
+                }
+                var row = try XCTUnwrap(JSONSerialization.jsonObject(with: encoder.encode(doc)) as? [String: Any])
+                row["originalArtwork"] = embedded
+                row["draftArtwork"] = i == 0 ? alternate : embedded
+                if i > 0 { try output.write(contentsOf: Data(",".utf8)) }
+                try output.write(contentsOf: JSONSerialization.data(withJSONObject: row))
+            }
+        }
+        try output.write(contentsOf: Data("]}".utf8))
+        try output.close()
+        func attributes() throws -> [FileAttributeKey: Any] {
+            try FileManager.default.attributesOfItem(atPath: index.path)
+        }
+        let size = try XCTUnwrap(attributes()[.size] as? Int)
+        let legacyStart = ContinuousClock.now
+        let legacy = try await store.startupSnapshot()
+        let legacyDirectoryTime = legacyStart.duration(to: .now)
+        XCTAssertEqual(legacy.directory?.folders, [folder])
+        XCTAssertEqual(legacy.directory?.counts[folder.id], LibraryCounts(files: 600, changes: 1))
+        let migrateStart = ContinuousClock.now
+        let library = try await store.loadLibrary(from: legacy)
+        let migrationTime = migrateStart.duration(to: .now)
+        let originalRef = ArtworkReference(cover)
+        let replacementRef = ArtworkReference(replacement)
+        XCTAssertEqual(library.documents.count, 600)
+        XCTAssertEqual(Set(library.documents.map(\.id)).count, 600)
+        for (i, document) in library.documents.enumerated() {
+            XCTAssertEqual(document.originalArtwork, originalRef)
+            XCTAssertEqual(document.draftArtwork, i == 0 ? replacementRef : originalRef)
+            XCTAssertEqual(document.importFolderIDs, [folder.id])
+            XCTAssertNil(document.bookmark)
+            XCTAssertEqual(document.draft.title, i == 0 ? "Pending" : document.original.title)
+            XCTAssertEqual(document.draftScrapeStatus, i == 0 ? .matched : nil)
+            XCTAssertEqual(document.draftShazamAttribution, i == 0 ? attribution : nil)
+        }
+        let blobDirectory = state.appendingPathComponent("Artworks")
+        func blobs() throws -> Set<String> { Set(try FileManager.default.contentsOfDirectory(atPath: blobDirectory.path)) }
+        XCTAssertEqual(try blobs(), [originalRef.digest, replacementRef.digest])
+        let storedOriginal = try await store.readArtwork(originalRef)
+        let storedDraft = try await store.readArtwork(replacementRef)
+        XCTAssertEqual(storedOriginal, cover)
+        XCTAssertEqual(storedDraft, replacement)
+
+        let bytes = try Data(contentsOf: index)
+        XCTAssertLessThan(bytes.count, size / 50)
+        XCTAssertLessThan(bytes.count, 1_000_000)
+        let previous = try attributes()
+        let cold = AudioFileStore(codec: codec, storageDirectory: state)
+        let start = ContinuousClock.now
+        let startup = try await cold.startupSnapshot()
+        let directoryTime = start.duration(to: .now)
+        let loaded = try await cold.loadLibrary(from: startup)
+        let coldTime = start.duration(to: .now)
+        print("600 covered MP3s: legacy=\(size) bytes, legacy directory=\(legacyDirectoryTime), migration=\(migrationTime), index=\(bytes.count) bytes, directory=\(directoryTime), directory+details=\(coldTime)")
+        XCTAssertLessThan(coldTime, .milliseconds(200))
+        XCTAssertEqual(loaded.documents.map(\.id), library.documents.map(\.id))
+        let model = await AppModel(fileStore: cold)
+        let modelStart = ContinuousClock.now
+        await model.load()
+        print("600 covered MP3s: model.load including folder groups and backups=\(modelStart.duration(to: .now))")
+        await model.persistNow() // simulate a scene transition without any edits
+        let current = try attributes()
+        XCTAssertEqual(previous[.modificationDate] as? Date, current[.modificationDate] as? Date)
+        XCTAssertEqual(previous[.systemFileNumber] as? NSNumber, current[.systemFileNumber] as? NSNumber)
+        XCTAssertEqual(try Data(contentsOf: index), bytes)
+
+        let first = loaded.documents[0]
+        var edited = first.draft
+        edited.artist = "Draft artist"
+        await model.updateDraft(edited, for: first.id)
+        let review = await ReviewSnapshot(documents: model.documents, targetIDs: [first.id])
+        XCTAssertEqual(review.items.map(\.id), [first.id])
+        XCTAssertEqual(review.items.first?.hasArtworkChange, true)
+        await model.persistNow()
+        let draft = await model.document(first.id)
+        let (saved, backup) = try await cold.save(XCTUnwrap(draft))
+        XCTAssertNil(saved.bookmark)
+        XCTAssertNil(backup.bookmark)
+        XCTAssertEqual(try codec.read(from: saved.url).artwork, replacement)
+        XCTAssertEqual(saved.original, edited)
+        let restored = try await cold.restore(backup)
+        XCTAssertNil(restored.bookmark)
+        XCTAssertEqual(try AudioFileStore.fileHash(restored.url), hash)
+        XCTAssertEqual(restored.importFolderIDs, [folder.id])
+        XCTAssertEqual(restored.draftArtwork, originalRef)
+
+        let single = try await cold.prepareDeletion(urls: [first.url])
+        let remaining = try await cold.deleteLocalFiles(single)
+        XCTAssertTrue(remaining.failures.isEmpty)
+        XCTAssertEqual(remaining.library.documents.count, 599)
+        XCTAssertEqual(try blobs(), [originalRef.digest])
+        let album = try await cold.prepareDeletion(urls: [folder.url])
+        let empty = try await cold.deleteLocalFiles(album)
+        XCTAssertTrue(empty.failures.isEmpty)
+        XCTAssertTrue(empty.library.documents.isEmpty)
+        XCTAssertTrue(empty.library.folders.isEmpty)
+        XCTAssertTrue(try blobs().isEmpty)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: backup.backupURL.path))
+        XCTAssertEqual(try AudioFileStore.fileHash(source), hash)
     }
 
     private func audioCopy(_ ext: String) throws -> URL {

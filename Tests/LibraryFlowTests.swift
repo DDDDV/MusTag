@@ -70,6 +70,35 @@ final class LibraryFlowTests: XCTestCase {
     }
 
     @MainActor
+    func testCorruptDetailsAfterValidDirectoryCanRetryWithoutOverwritingTheIndex() async throws {
+        let album = try directory("Saved")
+        _ = try audio("First", in: album)
+        let state = root.appendingPathComponent("State")
+        let store = AudioFileStore(codec: NativeMetadataCodec(), storageDirectory: state)
+        let imported = try await store.importFiles(from: [album])
+        try await store.persistLibrary(AudioLibrary(documents: imported.documents, folders: imported.folders))
+        let url = state.appendingPathComponent("documents.json")
+        let original = try Data(contentsOf: url)
+        let newline = try XCTUnwrap(original.firstIndex(of: 10))
+        let damaged = original.prefix(through: newline) + Data("\"documents\":[".utf8)
+        try damaged.write(to: url, options: .atomic)
+        let model = AppModel(fileStore: store)
+        var stages: [LibraryLoadState] = []
+        let observation = model.$libraryLoadState.sink { stages.append($0) }
+        defer { observation.cancel() }
+        await model.load()
+        XCTAssertTrue(stages.contains(.directory))
+        guard case .failed = model.libraryLoadState else { return XCTFail("Expected retryable failure") }
+        XCTAssertFalse(stages.contains(.ready))
+        await model.persistNow()
+        XCTAssertEqual(try Data(contentsOf: url), damaged)
+        try original.write(to: url, options: .atomic)
+        await model.load()
+        XCTAssertEqual(model.libraryLoadState, .ready)
+        XCTAssertEqual(model.documents.map(\.id), imported.documents.map(\.id))
+    }
+
+    @MainActor
     func testFailedStartupPreservesUnreadIndexAndCanRetry() async throws {
         let song = try audio("Saved Song", in: root)
         let state = root.appendingPathComponent("State")
@@ -279,7 +308,7 @@ final class LibraryFlowTests: XCTestCase {
                                      original: AudioTags(title: "Original", artist: "Original artist"),
                                      draft: AudioTags(title: "My pending title", artist: "Original artist"),
                                      duration: 1, error: nil, sourceHash: "same",
-                                     draftArtwork: cover, importFolderIDs: ["old-folder"],
+                                     draftArtwork: ArtworkReference(cover), importFolderIDs: ["old-folder"],
                                      originalShazamAttribution: attribution, draftShazamAttribution: attribution)
         for hash in ["same", "changed"] {
             var incoming = existing
@@ -297,7 +326,7 @@ final class LibraryFlowTests: XCTestCase {
             XCTAssertEqual(refreshed.id, existing.id)
             XCTAssertEqual(refreshed.draft.title, existing.draft.title)
             XCTAssertEqual(refreshed.draft.artist, incoming.original.artist)
-            XCTAssertEqual(refreshed.draftArtwork, cover)
+            XCTAssertEqual(refreshed.draftArtwork, ArtworkReference(cover))
             XCTAssertEqual(refreshed.importFolderIDs, ["old-folder", "new-folder"])
             XCTAssertEqual(refreshed.draftShazamAttribution, attribution)
             XCTAssertEqual(refreshed.originalShazamAttribution, hash == "same" ? attribution : nil)
@@ -346,7 +375,7 @@ final class LibraryFlowTests: XCTestCase {
         let cover = AudioArtwork(data: Data([1, 2, 3]), mimeType: "image/jpeg")
         var document = AudioDocument(url: root.appendingPathComponent("complete.mp3"), bookmark: nil,
                                      original: tags, draft: tags, duration: 1, error: nil,
-                                     originalArtwork: cover, draftArtwork: cover)
+                                     originalArtwork: ArtworkReference(cover), draftArtwork: ArtworkReference(cover))
         XCTAssertTrue(document.hasCompleteMetadata)
         XCTAssertTrue(document.isScrapedOrComplete)
         XCTAssertFalse(document.isScraped, "A complete imported file does not need a scraping history")
@@ -368,7 +397,7 @@ final class LibraryFlowTests: XCTestCase {
             XCTAssertFalse(document.hasCompleteMetadata, "A missing or unknown cover does not establish completeness")
             XCTAssertFalse(document.isScrapedOrComplete)
         }
-        document.draftArtwork = AudioArtwork(data: Data(), mimeType: "image/jpeg")
+        document.draftArtwork = ArtworkReference(AudioArtwork(data: Data(), mimeType: "image/jpeg"))
         XCTAssertFalse(document.hasCompleteMetadata, "An empty artwork payload is not a cover")
 
         document.draft = .empty
@@ -600,7 +629,7 @@ final class LibraryFlowTests: XCTestCase {
         let folder = AudioFolder(url: album)
         var legacy = AudioDocument(url: source, bookmark: nil, original: snapshot.tags, draft: snapshot.tags,
                                    duration: snapshot.duration, error: nil, sourceHash: try AudioFileStore.fileHash(source),
-                                   originalArtwork: snapshot.artwork, draftArtwork: snapshot.artwork,
+                                   originalArtwork: snapshot.artwork.map(ArtworkReference.init), draftArtwork: snapshot.artwork.map(ArtworkReference.init),
                                    importFolderIDs: [folder.id])
         legacy.draft.title = "Keep my pending draft"
         let store = AudioFileStore(codec: NativeMetadataCodec(), storageDirectory: root.appendingPathComponent("State"))

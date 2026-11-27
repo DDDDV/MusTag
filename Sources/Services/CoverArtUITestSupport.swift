@@ -31,13 +31,14 @@ enum CoverArtUITestSupport {
         }
         let library = try await store.importFiles(from: urls)
         if !library.failures.isEmpty { throw MusTagError.message(library.failures.joined(separator: "\n")) }
+        let draftCover = try await store.storeArtwork(artwork(color: .systemIndigo))
         return library.documents.map { original in
             var file = original
             file.draft.albumArtist = "Ensemble"
             if file.fileName == urls[0].lastPathComponent {
                 file.draft.title = "A longer title for the first movement of a live recording"
                 file.draft.artist = ""
-                file.draftArtwork = artwork(color: .systemIndigo)
+                file.draftArtwork = draftCover
             }
             return file
         }

@@ -209,6 +209,11 @@ final class LocalFileDeletionTests: XCTestCase {
         try json(plan, to: state.appendingPathComponent("pending-deletion.json"))
         try FileManager.default.removeItem(at: local)
 
+        let startup = try await self.store().startupSnapshot()
+        XCTAssertFalse(exists(state.appendingPathComponent("pending-deletion.json")),
+                       "The deletion must finish before any directory summary becomes visible")
+        XCTAssertEqual(startup.directory?.standalone.files, 0)
+        XCTAssertEqual(startup.directory?.folders, [])
         let reloaded = try await self.store().loadLibrary()
 
         XCTAssertTrue(reloaded.documents.isEmpty)
@@ -287,19 +292,19 @@ final class LocalFileDeletionTests: XCTestCase {
         var document = try XCTUnwrap(imported.documents.first)
         document.draft.title = "Saved edit"
         let (saved, backup) = try await store.save(document)
-        let before = await store.backupAudioExists(backup)
+        let before = try await store.missingBackupAudio(in: [backup]).isEmpty
         XCTAssertTrue(before)
         var legacy = backup
         legacy.originalURL = source
         legacy.libraryRelativePath = nil
         legacy.bookmark = nil
-        let migratedLegacyIsAvailable = await store.backupAudioExists(legacy)
+        let migratedLegacyIsAvailable = try await store.missingBackupAudio(in: [legacy]).isEmpty
         XCTAssertTrue(migratedLegacyIsAvailable, "A migrated legacy backup must use the same local lookup as restore")
 
         let plan = try await store.prepareDeletion(urls: [saved.url])
         let result = try await store.deleteLocalFiles(plan)
         let backups = try await store.backups()
-        let after = await store.backupAudioExists(backup)
+        let after = try await store.missingBackupAudio(in: [backup]).isEmpty
 
         XCTAssertTrue(result.failures.isEmpty)
         XCTAssertEqual(backups.map(\.id), [backup.id])

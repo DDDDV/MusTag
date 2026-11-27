@@ -26,17 +26,15 @@ final class MusTagUITests: XCTestCase {
 
         let loading = app.descendants(matching: .any).matching(identifier: "libraryLoadingState").firstMatch
         let welcome = app.descendants(matching: .any).matching(identifier: "welcomeScreen").firstMatch
-        XCTAssertTrue(loading.waitForExistence(timeout: 3))
-        XCTAssertFalse(welcome.exists, "An unread library must not be presented as an empty library")
-        XCTAssertFalse(app.buttons["addAudioButton"].exists)
-        XCTAssertFalse(app.tabBars.firstMatch.exists, "Import entry points must wait for library restoration")
-        capture("cold-launch-restoring-library")
-
-        XCTAssertTrue(musicFolder.waitForExistence(timeout: 15))
+        XCTAssertTrue(musicFolder.waitForExistence(timeout: 3))
         XCTAssertFalse(loading.exists)
         XCTAssertFalse(welcome.exists)
+        XCTAssertFalse(app.buttons["addAudioButton"].exists)
         XCTAssertTrue(app.buttons["folderRow_Other Folder"].exists)
         XCTAssertTrue(app.buttons["folderRow_Empty Folder"].exists)
+        capture("cold-launch-restoring-library")
+
+        XCTAssertTrue(app.buttons["addAudioButton"].waitForExistence(timeout: 15))
         XCTAssertTrue(app.buttons["audioRow_UI Test.m4a"].exists)
         XCTAssertTrue(app.tabBars.buttons["Home"].isSelected)
         capture("cold-launch-restored-library")
@@ -381,15 +379,24 @@ final class MusTagUITests: XCTestCase {
 
     func testBulkImportedLibraryRemainsInteractiveWith600Files() {
         app.terminate()
-        app.launchArguments.append("--ui-testing-with-bulk-audio")
+        app.launchEnvironment["MUSTAG_UI_TEST_LIBRARY_ID"] = UUID().uuidString
+        app.launchArguments += ["--ui-testing-with-bulk-audio", "--ui-testing-with-complete-tags"]
         app.launch()
         let folder = app.buttons["folderRow_Bulk Downloads"]
-        XCTAssertTrue(folder.waitForExistence(timeout: 30))
+        XCTAssertTrue(folder.waitForExistence(timeout: 45))
+        app.terminate()
+        app.launchArguments.removeAll { $0 == "--ui-testing-with-bulk-audio" }
+        app.launchArguments.append("--ui-testing-delay-library-load")
+        app.launch()
+        XCTAssertTrue(folder.waitForExistence(timeout: 3))
+        XCTAssertFalse(app.descendants(matching: .any)["welcomeScreen"].exists)
+        XCTAssertFalse(app.buttons["addAudioButton"].exists)
         folder.tap()
-        XCTAssertTrue(app.navigationBars["Bulk Downloads"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["folderDetailsLoading"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.navigationBars["Bulk Downloads"].exists)
 
         let select = app.buttons["librarySelectButton"]
-        XCTAssertTrue(select.waitForExistence(timeout: 5))
+        XCTAssertTrue(select.waitForExistence(timeout: 15))
         select.tap()
         let selectedCount = app.staticTexts["selectedCountLabel"]
         XCTAssertEqual(selectedCount.label, "0 selected")
@@ -406,6 +413,11 @@ final class MusTagUITests: XCTestCase {
         XCTAssertFalse(firstRowID.isEmpty)
         let firstRow = app.buttons[firstRowID]
         XCTAssertTrue(firstRow.isHittable)
+        // The fixture has a solid indigo cover. Check the rendered thumbnail
+        // without making its decorative image an accessibility element.
+        let rendered = NSPredicate { _, _ in self.hasIndigoCover(firstRow.screenshot().image) }
+        expectation(for: rendered, evaluatedWith: firstRow)
+        waitForExpectations(timeout: 5)
         list.swipeUp()
         list.swipeUp()
         XCTAssertFalse(firstRow.isHittable, "The large folder must respond to scrolling")
@@ -418,6 +430,26 @@ final class MusTagUITests: XCTestCase {
         XCTAssertEqual(selectedCount.label, "0 selected")
         select.tap()
         XCTAssertEqual(select.label, "Select")
+    }
+
+    private func hasIndigoCover(_ image: UIImage) -> Bool {
+        guard let source = image.cgImage else { return false }
+        let width = Int(image.size.width), height = Int(image.size.height)
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue),
+              let pixels = context.data?.assumingMemoryBound(to: UInt8.self) else { return false }
+        context.draw(source, in: CGRect(origin: .zero, size: image.size))
+        for y in 0..<height {
+            var consecutive = 0
+            for x in 0..<min(width, 100) {
+                let offset = (y * width + x) * 4
+                let r = Int(pixels[offset]), g = Int(pixels[offset + 1]), b = Int(pixels[offset + 2])
+                consecutive = b > 170 && b - r > 70 && abs(r - g) < 20 ? consecutive + 1 : 0
+                if consecutive >= 30 { return true }
+            }
+        }
+        return false
     }
 
     func testFolderSelectionAndReviewStayWithinTheFolder() {
