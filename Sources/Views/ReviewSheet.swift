@@ -439,8 +439,9 @@ struct ReviewSheet: View {
             ForEach(items) { item in
                 let selected = !excludedIDs.contains(item.id)
                 let expanded = expandedIDs.contains(item.id)
-                ReviewTrackRow(item: item, isBatch: isBatch, selected: selected, expanded: expanded,
-                               isWorking: model.isWorking, toggleSelection: {
+                ReviewTrackRows(item: item, isBatch: isBatch, selected: selected, expanded: expanded,
+                                   showsSeparator: item.id != items.last?.id, isWorking: model.isWorking,
+                                   toggleSelection: {
                     if selected { excludedIDs.insert(item.id) } else { excludedIDs.remove(item.id) }
                 }, toggleExpansion: {
                     withAnimation(.snappy(duration: 0.2)) {
@@ -449,15 +450,6 @@ struct ReviewSheet: View {
                 }, revertField: { model.revertField($0, for: item.id) },
                    resetCover: { model.resetArtwork(for: item.id) },
                    discard: { model.discardChanges(for: item.id) })
-                .overlay(alignment: .bottom) {
-                    if item.id != items.last?.id {
-                        Rectangle()
-                            .fill(Color(uiColor: .separator))
-                            .frame(height: 0.5)
-                            .padding(.leading, (isBatch ? 44 : 0) + (typeSize.isAccessibilitySize ? 0 : 60))
-                            .allowsHitTesting(false)
-                    }
-                }
                 .listRowInsets(EdgeInsets(top: 0, leading: isBatch ? 4 : 16, bottom: 0, trailing: 16))
                 .listRowSeparator(.hidden)
             }
@@ -541,11 +533,12 @@ private extension ReviewSelectionSummary {
     }
 }
 
-private struct ReviewTrackRow: View {
+private struct ReviewTrackRows: View {
     let item: ReviewItem
     let isBatch: Bool
     let selected: Bool
     let expanded: Bool
+    let showsSeparator: Bool
     let isWorking: Bool
     let toggleSelection: () -> Void
     let toggleExpansion: () -> Void
@@ -554,91 +547,109 @@ private struct ReviewTrackRow: View {
     let discard: () -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
 
+    // Separate List rows keep the header anchored while the detail row is inserted or removed.
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 0) {
-                if isBatch {
-                    Button(action: toggleSelection) {
-                        Image(systemName: selected ? "checkmark.circle" : "circle")
-                            .font(.system(size: typeSize.isAccessibilitySize ? 22 : 17))
-                            .foregroundStyle(selected ? .secondary : .tertiary)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(isWorking)
-                    .accessibilityLabel(item.fileName)
-                    .accessibilityHint(selected ? L10n.text("Skip this file", "跳过此文件") : L10n.text("Include this file", "勾选此文件"))
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-                    .accessibilityIdentifier("reviewSelect_\(item.id)")
-                }
-                Button(action: toggleExpansion) {
-                    Group {
-                        if typeSize.isAccessibilitySize {
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack {
-                                    thumbnail
-                                    Spacer()
-                                    chevron
-                                }
-                                identity
-                            }
-                        } else {
-                            HStack(spacing: 12) {
-                                thumbnail
-                                identity
-                                chevron
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, 12)
-                    .contentShape(Rectangle())
+        header.overlay(alignment: .bottom) {
+            if !expanded { separator }
+        }
+        if expanded {
+            details.overlay(alignment: .bottom) { separator }
+        }
+    }
+
+    @ViewBuilder private var separator: some View {
+        if showsSeparator {
+            Rectangle()
+                .fill(Color(uiColor: .separator))
+                .frame(height: 0.5)
+                .padding(.leading, (isBatch ? 44 : 0) + (typeSize.isAccessibilitySize ? 0 : 60))
+                .allowsHitTesting(false)
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 0) {
+            if isBatch {
+                Button(action: toggleSelection) {
+                    Image(systemName: selected ? "checkmark.circle" : "circle")
+                        .font(.system(size: typeSize.isAccessibilitySize ? 22 : 17))
+                        .foregroundStyle(selected ? .secondary : .tertiary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .contextMenu { fileActions }
-                .accessibilityActions { fileActions }
-                .accessibilityValue(expanded ? L10n.text("Expanded", "已展开") : L10n.text("Collapsed", "已收起"))
-                .accessibilityIdentifier("reviewExpand_\(item.id)")
+                .disabled(isWorking)
+                .accessibilityLabel(item.fileName)
+                .accessibilityHint(selected ? L10n.text("Skip this file", "跳过此文件") : L10n.text("Include this file", "勾选此文件"))
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .accessibilityIdentifier("reviewSelect_\(item.id)")
             }
-
-            if expanded {
-                VStack(alignment: .leading, spacing: 12) {
-                    if item.hasArtworkChange {
-                        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
-                            : AnyLayout(HStackLayout(alignment: .top, spacing: 24))
-                        layout {
-                            ComparisonCover(artwork: item.originalArtwork, label: L10n.text("Original cover", "原封面"),
-                                            identifier: "originalArtworkPreview")
-                            ComparisonCover(artwork: item.draftArtwork, label: L10n.text("After saving", "保存后"),
-                                            identifier: "draftArtworkPreview")
+            Button(action: toggleExpansion) {
+                Group {
+                    if typeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                thumbnail
+                                Spacer()
+                                chevron
+                            }
+                            identity
                         }
-                    }
-                    ForEach(item.fieldDiffs) { diff in
-                        TagFieldDiffRow(diff: diff) {
-                            Button(L10n.text("Revert", "撤销")) { revertField(diff.field) }
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .frame(minHeight: 44)
-                                .buttonStyle(.borderless)
-                                .disabled(isWorking)
-                                .accessibilityLabel(L10n.text("Revert ", "恢复") + diff.field.label)
-                                .accessibilityIdentifier("reviewRevertField_\(item.id)_\(diff.field.rawValue)")
+                    } else {
+                        HStack(spacing: 12) {
+                            thumbnail
+                            identity
+                            chevron
                         }
-                    }
-                    if let record = item.draftShazamAttribution {
-                        ShazamAttributionView(attribution: record, context: L10n.text("Draft · Shazam recognition record", "草稿 · Shazam 识别记录"),
-                                              linkIdentifier: "reviewDraftAppleMusicLink_\(item.id)")
-                    }
-                    if let record = item.originalShazamAttribution, record != item.draftShazamAttribution {
-                        ShazamAttributionView(attribution: record, context: L10n.text("Original · Shazam recognition record", "原始内容 · Shazam 识别记录"),
-                                              linkIdentifier: "reviewOriginalAppleMusicLink_\(item.id)")
                     }
                 }
-                .padding(.leading, isBatch ? 12 : 0)
-                .padding(.bottom, 14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 12)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .contextMenu { fileActions }
+            .accessibilityActions { fileActions }
+            .accessibilityValue(expanded ? L10n.text("Expanded", "已展开") : L10n.text("Collapsed", "已收起"))
+            .accessibilityIdentifier("reviewExpand_\(item.id)")
+        }
+    }
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if item.hasArtworkChange {
+                let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+                    : AnyLayout(HStackLayout(alignment: .top, spacing: 24))
+                layout {
+                    ComparisonCover(artwork: item.originalArtwork, label: L10n.text("Original cover", "原封面"),
+                                    identifier: "originalArtworkPreview")
+                    ComparisonCover(artwork: item.draftArtwork, label: L10n.text("After saving", "保存后"),
+                                    identifier: "draftArtworkPreview")
+                }
+            }
+            ForEach(item.fieldDiffs) { diff in
+                TagFieldDiffRow(diff: diff) {
+                    Button(L10n.text("Revert", "撤销")) { revertField(diff.field) }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(minHeight: 44)
+                        .buttonStyle(.borderless)
+                        .disabled(isWorking)
+                        .accessibilityLabel(L10n.text("Revert ", "恢复") + diff.field.label)
+                        .accessibilityIdentifier("reviewRevertField_\(item.id)_\(diff.field.rawValue)")
+                }
+            }
+            if let record = item.draftShazamAttribution {
+                ShazamAttributionView(attribution: record, context: L10n.text("Draft · Shazam recognition record", "草稿 · Shazam 识别记录"),
+                                      linkIdentifier: "reviewDraftAppleMusicLink_\(item.id)")
+            }
+            if let record = item.originalShazamAttribution, record != item.draftShazamAttribution {
+                ShazamAttributionView(attribution: record, context: L10n.text("Original · Shazam recognition record", "原始内容 · Shazam 识别记录"),
+                                      linkIdentifier: "reviewOriginalAppleMusicLink_\(item.id)")
             }
         }
+        .padding(.leading, isBatch ? 12 : 0)
+        .padding(.bottom, 14)
     }
 
     private var thumbnail: some View {
@@ -648,9 +659,10 @@ private struct ReviewTrackRow: View {
     }
 
     private var chevron: some View {
-        Image(systemName: expanded ? "chevron.down" : "chevron.right")
+        Image(systemName: "chevron.right")
             .font(.system(size: typeSize.isAccessibilitySize ? 16 : 12, weight: .medium))
             .foregroundStyle(.tertiary)
+            .rotationEffect(.degrees(expanded ? 90 : 0))
             .accessibilityHidden(true)
     }
 
@@ -659,7 +671,7 @@ private struct ReviewTrackRow: View {
             Text(item.displayTitle)
                 .font(.headline)
                 .foregroundStyle(.primary)
-                .lineLimit(typeSize.isAccessibilitySize || expanded ? nil : 1)
+                .fixedSize(horizontal: false, vertical: true)
             if !item.metadataPreview.isEmpty {
                 Text(item.metadataPreview)
                     .font(.subheadline)
@@ -667,23 +679,19 @@ private struct ReviewTrackRow: View {
                     .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
             }
             let showFilename = item.fileName != item.displayTitle
-            if showFilename || !expanded {
-                let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
-                    : AnyLayout(HStackLayout(spacing: 4))
-                layout {
-                    if showFilename {
-                        Text(item.fileName)
-                            .truncationMode(.middle)
-                    }
-                    if !expanded {
-                        if showFilename && !typeSize.isAccessibilitySize { Text("·").accessibilityHidden(true) }
-                        Text(item.changeSummary).layoutPriority(1)
-                    }
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                : AnyLayout(HStackLayout(spacing: 4))
+            layout {
+                if showFilename {
+                    Text(item.fileName)
+                        .truncationMode(.middle)
+                    if !typeSize.isAccessibilitySize { Text("·").accessibilityHidden(true) }
                 }
-                .font(.caption)
-                .foregroundStyle(Color(uiColor: .secondaryLabel).opacity(0.8))
-                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                Text(item.changeSummary).layoutPriority(1)
             }
+            .font(.caption)
+            .foregroundStyle(Color(uiColor: .secondaryLabel).opacity(0.8))
+            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

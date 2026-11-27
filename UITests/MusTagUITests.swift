@@ -521,8 +521,12 @@ final class MusTagUITests: XCTestCase {
         XCTAssertEqual(toggles.count, 1)
         selectReviewFilter("all")
 
-        rows.element(boundBy: 1).tap()
-        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'reviewRevertField_'")).firstMatch.tap()
+        let track = rows.element(boundBy: 1)
+        XCTAssertTrue(track.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        track.tap()
+        let revert = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'reviewRevertField_'")).firstMatch
+        XCTAssertTrue(revert.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        revert.tap()
         XCTAssertEqual(summary.label, "0/1 selected")
         XCTAssertFalse(save.isEnabled)
         toggles.firstMatch.tap()
@@ -589,6 +593,36 @@ final class MusTagUITests: XCTestCase {
         save.tap()
         expectation(for: NSPredicate(format: "label == %@", "Review 12"), evaluatedWith: review)
         waitForExpectations(timeout: 15)
+    }
+
+    func testReviewDisclosureKeepsTrackInPlace() {
+        app.launchArguments.append("--ui-testing-review-batch")
+        app.launch()
+        let review = app.buttons["reviewButton"]
+        XCTAssertTrue(review.waitForExistence(timeout: 15))
+        review.tap()
+
+        let headers = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'reviewExpand_'"))
+        let revert = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'reviewRevertField_'")).firstMatch
+        // The first track has a long title and a cover diff. The ninth is below the initial viewport.
+        for (file, nextFile) in [("Review 01.m4a", "Review 02.m4a"), ("Review 09.m4a", "Review 10.m4a")] {
+            let track = headers.matching(NSPredicate(format: "label CONTAINS %@", file)).firstMatch
+            let nextTrack = headers.matching(NSPredicate(format: "label CONTAINS %@", nextFile)).firstMatch
+            reveal(nextTrack)
+            XCTAssertTrue(track.isHittable)
+            let headerFrame = track.frame
+            let nextY = nextTrack.frame.minY
+
+            track.tap()
+            XCTAssertTrue(revert.waitForExistence(timeout: 5))
+            XCTAssertEqual(track.frame, headerFrame)
+            XCTAssertGreaterThanOrEqual(nextTrack.frame.minY - nextY, revert.frame.height)
+
+            track.tap()
+            XCTAssertTrue(revert.waitForNonExistence(timeout: 5))
+            XCTAssertEqual(track.frame, headerFrame)
+            XCTAssertEqual(nextTrack.frame.minY, nextY, accuracy: 1)
+        }
     }
 
     func testBatchReviewControlsAtAccessibilitySize() {
@@ -1469,7 +1503,10 @@ final class MusTagUITests: XCTestCase {
 
     private func selectReviewFilter(_ filter: String) {
         let menu = app.buttons["reviewFilterMenu"]
-        reveal(menu, towardTop: true)
+        // A pull while the previous menu is dismissing would open the review search.
+        if !menu.wait(for: \.isHittable, toEqual: true, timeout: 2) {
+            reveal(menu, towardTop: true)
+        }
         menu.tap()
         app.buttons["reviewFilter_" + filter].tap()
     }
