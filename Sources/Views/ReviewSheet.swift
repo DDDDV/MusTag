@@ -290,10 +290,7 @@ struct ReviewSheet: View {
     @State private var expandedIDs: Set<UUID>
     @State private var activeFilter: ReviewFilter = .all
     @State private var searchText = ""
-    @State private var searchPresented = false
     @FocusState private var searchFocused: Bool
-    @State private var showsSearch = false
-    @State private var listIsAtTop = true
     @State private var showsBackupAlert = false
     @State private var showsBackupSheet = false
 
@@ -318,34 +315,8 @@ struct ReviewSheet: View {
                     } actions: {
                         Button(L10n.text("Done", "完成")) { dismiss() }
                     }
-                } else if isBatch {
-                    let list = reviewList(items, filters: filters, filter: filter)
-                    if typeSize.isAccessibilitySize || showsSearch {
-                        list.searchable(text: $searchText, isPresented: $searchPresented,
-                                        placement: .navigationBarDrawer(displayMode: .automatic),
-                                        prompt: L10n.text("Filename, title, artist or album", "文件名、曲名、艺术家或专辑"))
-                            .searchFocused($searchFocused)
-                            .searchPresentationToolbarBehavior(.avoidHidingContent)
-                            .task { if showsSearch { searchPresented = true } }
-                            .onChange(of: searchPresented) { _, presented in
-                                if !presented && searchText.isEmpty { showsSearch = false }
-                            }
-                    } else {
-                        list.scrollBounceBehavior(.always, axes: .vertical)
-                            .onScrollGeometryChange(for: Bool.self) { geometry in
-                                geometry.contentOffset.y + geometry.contentInsets.top <= 1
-                            } action: { _, atTop in
-                                listIsAtTop = atTop
-                            }
-                            .simultaneousGesture(DragGesture(minimumDistance: 8).onChanged { drag in
-                                let distance = drag.translation
-                                if listIsAtTop && distance.height >= 8 && distance.height > 2 * abs(distance.width) {
-                                    openSearch()
-                                }
-                            })
-                    }
                 } else {
-                    reviewList(items, filters: [], filter: .all)
+                    reviewList(items, filters: isBatch ? filters : [], filter: filter)
                 }
             }
             .navigationTitle(L10n.text("Review changes", "预览修改"))
@@ -361,22 +332,28 @@ struct ReviewSheet: View {
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if !snapshot.items.isEmpty && !searchFocused {
-                    PreviewActionBar {
-                        if isBatch {
-                            Text(selection.summary(total: snapshot.items.count))
-                                .accessibilityIdentifier("reviewSelectionSummary")
+                if !snapshot.items.isEmpty {
+                    VStack(spacing: 0) {
+                        if !searchFocused {
+                            PreviewActionBar {
+                                if isBatch {
+                                    Text(selection.summary(total: snapshot.items.count))
+                                        .accessibilityIdentifier("reviewSelectionSummary")
+                                }
+                            } actionButton: {
+                                Button(L10n.text("Save changes", "保存修改")) {
+                                    let ids = snapshot.selectedIDs(excludedIDs: excludedIDs)
+                                    guard !ids.isEmpty, !model.isWorking else { return }
+                                    model.save(ids)
+                                    dismiss()
+                                }
+                                .disabled(selection.fileCount == 0 || model.isWorking)
+                                .accessibilityIdentifier("confirmSaveButton")
+                            }
                         }
-                    } actionButton: {
-                        Button(L10n.text("Save changes", "保存修改")) {
-                            let ids = snapshot.selectedIDs(excludedIDs: excludedIDs)
-                            guard !ids.isEmpty, !model.isWorking else { return }
-                            model.save(ids)
-                            dismiss()
-                        }
-                        .disabled(selection.fileCount == 0 || model.isWorking)
-                        .accessibilityIdentifier("confirmSaveButton")
+                        if isBatch { searchBar }
                     }
+                    .background(Color(uiColor: .systemBackground))
                 }
             }
             .modifier(BackupInformation(showsAlert: $showsBackupAlert, showsSheet: $showsBackupSheet))
@@ -385,7 +362,7 @@ struct ReviewSheet: View {
             }
         }
         .tint(.primary)
-        .presentationContentInteraction(.scrolls)
+        .presentationDragIndicator(.visible)
         .onReceive(model.$documents) { documents in
             let snapshot = ReviewSnapshot(documents: documents, targetIDs: documentIDs)
             let retained = Set(snapshot.items.map(\.id))
@@ -393,6 +370,45 @@ struct ReviewSheet: View {
             expandedIDs.formIntersection(retained)
             cachedSnapshot = snapshot
         }
+    }
+
+    private var searchBar: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                TextField(L10n.text("Search files", "搜索文件"), text: $searchText)
+                    .focused($searchFocused)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.search)
+                    .onSubmit { searchFocused = false }
+                    .accessibilityAddTraits(.isSearchField)
+                    .accessibilityHint(L10n.text("Filename, title, artist or album", "文件名、曲名、艺术家或专辑"))
+                    .accessibilityIdentifier("reviewSearchField")
+                if !searchText.isEmpty {
+                    Button { searchText = "" } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                            .frame(minWidth: 44, minHeight: 44)
+                    }
+                    .accessibilityLabel(L10n.text("Clear search", "清除搜索"))
+                }
+            }
+            .padding(.leading, 14)
+            .padding(.trailing, searchText.isEmpty ? 14 : 0)
+            .frame(minHeight: 44)
+            .background(Color(uiColor: .secondarySystemFill), in: Capsule())
+            .contentShape(Capsule())
+            .onTapGesture { searchFocused = true }
+            if searchFocused {
+                Button(L10n.text("Done", "完成")) { searchFocused = false }
+                    .frame(minHeight: 44)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
     }
 
     private func reviewList(_ items: [ReviewItem], filters: [ReviewFilter], filter: ReviewFilter) -> some View {
@@ -426,8 +442,7 @@ struct ReviewSheet: View {
                     Button(L10n.text("Show all", "显示全部")) {
                         activeFilter = .all
                         searchText = ""
-                        searchPresented = false
-                        showsSearch = false
+                        searchFocused = false
                     }
                     .font(.subheadline)
                     .buttonStyle(.borderless)
@@ -465,11 +480,6 @@ struct ReviewSheet: View {
                 let ids = Set(visibleItems.map(\.id))
                 let allSelected = excludedIDs.isDisjoint(with: ids)
                 let allExpanded = ids.isSubset(of: expandedIDs)
-                if !searchFocused {
-                    Button(L10n.text("Search", "搜索"), action: openSearch)
-                        .accessibilityIdentifier("reviewSearchOption")
-                    Divider()
-                }
                 Button(allSelected ? L10n.text("Deselect current results", "取消选择当前结果")
                                    : L10n.text("Select current results", "全选当前结果")) {
                     if allSelected { excludedIDs.formUnion(ids) } else { excludedIDs.subtract(ids) }
@@ -509,14 +519,6 @@ struct ReviewSheet: View {
         .accessibilityIdentifier("reviewMoreOptionsButton")
     }
 
-    private func openSearch() {
-        if showsSearch || typeSize.isAccessibilitySize {
-            searchPresented = true
-            searchFocused = true
-        } else {
-            showsSearch = true
-        }
-    }
 }
 
 private extension ReviewSelectionSummary {

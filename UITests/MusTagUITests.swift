@@ -557,16 +557,21 @@ final class MusTagUITests: XCTestCase {
         let save = app.buttons["confirmSaveButton"]
         XCTAssertTrue(save.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["reviewToggleExpandAllButton"].exists)
-        XCTAssertFalse(app.searchFields.firstMatch.exists)
+        let search = app.descendants(matching: .any)["reviewSearchField"]
+        XCTAssertTrue(search.isHittable)
+        XCTAssertGreaterThan(search.frame.midY, save.frame.maxY)
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
         capture("review-large-batch")
 
-        let search = openReviewSearch()
+        search.tap()
         search.typeText("nonexistent")
         XCTAssertTrue(app.staticTexts["No matching files"].exists)
-        XCTAssertLessThanOrEqual(app.buttons["Show all"].frame.maxY, app.keyboards.firstMatch.frame.minY)
+        XCTAssertLessThanOrEqual(app.buttons["Show all"].frame.maxY, search.frame.minY)
+        XCTAssertLessThanOrEqual(search.frame.maxY, app.keyboards.firstMatch.frame.minY)
         capture("review-search-keyboard")
         search.typeText("\n")
-        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["No matching files"].exists)
         app.buttons["Show all"].tap()
 
         selectReviewFilter("artwork")
@@ -593,6 +598,25 @@ final class MusTagUITests: XCTestCase {
         save.tap()
         expectation(for: NSPredicate(format: "label == %@", "Review 12"), evaluatedWith: review)
         waitForExpectations(timeout: 15)
+    }
+
+    func testPullDownFromTopOfReviewListDismissesSheet() {
+        app.launchArguments.append("--ui-testing-review-batch")
+        app.launch()
+        let review = app.buttons["reviewButton"]
+        XCTAssertTrue(review.waitForExistence(timeout: 15))
+        review.tap()
+
+        let list = app.collectionViews["reviewList"]
+        XCTAssertTrue(list.waitForExistence(timeout: 5))
+        let start = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
+        let end = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
+        start.press(forDuration: 0.05, thenDragTo: end)
+
+        XCTAssertTrue(list.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(review.isHittable)
+        XCTAssertEqual(review.label, "Review 13")
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
     }
 
     func testReviewDisclosureKeepsTrackInPlace() {
@@ -634,7 +658,9 @@ final class MusTagUITests: XCTestCase {
         XCTAssertTrue(review.waitForExistence(timeout: 15))
         review.tap()
         capture("review-ax-batch")
-        let search = openReviewSearch()
+        let search = app.descendants(matching: .any)["reviewSearchField"]
+        XCTAssertTrue(search.isHittable)
+        search.tap()
         search.typeText("Review 01")
         search.typeText("\n")
         XCTAssertTrue(app.buttons["confirmSaveButton"].waitForExistence(timeout: 5))
@@ -1488,22 +1514,8 @@ final class MusTagUITests: XCTestCase {
         XCTAssertTrue(restore.waitForNonExistence(timeout: 10))
     }
 
-    private func openReviewSearch() -> XCUIElement {
-        let field = app.searchFields.firstMatch
-        if !field.exists || !field.isHittable {
-            let list = app.collectionViews["reviewList"]
-            let start = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
-            let end = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
-            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
-        }
-        XCTAssertTrue(field.waitForExistence(timeout: 5))
-        field.tap()
-        return field
-    }
-
     private func selectReviewFilter(_ filter: String) {
         let menu = app.buttons["reviewFilterMenu"]
-        // A pull while the previous menu is dismissing would open the review search.
         if !menu.wait(for: \.isHittable, toEqual: true, timeout: 2) {
             reveal(menu, towardTop: true)
         }
