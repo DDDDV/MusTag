@@ -441,6 +441,61 @@ final class MusTagUITests: XCTestCase {
         XCTAssertEqual(selectedCount.label, "4 selected")
     }
 
+    func testBatchReviewSupportsFilteringSelectiveSaveAndSingleFieldRevert() {
+        launchWithFolders()
+        editTrack("UI Test.m4a", prefix: "Batch A ")
+        let musicFolder = app.buttons["folderRow_Music Folder"]
+        XCTAssertTrue(musicFolder.waitForExistence(timeout: 5))
+        musicFolder.tap()
+        editTrack("Folder Track.m4a", prefix: "Batch B ")
+        app.navigationBars["Music Folder"].buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(musicFolder.waitForExistence(timeout: 5))
+
+        let review = app.buttons["reviewButton"]
+        XCTAssertEqual(review.label, "Review 2")
+        review.tap()
+
+        let save = app.buttons["confirmSaveButton"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        XCTAssertEqual(save.label, "Save 2 files")
+        XCTAssertTrue(app.staticTexts["UI Test.m4a"].exists)
+        XCTAssertTrue(app.staticTexts["Folder Track.m4a"].exists)
+        capture("review-batch-2files")
+
+        // Filter to overwrites (both files modified existing titles)
+        let overwritesFilter = app.buttons["reviewFilter_overwrites"]
+        XCTAssertTrue(overwritesFilter.exists)
+        overwritesFilter.tap()
+        XCTAssertTrue(app.staticTexts["UI Test.m4a"].exists)
+        app.buttons["reviewFilter_all"].tap()
+
+        // Uncheck one file to skip it from this save batch
+        let toggles = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "reviewSelect_"))
+        XCTAssertEqual(toggles.count, 2)
+        toggles.element(boundBy: 0).tap()
+        XCTAssertEqual(save.label, "Save 1 file")
+
+        // Switch to Skipped filter and confirm 1 skipped item is shown
+        let skippedFilter = app.buttons["reviewFilter_excluded"]
+        XCTAssertTrue(skippedFilter.waitForExistence(timeout: 3))
+        skippedFilter.tap()
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "reviewSelect_")).count, 1)
+        app.buttons["reviewFilter_all"].tap()
+
+        // Revert one field on one of the tracks directly in ReviewSheet
+        let revertButtons = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "reviewRevertField_"))
+        XCTAssertEqual(revertButtons.count, 2)
+        revertButtons.element(boundBy: 0).tap()
+        // Only 1 file remains with changes (and it is still selected)
+        expectation(for: NSPredicate(format: "label == %@", "Save 1 file"), evaluatedWith: save)
+        waitForExpectations(timeout: 3)
+
+        capture("review-batch-modern")
+        save.tap()
+        expectation(for: NSPredicate(format: "exists == true AND enabled == false"), evaluatedWith: review)
+        waitForExpectations(timeout: 15)
+    }
+
     func testBatchRemovalCanBeCancelledThenRemovesAllSelectedLibraryFiles() {
         launchWithFolders()
         let musicFolder = app.buttons["folderRow_Music Folder"]

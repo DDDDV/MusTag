@@ -186,6 +186,7 @@
 		C5F94F62C92459A89EE06BAC /* opusfile.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 0AED8F8F3E85670B7F9EC4CE /* opusfile.cpp */; };
 		C6908E9B6D65956D864A4378 /* id3v2tag.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 928903AADF248B0BFD4F8D67 /* id3v2tag.cpp */; };
 		C79EA1AF320077FF779C3A7C /* wavpackfile.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 521513596B0057D2C448848D /* wavpackfile.cpp */; };
+		C896A6692AE531A43254A6DD /* ReviewFlowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC1C41E48C91A5E04DCEADCD /* ReviewFlowTests.swift */; };
 		C93DB6FE4341791AFDC5AB1A /* AppleMusicMetadataService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A0F5A06809850A908664C88 /* AppleMusicMetadataService.swift */; };
 		CECBDA0CAEC33860796FE2C7 /* NativeMetadataCodec.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2FCB4BB1F1B457FAFC1B9B9 /* NativeMetadataCodec.swift */; };
 		D0EFE44EDB5AC66A248098A7 /* mp4item.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 09875760E2453A79350D7380 /* mp4item.cpp */; };
@@ -509,6 +510,7 @@
 		F96F1B7F7EA616E09295099E /* id3v2frame.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = id3v2frame.cpp; sourceTree = "<group>"; };
 		FA85429D5B1DC0A3D1C5878B /* relativevolumeframe.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = relativevolumeframe.cpp; sourceTree = "<group>"; };
 		FB8FD423CA09AE4A7E99FDC6 /* wavproperties.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = wavproperties.cpp; sourceTree = "<group>"; };
+		FC1C41E48C91A5E04DCEADCD /* ReviewFlowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewFlowTests.swift; sourceTree = "<group>"; };
 		FCA46A43D708974A1FDBF696 /* base64.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = base64.cpp; sourceTree = "<group>"; };
 		FD053E589E4B07120B39184D /* oggpage.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = oggpage.cpp; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -1127,6 +1129,7 @@
 				3F2CA103A63E5AA8D34F74C8 /* MusicServerConnectionTests.swift */,
 				72097A2B45740AF7A85AAB7B /* NativeAudioTests.swift */,
 				DBB903A570AAE4A6E5955D22 /* RemoteFileProviderTests.swift */,
+				FC1C41E48C91A5E04DCEADCD /* ReviewFlowTests.swift */,
 				D4815907F16E4AB322321791 /* ShazamFlowTests.swift */,
 				43D76111BE9C2F1B7419D8C2 /* ShazamRecognitionTests.swift */,
 				D301E27A45D4CD20A1166C92 /* WiFiImportTests.swift */,
@@ -1581,6 +1584,7 @@
 				F2CF319C2D6C86253D20F0EE /* MusicServerConnectionTests.swift in Sources */,
 				F7369280A063F1715E86E7BB /* NativeAudioTests.swift in Sources */,
 				A564DF2FA2A050AA99DD7175 /* RemoteFileProviderTests.swift in Sources */,
+				C896A6692AE531A43254A6DD /* ReviewFlowTests.swift in Sources */,
 				46F88EEA3F965D56C86C5265 /* ShazamFlowTests.swift in Sources */,
 				C1567D84D206A1CA78832837 /* ShazamRecognitionTests.swift in Sources */,
 				37BBD0E3A8B004A046A7A3BD /* WiFiImportTests.swift in Sources */,

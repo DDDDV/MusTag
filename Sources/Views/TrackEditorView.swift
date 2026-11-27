@@ -271,13 +271,31 @@ struct ShazamAttributionView: View {
     // Describe the persisted match as a record, not as the source of every current tag.
     var context: String = L10n.text("Shazam recognition record", "Shazam 识别记录")
     let linkIdentifier: String
+    var compact: Bool = false
+
+    private var summaryLine: String {
+        [attribution.title, attribution.artist].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
 
     var body: some View {
+        Group {
+            if compact {
+                compactBody
+            } else {
+                standardBody
+            }
+        }
+        .sheet(isPresented: $showsMetadataDetails) {
+            RecognitionMetadataDetailsView(attribution: attribution)
+        }
+    }
+
+    private var standardBody: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(context)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Text([attribution.title, attribution.artist].filter { !$0.isEmpty }.joined(separator: " · "))
+            Text(summaryLine)
                 .font(.subheadline)
             if let url = attribution.appleMusicURL {
                 Link(destination: url) {
@@ -295,9 +313,71 @@ struct ShazamAttributionView: View {
             }
         }
         .padding(.vertical, 3)
-        .sheet(isPresented: $showsMetadataDetails) {
-            RecognitionMetadataDetailsView(attribution: attribution)
+    }
+
+    private var compactBody: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "shazam.logo.fill")
+                    .font(.caption)
+                    .foregroundStyle(.indigo)
+                    .padding(.top, 2)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(context)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    if !summaryLine.isEmpty {
+                        Text(summaryLine)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            if attribution.appleMusicURL != nil || attribution.metadata != nil || attribution.appleMusicMetadata != nil {
+                HStack(spacing: 8) {
+                    if let url = attribution.appleMusicURL {
+                        Link(destination: url) {
+                            Label(L10n.text("Apple Music", "Apple Music"), systemImage: "arrow.up.right")
+                                .font(.caption2.weight(.medium))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(.indigo.opacity(0.11), in: Capsule())
+                        }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(.indigo)
+                        .accessibilityLabel(L10n.text("Listen on Apple Music", "在 Apple Music 中聆听"))
+                        .accessibilityIdentifier(linkIdentifier)
+                    }
+                    if attribution.metadata != nil || attribution.appleMusicMetadata != nil {
+                        Button {
+                            showsMetadataDetails = true
+                        } label: {
+                            Text(L10n.text("Recognition details", "识别详情"))
+                                .font(.caption2.weight(.medium))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
+                        }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("shazamMetadataDetailsButton")
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
         }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(Color(uiColor: .tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
     }
 }
 
