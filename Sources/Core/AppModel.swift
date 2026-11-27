@@ -207,6 +207,10 @@ final class AppModel: ObservableObject {
                 documents = result.documents
                 folders = result.folders
                 if !result.failures.isEmpty { throw MusTagError.message(result.failures.joined(separator: "\n")) }
+            } else if ProcessInfo.processInfo.arguments.contains("--ui-testing-review-batch"),
+                      let directory = uiTestDirectory {
+                let source = try Self.makeUITestAudio(in: directory)
+                documents = try await CoverArtUITestSupport.reviewBatch(from: source, store: fileStore)
             } else if ProcessInfo.processInfo.arguments.contains("--ui-testing-with-bulk-audio"),
                       let directory = uiTestDirectory {
                 let fixture = try Self.makeUITestAudio(in: directory)
@@ -464,14 +468,38 @@ final class AppModel: ObservableObject {
     }
 
     func discardChanges(for id: UUID) {
+        discardChanges(for: [id])
+    }
+
+    func discardChanges(for ids: Set<UUID>) {
+        guard !isWorking, !ids.isEmpty else { return }
+        var changed = false
+        for index in documents.indices where ids.contains(documents[index].id) {
+            let id = documents[index].id
+            documents[index].draft = documents[index].original
+            documents[index].draftArtwork = documents[index].originalArtwork
+            documents[index].draftShazamAttribution = documents[index].originalShazamAttribution
+            documents[index].draftScrapeStatus = documents[index].effectiveOriginalScrapeStatus
+            documents[index].error = nil
+            appliedCandidateIDs.removeValue(forKey: id)
+            appliedReleaseChoices.removeValue(forKey: id)
+            changed = true
+        }
+        if changed { schedulePersistence() }
+    }
+
+    func revertField(_ field: TagField, for id: UUID) {
         guard !isWorking, let index = documents.firstIndex(where: { $0.id == id }) else { return }
-        documents[index].draft = documents[index].original
-        documents[index].draftArtwork = documents[index].originalArtwork
-        documents[index].draftShazamAttribution = documents[index].originalShazamAttribution
-        documents[index].draftScrapeStatus = documents[index].effectiveOriginalScrapeStatus
+        let originalValue = field.value(in: documents[index].original)
+        guard field.value(in: documents[index].draft) != originalValue else { return }
+        field.set(originalValue, in: &documents[index].draft)
         documents[index].error = nil
         appliedCandidateIDs.removeValue(forKey: id)
         appliedReleaseChoices.removeValue(forKey: id)
+        if !documents[index].hasChanges {
+            documents[index].draftShazamAttribution = documents[index].originalShazamAttribution
+            documents[index].draftScrapeStatus = documents[index].effectiveOriginalScrapeStatus
+        }
         schedulePersistence()
     }
 

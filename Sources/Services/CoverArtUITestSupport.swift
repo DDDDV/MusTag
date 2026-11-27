@@ -11,11 +11,36 @@ enum CoverArtUITestSupport {
         try codec.write(AudioTags(title: title, artist: "Test artist", album: "Test album",
                                   albumArtist: "Test artist", year: "2026", trackNumber: "1",
                                   discNumber: "1", genre: "Pop"), to: url)
+        try codec.writeArtwork(artwork(color: .systemIndigo), to: url)
+    }
+
+    private static func artwork(color: UIColor) -> AudioArtwork {
         let data = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24)).pngData { context in
-            UIColor.systemIndigo.setFill()
+            color.setFill()
             context.fill(CGRect(x: 0, y: 0, width: 24, height: 24))
         }
-        try codec.writeArtwork(AudioArtwork(data: data, mimeType: "image/png"), to: url)
+        return AudioArtwork(data: data, mimeType: "image/png")
+    }
+
+    static func reviewBatch(from source: URL, store: AudioFileStore) async throws -> [AudioDocument] {
+        let urls = try (1...13).map { index in
+            let url = source.deletingLastPathComponent().appendingPathComponent(String(format: "Review %02d.m4a", index))
+            try FileManager.default.copyItem(at: source, to: url)
+            if index == 1 { try NativeMetadataCodec().writeArtwork(artwork(color: .systemOrange), to: url) }
+            return url
+        }
+        let library = try await store.importFiles(from: urls)
+        if !library.failures.isEmpty { throw MusTagError.message(library.failures.joined(separator: "\n")) }
+        return library.documents.map { original in
+            var file = original
+            file.draft.albumArtist = "Ensemble"
+            if file.fileName == urls[0].lastPathComponent {
+                file.draft.title = "A longer title for the first movement of a live recording"
+                file.draft.artist = ""
+                file.draftArtwork = artwork(color: .systemIndigo)
+            }
+            return file
+        }
     }
 
     static func session() -> URLSession {
