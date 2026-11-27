@@ -514,6 +514,30 @@ final class AudioFileStoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: document.url), beforeUndo)
     }
 
+    func testRepeatedSaveBytesStillRequireNewestUndoFirst() async throws {
+        let store = makeStore()
+        var doc = try await firstDocument(fixture(), store: store)
+        doc.draft.title = "First edit"
+        let (first, oldest) = try await store.save(doc)
+        doc = first
+        doc.draft.title = "Second edit"
+        let (second, middle) = try await store.save(doc)
+        doc = second
+        doc.draft.title = "First edit"
+        let (third, newest) = try await store.save(doc)
+        XCTAssertEqual(third.sourceHash, first.sourceHash)
+        // The current bytes match the oldest written hash and the middle original hash.
+        for record in [oldest, middle] {
+            let preview = try await store.previewRestore(record)
+            XCTAssertEqual(preview.state, .newerSave)
+            do { _ = try await store.restore(record); XCTFail("Undo skipped the newest save") }
+            catch { XCTAssertEqual(error.localizedDescription, RestoreState.newerSave.message) }
+        }
+        XCTAssertEqual(try AudioFileStore.fileHash(doc.url), third.sourceHash)
+        for record in [newest, middle, oldest] { _ = try await store.restore(record) }
+        XCTAssertEqual(try AudioFileStore.fileHash(doc.url), oldest.originalHash)
+    }
+
     func testDraftAndUndoJournalSurviveNewStoreInstance() async throws {
         let song = try fixture()
         let store = makeStore()
@@ -605,58 +629,101 @@ final class AudioFileStoreTests: XCTestCase {
                           "Only the encoded audio-length bookkeeping may change")
     }
 
-    func testLegacyFullFileBackupRestoresAfterUndoingNewMetadataBackup() async throws {
-        let song = try fixture()
-        let original = try Data(contentsOf: song)
-        let originalHash = try AudioFileStore.fileHash(song)
-        let originalTags = try FixtureCodec().read(from: song).tags
+    func testDamagedRowsDoNotHideOtherSavesOrAuthorizeUndo() async throws {
         let store = makeStore()
-        _ = try await store.loadLibrary()
-        let backupURL = root.appendingPathComponent("State/Backups/legacy.mp3")
-        try original.write(to: backupURL)
-        var tags = originalTags
-        tags.title = "Saved by an older version"
-        try FixtureCodec().write(tags, to: song)
-        let legacyEdited = try Data(contentsOf: song)
-        let document = AudioDocument(url: song, bookmark: nil, original: tags, draft: tags,
-                                     duration: 180, error: nil, sourceHash: try AudioFileStore.fileHash(song))
-        try await store.persistDocuments([document])
-        let legacy = BackupRecord(documentID: document.id, originalURL: song, bookmark: nil,
-                                  backupURL: backupURL, originalHash: originalHash,
-                                  writtenHash: document.sourceHash)
-        var records = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode([legacy])) as? [[String: Any]])
-        records[0].removeValue(forKey: "backupHash")
-        try JSONSerialization.data(withJSONObject: records).write(to: root.appendingPathComponent("State/backups.json"))
+        var doc = try await firstDocument(fixture(), store: store)
+        let original = try Data(contentsOf: doc.url)
+        doc.draft.title = "Saved edit"
+        let (_, valid) = try await store.save(doc)
+        let edited = try Data(contentsOf: doc.url)
+        let journal = root.appendingPathComponent("State/backups.json")
+        let entry = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(valid)) as? [String: Any])
+        var rows: [Any] = [entry, "unreadable row"]
+        var damagedIDs: [UUID] = []
+        for field in ["backupHash", "originalHash", "writtenHash"] {
+            for value: Any? in [nil, NSNull(), 42, "invalid"] {
+                var row = entry
+                let id = UUID()
+                row["id"] = id.uuidString
+                let url = valid.backupURL.deletingLastPathComponent().appendingPathComponent(id.uuidString + ".mustagbackup")
+                if field == "backupHash", value == nil {
+                    // Even an exact copy of the original cannot substitute for a verified archive.
+                    try original.write(to: url)
+                } else {
+                    try FileManager.default.copyItem(at: valid.backupURL, to: url)
+                }
+                row["backupURL"] = url.absoluteString
+                row[field] = value
+                damagedIDs.append(id)
+                rows.append(row)
+            }
+        }
+        var badPath = entry
+        let pathID = UUID()
+        let url = valid.backupURL.deletingLastPathComponent().appendingPathComponent(pathID.uuidString + ".mustagbackup")
+        try FileManager.default.copyItem(at: valid.backupURL, to: url)
+        badPath["backupURL"] = url.absoluteString
+        badPath["id"] = pathID.uuidString
+        badPath["libraryRelativePath"] = "../outside.mp3"
+        damagedIDs.append(pathID)
+        rows.append(badPath)
+        var duplicate = entry
+        let duplicateID = UUID()
+        let duplicateURL = valid.backupURL.deletingLastPathComponent().appendingPathComponent(duplicateID.uuidString + ".mustagbackup")
+        try FileManager.default.copyItem(at: valid.backupURL, to: duplicateURL)
+        duplicate["id"] = duplicateID.uuidString
+        duplicate["backupURL"] = duplicateURL.absoluteString
+        damagedIDs.append(duplicateID)
+        rows.append(["id": duplicateID.uuidString])
+        rows.append(duplicate)
+        let bytes = try JSONSerialization.data(withJSONObject: rows)
+        try bytes.write(to: journal)
 
-        let relaunched = makeStore()
-        let library = try await relaunched.loadLibrary()
-        var nextEdit = try XCTUnwrap(library.documents.first)
-        XCTAssertNotEqual(nextEdit.url, song)
-        XCTAssertEqual(nextEdit.id, document.id)
-        let loaded = try await relaunched.backups()
-        let backup = try XCTUnwrap(loaded.first)
-        XCTAssertNil(backup.backupHash)
-        XCTAssertNil(backup.originalTags)
-        XCTAssertNil(backup.writtenTags)
-        XCTAssertEqual(try Data(contentsOf: backup.backupURL), original)
-        nextEdit.draft.title = "Saved by the new version"
-        let (_, metadataBackup) = try await relaunched.save(nextEdit)
-        XCTAssertNotNil(metadataBackup.backupHash)
-        do {
-            _ = try await relaunched.restore(backup)
-            XCTFail("The legacy restore must still require newer saves to be undone first")
-        } catch { }
-        _ = try await relaunched.restore(metadataBackup)
-        XCTAssertEqual(try Data(contentsOf: nextEdit.url), legacyEdited)
-        let preview = try await relaunched.previewRestore(backup)
-        XCTAssertEqual(preview.state, .ready)
-        XCTAssertEqual(preview.fields.first?.before, "Saved by an older version")
-        XCTAssertEqual(preview.fields.first?.after, "Original")
-        let restored = try await relaunched.restore(backup)
-        XCTAssertEqual(restored.original, originalTags)
+        let records = try await store.backups()
+        XCTAssertEqual(Set(records.map(\.id)), Set(damagedIDs + [valid.id]))
+        for record in records where damagedIDs.contains(record.id) {
+            do { _ = try await store.previewRestore(record); XCTFail("Invalid record offered a preview") }
+            catch { XCTAssertTrue(error is MusTagError) }
+            do { _ = try await store.restore(record); XCTFail("Invalid record authorized a write") }
+            catch { XCTAssertTrue(error is MusTagError) }
+        }
+        XCTAssertEqual(try Data(contentsOf: doc.url), edited)
+        XCTAssertEqual(try Data(contentsOf: journal), bytes)
+        let restored = try await store.restore(valid)
         XCTAssertEqual(try Data(contentsOf: restored.url), original)
-        XCTAssertEqual(try Data(contentsOf: song), legacyEdited, "Legacy restore must not write back to the source")
-        XCTAssertEqual(try Data(contentsOf: backup.backupURL), original, "Legacy exports remain full audio files")
+        let updated = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: journal)) as? NSArray)
+        XCTAssertEqual(updated.count, rows.count)
+        XCTAssertEqual(updated.subarray(with: NSRange(location: 1, length: rows.count - 1)) as NSArray,
+                       Array(rows.dropFirst()) as NSArray)
+        try assertNoTemporaryFiles()
+    }
+
+    func testMatchingHashCannotAuthorizeInvalidBackupFormat() async throws {
+        let store = makeStore()
+        let source = try fixture()
+        var doc = try await firstDocument(source, store: store)
+        doc.draft.title = "Saved edit"
+        let (saved, valid) = try await store.save(doc)
+        let edited = try Data(contentsOf: saved.url)
+        let journal = root.appendingPathComponent("State/backups.json")
+        for data in [try Data(contentsOf: source), Data("invalid package".utf8)] {
+            try data.write(to: valid.backupURL)
+            var invalid = valid
+            invalid.backupHash = try AudioFileStore.fileHash(valid.backupURL)
+            let bytes = try JSONEncoder().encode([invalid])
+            try bytes.write(to: journal)
+            let records = try await store.backups()
+            XCTAssertEqual(records.map(\.id), [valid.id])
+            let message = L10n.text("The metadata backup or audio layout is invalid. Nothing was changed.",
+                                    "元数据备份或音频结构无效，未修改任何文件。")
+            do { _ = try await store.previewRestore(valid); XCTFail("Invalid package offered a preview") }
+            catch { XCTAssertEqual(error.localizedDescription, message) }
+            do { _ = try await store.restore(valid); XCTFail("Invalid package authorized a write") }
+            catch { XCTAssertEqual(error.localizedDescription, message) }
+            XCTAssertEqual(try Data(contentsOf: saved.url), edited)
+            XCTAssertEqual(try Data(contentsOf: journal), bytes)
+        }
+        try assertNoTemporaryFiles()
     }
 
     func testMetadataBackupCannotRestoreWhenAudioFileIsMissing() async throws {
@@ -823,26 +890,6 @@ final class AudioFileStoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: song), sourceBytes)
     }
 
-    func testUnmigratedLegacyBackupCannotRestoreToExternalSource() async throws {
-        let song = try fixture()
-        let before = try Data(contentsOf: song)
-        let store = makeStore()
-        _ = try await store.loadLibrary()
-        let backupURL = root.appendingPathComponent("State/Backups/legacy.mp3")
-        try before.write(to: backupURL)
-        let hash = try AudioFileStore.fileHash(song)
-        let record = BackupRecord(documentID: UUID(), originalURL: song, bookmark: nil,
-                                  backupURL: backupURL, originalHash: hash, writtenHash: hash)
-        try JSONEncoder().encode([record]).write(to: root.appendingPathComponent("State/backups.json"))
-        do {
-            _ = try await store.restore(record)
-            XCTFail("A legacy backup must first be associated with an imported local file")
-        } catch { }
-        XCTAssertEqual(try Data(contentsOf: song), before)
-        let backups = try await store.backups()
-        XCTAssertFalse(backups[0].restored)
-    }
-
     func testMissingLegacySourceRetriesMigrationWithoutLosingDraft() async throws {
         let source = try fixture()
         let bytes = try Data(contentsOf: source)
@@ -1002,7 +1049,7 @@ final class AudioFileStoreTests: XCTestCase {
         let journal = state.appendingPathComponent("backups.json")
         let originalJournal = try Data(contentsOf: journal)
         var invalid = backup
-        invalid.originalHash = "incorrect reconstructed hash"
+        invalid.originalHash = String(repeating: "0", count: 64)
         try JSONEncoder().encode([invalid]).write(to: journal)
         do { _ = try await store.previewRestore(backup); XCTFail("Restored bytes must match originalHash") }
         catch { XCTAssertEqual(error.localizedDescription, L10n.text("The restored copy failed verification.", "恢复副本校验失败。")) }
@@ -1025,39 +1072,22 @@ final class AudioFileStoreTests: XCTestCase {
         try assertNoTemporaryFiles()
     }
 
-    func testLegacyPreviewRestoresMissingCoverAndExplainsByteOnlyDifferences() async throws {
+    func testPreviewExplainsByteOnlyChanges() async throws {
         let store = makeStore()
         let source = try fixture()
-        let doc = try await firstDocument(source, store: store)
-        let cache = root.appendingPathComponent("State/Artworks")
-        let original = AudioArtwork(data: Data("old embedded art".utf8), mimeType: "image/png")
-        let backupURL = root.appendingPathComponent("State/Backups/old.mp3")
-        try FileManager.default.copyItem(at: doc.url, to: backupURL)
-        try FixtureCodec().writeArtwork(original, to: backupURL)
-        var backup = BackupRecord(documentID: doc.id, originalURL: source, backupURL: backupURL,
-                                  originalHash: try AudioFileStore.fileHash(backupURL), writtenHash: doc.sourceHash)
-        // Inline artwork in a legacy document index must never trigger artwork migration during preview.
-        var row = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(doc)) as? [String: Any])
-        row["originalArtwork"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(original))
-        let index = try JSONSerialization.data(withJSONObject: [row])
-        let docsURL = root.appendingPathComponent("State/documents.json")
-        try index.write(to: docsURL)
-        let journal = root.appendingPathComponent("State/backups.json")
-        try JSONEncoder().encode([backup]).write(to: journal)
-        let preview = try await store.previewRestore(backup)
-        XCTAssertTrue(preview.coverChanged)
-        XCTAssertNil(preview.currentCover)
-        XCTAssertEqual(preview.restoredCover, original)
-        XCTAssertEqual(try Data(contentsOf: docsURL), index)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: cache.appendingPathComponent(ArtworkReference(original).digest).path))
-        var bytes = try Data(contentsOf: doc.url)
-        bytes.append(0x20) // JSON padding changes only the full-file hash.
-        try bytes.write(to: backupURL)
-        backup.originalHash = try AudioFileStore.fileHash(backupURL)
-        try JSONEncoder().encode([backup]).write(to: journal)
-        let padding = try await store.previewRestore(backup)
-        XCTAssertTrue(padding.onlyByteChanges)
-        XCTAssertTrue(padding.fields.isEmpty)
+        var padded = try Data(contentsOf: source)
+        padded.append(0x20)
+        try padded.write(to: source)
+        var doc = try await firstDocument(source, store: store)
+        // A stale library snapshot triggers a tag write that only removes JSON padding.
+        doc.original.title = "Stale title"
+        let (saved, record) = try await store.save(doc)
+        XCTAssertNotEqual(try Data(contentsOf: saved.url), padded)
+        let preview = try await store.previewRestore(record)
+        XCTAssertTrue(preview.onlyByteChanges)
+        XCTAssertTrue(preview.fields.isEmpty)
+        _ = try await store.restore(record)
+        XCTAssertEqual(try Data(contentsOf: saved.url), padded)
         try assertNoTemporaryFiles()
     }
 
@@ -1068,7 +1098,7 @@ final class AudioFileStoreTests: XCTestCase {
     }
 
     private func assertMetadataBackup(_ backup: BackupRecord, file: StaticString = #filePath, line: UInt = #line) throws {
-        XCTAssertNotNil(backup.backupHash, file: file, line: line)
+        XCTAssertEqual(try AudioFileStore.fileHash(backup.backupURL), backup.backupHash, file: file, line: line)
         XCTAssertEqual(backup.backupURL.pathExtension, "mustagbackup", file: file, line: line)
         let data = try Data(contentsOf: backup.backupURL)
         XCTAssertNil(data.range(of: Data("audio samples remain identical".utf8)), file: file, line: line)
@@ -1122,7 +1152,9 @@ private struct FixtureCodec: AudioMetadataCodec {
         if !ignoreTags { file.tags = tags }
         if corruptAudio { file.payload = "corrupted audio" }
         if dropArtworkOnTagWrite { file.artwork = nil }
-        try JSONEncoder().encode(file).write(to: url, options: .atomic)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        try encoder.encode(file).write(to: url, options: .atomic)
     }
 
     func writeArtwork(_ artwork: AudioArtwork, to url: URL) throws {

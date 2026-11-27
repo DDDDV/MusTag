@@ -283,7 +283,16 @@ final class AppModel: ObservableObject {
                     doc.draft.artist = "周杰伦"
                     doc.draft.year = "2003"
                     doc.draft.title = "Live recording from the evening concert"
-                    let (saved, _) = try await fileStore.save(doc)
+                    let (saved, record) = try await fileStore.save(doc)
+                    if ProcessInfo.processInfo.arguments.contains("--ui-testing-damaged-undo") {
+                        // Exercise the on-disk reader and the real refusal UI.
+                        let journal = directory.appendingPathComponent("backups.json")
+                        guard var rows = try JSONSerialization.jsonObject(with: Data(contentsOf: journal)) as? [[String: Any]],
+                              let index = rows.firstIndex(where: { $0["id"] as? String == record.id.uuidString })
+                        else { throw MusTagError.message("Missing UI test save record") }
+                        rows[index].removeValue(forKey: "backupHash")
+                        try JSONSerialization.data(withJSONObject: rows).write(to: journal, options: .atomic)
+                    }
                     doc = saved
                     doc.draft.album = "Unsaved album"
                     library.documents = [doc]
@@ -921,12 +930,17 @@ final class AppModel: ObservableObject {
             let records = try await fileStore.backups()
             guard backupRefreshID == request else { return }
             backupRecords = records
-            let missing = try await fileStore.missingBackupAudio(in: records)
-            guard backupRefreshID == request else { return }
-            missingBackupAudioIDs = missing
+            await refreshMissingBackupAudio()
         } catch {
             if backupRefreshID == request { notice = error.localizedDescription }
         }
+    }
+
+    func refreshMissingBackupAudio() async {
+        let request = backupRefreshID
+        let missing = await fileStore.missingBackupAudio(in: backupRecords)
+        guard request == backupRefreshID, !Task.isCancelled else { return }
+        missingBackupAudioIDs = missing
     }
 
     private func begin(_ name: String, total: Int) -> Bool {

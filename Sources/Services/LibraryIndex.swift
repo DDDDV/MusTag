@@ -1,6 +1,12 @@
 import CryptoKit
 import Foundation
 
+extension SHA256 {
+    static func isDigest(_ name: String) -> Bool {
+        name.utf8.count == 64 && name.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+}
+
 struct ArtworkReference: Codable, Hashable, Sendable {
     let digest: String
     let mimeType: String
@@ -10,10 +16,6 @@ struct ArtworkReference: Codable, Hashable, Sendable {
         digest = SHA256.hash(data: artwork.data).map { String(format: "%02x", $0) }.joined()
         mimeType = artwork.mimeType
         byteCount = artwork.data.count
-    }
-
-    static func isDigest(_ name: String) -> Bool {
-        name.utf8.count == 64 && name.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }
 
     private enum CodingKeys: String, CodingKey { case digest, mimeType, byteCount }
@@ -28,7 +30,7 @@ struct ArtworkReference: Codable, Hashable, Sendable {
             digest = try fields.decode(String.self, forKey: .digest)
             mimeType = try fields.decode(String.self, forKey: .mimeType)
             byteCount = try fields.decode(Int.self, forKey: .byteCount)
-            guard Self.isDigest(digest), byteCount >= 0 else {
+            guard SHA256.isDigest(digest), byteCount >= 0 else {
                 throw DecodingError.dataCorruptedError(forKey: .digest, in: fields,
                                                        debugDescription: "Invalid artwork reference")
             }

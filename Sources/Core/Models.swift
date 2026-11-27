@@ -190,7 +190,6 @@ struct BackupRecord: Identifiable, Codable, Equatable, Sendable {
     var id = UUID()
     var documentID: UUID
     var originalURL: URL
-    var bookmark: Data?
     var backupURL: URL
     var createdAt = Date()
     var originalHash: String
@@ -198,9 +197,7 @@ struct BackupRecord: Identifiable, Codable, Equatable, Sendable {
     var restored = false
     var originalShazamAttribution: ShazamAttribution? = nil
     var originalScrapeStatus: ScrapeStatus? = nil
-    // Absent in legacy journals, whose backup is a complete audio file.
-    // New archives contain only metadata and have their own integrity hash.
-    var backupHash: String? = nil
+    var backupHash: String
     var libraryRelativePath: String? = nil
     var originalTags: AudioTags? = nil
     var writtenTags: AudioTags? = nil

@@ -35,8 +35,8 @@ struct WelcomeView: View {
                             .accessibilityAddTraits(.isHeader)
 
                         Text(L10n.text(
-                            "Batch-identify MP3, FLAC and M4A files to fill in titles, artists, albums, years, genres and covers, or edit tags manually. All files are copied to this device. Review and confirm before saving to the Music folder, with a metadata backup before each save.",
-                            "支持 MP3、FLAC 和 M4A，批量识别并补全歌名、艺术家、专辑、年份、流派与封面，也可手动编辑标签。所有文件先复制到本机，预览确认后保存到 Music 文件夹，保存前自动备份元数据。"))
+                            "Batch-identify MP3, FLAC and M4A files to fill in titles, artists, albums, years, genres and covers, or edit tags manually. All files are copied to this device. Review and confirm before saving to the Music folder.",
+                            "支持 MP3、FLAC 和 M4A，批量识别并补全歌名、艺术家、专辑、年份、流派与封面，也可手动编辑标签。所有文件先复制到本机，预览确认后保存到 Music 文件夹。"))
                             .font(.subheadline)
                             .lineSpacing(5)
                             .foregroundStyle(.secondary)
@@ -104,7 +104,7 @@ struct WelcomeView: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("welcomeFAQButton")
 
-            Label(L10n.text("Review first. Back up before saving.", "修改先预览，保存前自动备份"),
+            Label(L10n.text("Original tags and covers are kept on this device before each save.", "每次保存前，本机会自动保留原标签和封面"),
                   systemImage: "checkmark.shield")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -144,8 +144,8 @@ private struct WelcomeFAQView: View {
 
                     answer("checkmark.shield", question: L10n.text("Will my original audio change?", "会改变原来的音质吗？"),
                            text: L10n.text(
-                            "Saving changes tags without re-encoding the audio. Only local copies are updated after you review and confirm; source files are never changed. Before each save, MusTag backs up the original tags and covers without storing the audio. Undo in Settings requires the audio file and the backup. Backups are kept on this device and are removed if you delete the app.",
-                            "保存时只修改标签，不重新编码音频。预览并确认保存后，仅修改本机副本，来源文件不会被改动；每次保存前会备份原标签和封面，不保存音频内容。在设置中撤销修改时，需要保留音频文件和备份。备份保存在本机，卸载 App 时会一并删除。"))
+                            "When you confirm a save, MusTag updates the local copy and preserves the encoded audio. Before each save, it keeps the original tags and covers on this device so you can undo the change in Settings. Undo requires the local file and app data. Deleting the audio file or uninstalling MusTag makes undo unavailable.",
+                            "确认保存后，MusTag 只会更新本机副本，保留原有的音频编码。每次保存前都会在本机保留原标签和封面，方便你在设置中撤销。撤销需要保留本地音频文件和 App 数据。删除音频或卸载 MusTag 后将无法撤销。"))
 
                     answer("square.and.pencil", question: L10n.text("What if a song isn't recognized?", "没有匹配结果怎么办？"),
                            text: L10n.text(

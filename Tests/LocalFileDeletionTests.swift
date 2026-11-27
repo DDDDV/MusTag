@@ -292,19 +292,12 @@ final class LocalFileDeletionTests: XCTestCase {
         var document = try XCTUnwrap(imported.documents.first)
         document.draft.title = "Saved edit"
         let (saved, backup) = try await store.save(document)
-        let before = try await store.missingBackupAudio(in: [backup]).isEmpty
+        let before = await store.missingBackupAudio(in: [backup]).isEmpty
         XCTAssertTrue(before)
-        var legacy = backup
-        legacy.originalURL = source
-        legacy.libraryRelativePath = nil
-        legacy.bookmark = nil
-        let migratedLegacyIsAvailable = try await store.missingBackupAudio(in: [legacy]).isEmpty
-        XCTAssertTrue(migratedLegacyIsAvailable, "A migrated legacy backup must use the same local lookup as restore")
-
         let plan = try await store.prepareDeletion(urls: [saved.url])
         let result = try await store.deleteLocalFiles(plan)
         let backups = try await store.backups()
-        let after = try await store.missingBackupAudio(in: [backup]).isEmpty
+        let after = await store.missingBackupAudio(in: [backup]).isEmpty
 
         XCTAssertTrue(result.failures.isEmpty)
         XCTAssertEqual(backups.map(\.id), [backup.id])

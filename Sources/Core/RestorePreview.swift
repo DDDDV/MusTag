@@ -9,8 +9,8 @@ enum RestoreState {
         switch self {
         case .ready: L10n.text("Ready to restore.", "可以恢复原文件。")
         case .alreadyOriginal:
-            L10n.text("This file already matches the original. Confirm to mark the backup as restored.",
-                      "当前文件内容已与原备份一致。确认后仅将备份标记为已恢复。")
+            L10n.text("This file already matches its pre-save state. Confirm to mark this change as undone.",
+                      "当前文件已与保存前一致。确认后会将这条记录标记为已恢复。")
         case .newerSave:
             L10n.text("Undo newer saves first, starting with the most recent.",
                       "存在更新的未撤销修改，请从最近一次保存开始倒序撤销。")

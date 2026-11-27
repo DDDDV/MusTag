@@ -10,10 +10,10 @@ struct RestorePreviewSheet: View {
     @State private var error: String?
 
     private var beforeLabel: String { L10n.text("Current file", "当前文件") }
-    private var afterLabel: String { L10n.text("Original backup", "原备份") }
+    private var afterLabel: String { L10n.text("Before saving", "保存前") }
     private var protection: some View {
-        Text(L10n.text("MusTag verifies the backup and file again before restoring.",
-                       "确认后将再次校验备份与本地文件，校验通过才会恢复。"))
+        Text(L10n.text("MusTag checks the local file and save record again before restoring.",
+                       "确认后会再次校验本地文件和保存记录，校验通过才会恢复。"))
             .font(.footnote).foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -31,8 +31,6 @@ struct RestorePreviewSheet: View {
                             .font(.headline)
                         Text(backup.createdAt, format: .dateTime.year().month().day().hour().minute().second())
                             .font(.subheadline).foregroundStyle(.secondary)
-                        Text(backup.kindDescription)
-                            .font(.caption).foregroundStyle(.tertiary)
                     }
                     .padding(.vertical, 4)
                     .fixedSize(horizontal: false, vertical: true)

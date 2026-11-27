@@ -462,7 +462,6 @@ final class NativeAudioTests: XCTestCase {
         let draft = await model.document(first.id)
         let (saved, backup) = try await cold.save(XCTUnwrap(draft))
         XCTAssertNil(saved.bookmark)
-        XCTAssertNil(backup.bookmark)
         XCTAssertEqual(try codec.read(from: saved.url).artwork, replacement)
         XCTAssertEqual(saved.original, edited)
         let restored = try await cold.restore(backup)
@@ -521,7 +520,7 @@ final class NativeAudioTests: XCTestCase {
 
     private func assertMetadataOnlyBackup(_ backup: BackupRecord, original: Data, audioURL: URL,
                                           file: StaticString = #filePath, line: UInt = #line) throws {
-        XCTAssertNotNil(backup.backupHash, file: file, line: line)
+        XCTAssertEqual(try AudioFileStore.fileHash(backup.backupURL), backup.backupHash, file: file, line: line)
         XCTAssertEqual(backup.backupURL.pathExtension, "mustagbackup", file: file, line: line)
         let data = try Data(contentsOf: backup.backupURL)
         let archive = try AudioMetadataBackup(data: data)

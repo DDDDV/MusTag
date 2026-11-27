@@ -84,7 +84,7 @@ struct SettingsView: View {
                     }
                     .accessibilityIdentifier("backupHistoryButton")
                 } footer: {
-                    Text(L10n.text("New backups store the original tags and covers without audio. To undo changes, keep the audio files and this app's data. Older full-file backups remain available.", "新备份仅保存原标签、封面等信息，不包含音频内容。撤销修改需要保留音频文件及此 App 的数据。旧版完整文件备份仍可使用。"))
+                    Text(L10n.text("Before each save, MusTag keeps the original tags and covers on this device. Undo requires the local audio file and app data. Deleting the file or uninstalling MusTag makes undo unavailable.", "每次保存前，MusTag 都会在本机保留原标签和封面。撤销需要保留对应的本地音频文件和 App 数据。删除音频或卸载 MusTag 后将无法撤销。"))
                 }
 
                 Section {

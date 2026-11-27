@@ -41,7 +41,8 @@ struct AudioMetadataBackup: Codable, Sendable {
     }
 
     init(data: Data) throws {
-        self = try PropertyListDecoder().decode(Self.self, from: data)
+        do { self = try PropertyListDecoder().decode(Self.self, from: data) }
+        catch { throw Self.invalidBackup() }
         try validate()
     }
 

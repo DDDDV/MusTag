@@ -620,7 +620,7 @@ final class ShazamFlowTests: XCTestCase {
         let backups = try await context.store.backups()
         XCTAssertEqual(backups.count, 1)
         let backup = try XCTUnwrap(backups.first)
-        XCTAssertNotNil(backup.backupHash)
+        XCTAssertEqual(try AudioFileStore.fileHash(backup.backupURL), backup.backupHash)
         XCTAssertEqual(backup.backupURL.pathExtension, "mustagbackup")
         let archive = try AudioMetadataBackup(data: Data(contentsOf: backup.backupURL))
         XCTAssertEqual(archive.originalFileSize, UInt64(context.originalBytes.count))

@@ -268,24 +268,15 @@ actor AudioFileStore {
                               "元数据备份无法准确恢复原文件，未修改任何文件。")
             }
         }
-        var backup = BackupRecord(
-            documentID: document.id,
-            originalURL: source,
-            bookmark: nil,
-            backupURL: backupURL,
-            originalHash: originalHash,
-            writtenHash: writtenHash
+        let backup = BackupRecord(
+            id: backupID, documentID: document.id, originalURL: source, backupURL: backupURL,
+            originalHash: originalHash, writtenHash: writtenHash,
+            originalShazamAttribution: document.originalShazamAttribution,
+            originalScrapeStatus: document.effectiveOriginalScrapeStatus, backupHash: backupHash,
+            libraryRelativePath: try relativeLibraryPath(source),
+            originalTags: originalSnapshot.tags, writtenTags: verified.tags
         )
-        backup.originalTags = originalSnapshot.tags
-        backup.writtenTags = verified.tags
-        backup.id = backupID
-        backup.originalShazamAttribution = document.originalShazamAttribution
-        backup.originalScrapeStatus = document.effectiveOriginalScrapeStatus
-        backup.backupHash = backupHash
-        backup.libraryRelativePath = try relativeLibraryPath(source)
-        var journal = try readJournal()
-        journal.append(backup)
-        try writeJSON(journal, to: journalURL)
+        try writeJournalRecord(backup)
         journaled = true
 
         // Cancellation after the journal is durable but before the replace is safe.
@@ -321,59 +312,48 @@ actor AudioFileStore {
         try readJournal().sorted { $0.createdAt > $1.createdAt }
     }
 
-    // Decode only location fields. A normal legacy library decode can migrate inline artwork.
-    private struct RestoreLocation: Decodable {
-        let id: UUID
-        let libraryRelativePath: String?
-    }
-
-    private func legacyRestoreLocations() throws -> [UUID: RestoreLocation] {
-        guard let data = try indexData() else { return [:] }
-        struct Locations: Decodable { let documents: [RestoreLocation] }
-        let decoder = JSONDecoder()
-        let locations = try LibraryIndex.isArray(data)
-            ? decoder.decode([RestoreLocation].self, from: data)
-            : decoder.decode(Locations.self, from: data).documents
-        return Dictionary(locations.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-    }
-
     private func restoreSource(_ backup: BackupRecord) throws -> URL {
-        let relativePath = try backup.libraryRelativePath ?? legacyRestoreLocations()[backup.documentID]?.libraryRelativePath
+        guard let path = backup.libraryRelativePath else { throw invalidUndoRecord() }
         do {
-            return try ownedURL(for: backup.originalURL, relativePath: relativePath, bookmark: backup.bookmark)
+            return try validatedLibraryURL(lexicalURL(path), requireRegularFile: true)
         } catch let error as CocoaError where [.fileNoSuchFile, .fileReadNoSuchFile].contains(error.code) {
             throw message("The local audio file is missing.", "本地音频文件已缺失。")
         }
     }
 
-    private func verifiedBackupIndex(_ id: UUID, in journal: [BackupRecord]) throws -> Int {
+    private func invalidUndoRecord() -> MusTagError {
+        message("This save record is incomplete or damaged. Its changes cannot be undone.",
+                "这条保存记录不完整或已损坏，无法撤销此次修改。")
+    }
+
+    private func verifiedBackup(_ id: UUID, in journal: [BackupRecord]) throws -> (BackupRecord, AudioMetadataBackup) {
         try Task.checkCancellation()
-        guard let index = journal.firstIndex(where: { $0.id == id }) else {
+        guard let backup = journal.first(where: { $0.id == id }) else {
             throw message("This backup could not be found.", "找不到此备份。")
         }
-        let backup = journal[index]
         guard !backup.restored else {
             throw message("This backup has already been restored.", "此备份已恢复。")
         }
-        _ = try validatedOwnedURL(backup.backupURL, root: storageDirectory)
-        guard manager.fileExists(atPath: backup.backupURL.path),
-              try Self.fileHash(backup.backupURL) == (backup.backupHash ?? backup.originalHash) else {
+        guard SHA256.isDigest(backup.backupHash), SHA256.isDigest(backup.originalHash),
+              SHA256.isDigest(backup.writtenHash),
+              backup.backupURL.lastPathComponent == id.uuidString + ".mustagbackup" else {
+            throw invalidUndoRecord()
+        }
+        guard let url = try? validatedOwnedURL(backup.backupURL, root: storageDirectory, requireRegularFile: true),
+              let data = try? Data(contentsOf: url, options: .mappedIfSafe),
+              SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == backup.backupHash else {
             throw message("The backup is missing or failed verification.", "备份文件缺失或校验失败。")
         }
-        return index
+        return (backup, try AudioMetadataBackup(data: data))
     }
 
-    private func stageOriginal(_ backup: BackupRecord, current: URL, original: URL) throws -> AudioSnapshot {
+    private func stageOriginal(_ backup: BackupRecord, archive: AudioMetadataBackup,
+                               current: URL, original: URL) throws -> AudioSnapshot {
         try Task.checkCancellation()
-        if backup.backupHash != nil {
-            try ensureAvailableSpace(for: current)
-            let archive = try AudioMetadataBackup(data: Data(contentsOf: backup.backupURL))
-            try archive.restore(from: current, audioRanges: payloadRanges(current), to: original)
-            guard try payloadHasher(original) == payloadHasher(current) else {
-                throw message("Audio verification failed.", "音频数据校验失败。")
-            }
-        } else {
-            try manager.copyItem(at: backup.backupURL, to: original)
+        try ensureAvailableSpace(for: current)
+        try archive.restore(from: current, audioRanges: payloadRanges(current), to: original)
+        guard try payloadHasher(original) == payloadHasher(current) else {
+            throw message("Audio verification failed.", "音频数据校验失败。")
         }
         guard try Self.fileHash(original) == backup.originalHash else {
             throw message("The restored copy failed verification.", "恢复副本校验失败。")
@@ -398,18 +378,21 @@ actor AudioFileStore {
         let original = workspace.appendingPathComponent("original").appendingPathExtension(source.pathExtension)
         try coordinatedCopy(from: source, to: current)
         let hash = try Self.fileHash(current)
+        // A later edit can write exactly the same bytes as an earlier save.
+        let newerSave = journal.contains {
+            !$0.restored && $0.createdAt > backup.createdAt && $0.writtenHash == hash &&
+                ($0.documentID == backup.documentID || $0.originalURL == source ||
+                 ($0.libraryRelativePath != nil && $0.libraryRelativePath == backup.libraryRelativePath))
+        }
         let state: RestoreState
-        if hash == backup.originalHash {
+        if newerSave {
+            state = .newerSave
+        } else if hash == backup.originalHash {
             state = .alreadyOriginal
         } else if hash == backup.writtenHash {
             state = .ready
         } else {
-            let newerSave = journal.contains {
-                !$0.restored && $0.createdAt > backup.createdAt && $0.writtenHash == hash &&
-                    ($0.documentID == backup.documentID || $0.originalURL == source ||
-                     ($0.libraryRelativePath != nil && $0.libraryRelativePath == backup.libraryRelativePath))
-            }
-            state = newerSave ? .newerSave : .externallyChanged
+            state = .externallyChanged
         }
         try Task.checkCancellation()
         return try read(source, current, original, state)
@@ -418,13 +401,13 @@ actor AudioFileStore {
     func previewRestore(_ requested: BackupRecord) throws -> RestorePreview {
         try Task.checkCancellation()
         let journal = try readJournal()
-        let backup = try journal[verifiedBackupIndex(requested.id, in: journal)]
+        let (backup, archive) = try verifiedBackup(requested.id, in: journal)
         return try withRestoreCopies(backup, journal: journal) { _, current, original, state in
             guard state.canRestore else {
                 return RestorePreview(state: state, before: backup.writtenTags, after: backup.originalTags)
             }
             let before = try codec.read(from: current)
-            let after = try stageOriginal(backup, current: current, original: original)
+            let after = try stageOriginal(backup, archive: archive, current: current, original: original)
             return RestorePreview(state: state, before: before.tags, after: after.tags,
                                   currentCover: before.artwork, restoredCover: after.artwork)
         }
@@ -433,13 +416,12 @@ actor AudioFileStore {
     func restore(_ requestedBackup: BackupRecord) throws -> AudioDocument {
         try prepareStorage()
         try Task.checkCancellation()
-        var journal = try readJournal()
-        let index = try verifiedBackupIndex(requestedBackup.id, in: journal)
-        let backup = journal[index]
+        let journal = try readJournal()
+        let (backup, archive) = try verifiedBackup(requestedBackup.id, in: journal)
         let (source, snapshot, restoredCover) = try withRestoreCopies(backup, journal: journal) {
             source, current, original, state in
             guard state.canRestore else { throw MusTagError.message(state.message) }
-            let snapshot = try stageOriginal(backup, current: current, original: original)
+            let snapshot = try stageOriginal(backup, archive: archive, current: current, original: original)
             let cover = try snapshot.artwork.map(storeArtwork)
             if state == .ready {
                 try coordinatedReplace(source, with: original, expectedHash: backup.writtenHash, resultHash: backup.originalHash)
@@ -448,11 +430,10 @@ actor AudioFileStore {
         }
         // Equal-to-original also covers a save cancelled before replacement, or a
         // successful restore interrupted before the journal update.
-        journal[index].originalURL = source
-        journal[index].libraryRelativePath = try relativeLibraryPath(source)
-        journal[index].bookmark = nil
-        journal[index].restored = true
-        try writeJSON(journal, to: journalURL)
+        var restored = backup
+        restored.originalURL = source
+        restored.restored = true
+        try writeJournalRecord(restored, replacing: true)
         var document = AudioDocument(
             id: backup.documentID, url: source,
             bookmark: nil,
@@ -644,21 +625,15 @@ actor AudioFileStore {
         }
     }
 
-    func missingBackupAudio(in records: [BackupRecord]) throws -> Set<UUID> {
-        let legacy = try records.contains { $0.libraryRelativePath == nil } ? legacyRestoreLocations() : [:]
+    func missingBackupAudio(in records: [BackupRecord]) -> Set<UUID> {
         var availablePaths: [String: Bool] = [:]
         var missing = Set<UUID>()
         for backup in records {
-            // A track can have thousands of saves at the same owned path. Validate that
-            // path once per refresh. Bookmark-only records still resolve individually.
-            if let path = backup.libraryRelativePath ?? legacy[backup.documentID]?.libraryRelativePath {
-                let available = availablePaths[path] ?? ((try? ownedURL(for: backup.originalURL, relativePath: path,
-                                                                       bookmark: nil)) != nil)
-                availablePaths[path] = available
-                if !available { missing.insert(backup.id) }
-            } else if (try? ownedURL(for: backup.originalURL, relativePath: nil, bookmark: backup.bookmark)) == nil {
-                missing.insert(backup.id)
-            }
+            guard let path = backup.libraryRelativePath else { continue }
+            // Validate each owned path only once, even across many saves of the same file.
+            let available = availablePaths[path] ?? ((try? validatedLibraryURL(lexicalURL(path), requireRegularFile: true)) != nil)
+            availablePaths[path] = available
+            if !available { missing.insert(backup.id) }
         }
         return missing
     }
@@ -1206,8 +1181,8 @@ actor AudioFileStore {
                 // Once replacement starts, finish verification even when the user
                 // cancels the surrounding batch. The next file can be cancelled.
                 guard try Self.fileHash(coordinated, checkingCancellation: false) == resultHash else {
-                    throw message("Write-back verification failed. The undo backup is retained in Backups.",
-                                  "写回校验失败，撤销备份已保留在“备份”中。")
+                    throw message("Write-back verification failed. The undo record is still on this device.",
+                                  "写回校验失败，本机仍保留此次保存的撤销记录。")
                 }
             } catch {
                 // A provider can report an error after completing the replace.
@@ -1218,21 +1193,83 @@ actor AudioFileStore {
         guard accessed else { throw message("The file provider did not allow this write.", "文件提供器未允许此次写入。") }
     }
 
+    // Decode rows independently so a malformed entry cannot hide other saves.
+    // Keep identifiable damaged entries visible, with no authority to restore.
+    private struct JournalRow: Decodable {
+        let record: BackupRecord?
+        let id: UUID?
+
+        private enum CodingKeys: CodingKey { case id }
+
+        private struct Identity: Decodable {
+            let id: UUID
+            let documentID: UUID
+            let originalURL: URL
+            let backupURL: URL
+            let createdAt: Date
+            let libraryRelativePath: String?
+            let restored: Bool?
+        }
+
+        init(from decoder: Decoder) throws {
+            if let valid = try? BackupRecord(from: decoder) {
+                record = valid
+            } else if let row = try? Identity(from: decoder) {
+                record = BackupRecord(id: row.id, documentID: row.documentID, originalURL: row.originalURL,
+                                      backupURL: row.backupURL, createdAt: row.createdAt,
+                                      originalHash: "", writtenHash: "", restored: row.restored ?? false, backupHash: "",
+                                      libraryRelativePath: row.libraryRelativePath)
+            } else {
+                record = nil
+            }
+            // An unreadable row can still make another row's identity ambiguous.
+            if let record { id = record.id } else {
+                id = try? decoder.container(keyedBy: CodingKeys.self).decode(UUID.self, forKey: .id)
+            }
+        }
+    }
+
     private func readJournal() throws -> [BackupRecord] {
         _ = try validatedOwnedURL(journalURL, root: storageDirectory)
         guard manager.fileExists(atPath: journalURL.path) else { return [] }
-        let records = try JSONDecoder().decode([BackupRecord].self, from: Data(contentsOf: journalURL))
-        // iOS can relocate an app's data container after updates or restores.
-        // Backups belong to this store, so their location is relative to it.
-        return try records.map { record in
-            var record = record
+        let rows = try JSONDecoder().decode([JournalRow].self, from: Data(contentsOf: journalURL))
+        var seen = Set<UUID>()
+        let ambiguous = Set(rows.compactMap { row -> UUID? in
+            guard let id = row.id, !seen.insert(id).inserted else { return nil }
+            return id
+        })
+        // Rebase paths to the current container. An invalid relative path remains
+        // invalid and is rejected by restoreSource before touching an audio file.
+        return rows.compactMap { row in
+            guard var record = row.record, seen.remove(record.id) != nil else { return nil }
+            if ambiguous.contains(record.id) { record.backupHash = "" }
             record.backupURL = backupDirectory.appendingPathComponent(record.backupURL.lastPathComponent, isDirectory: false)
-            if let relativePath = record.libraryRelativePath {
-                record.originalURL = try lexicalURL(relativePath)
-                record.bookmark = nil
-            }
+            if let path = record.libraryRelativePath, let url = try? lexicalURL(path) { record.originalURL = url }
             return record
         }
+    }
+
+    // Update only the requested row. Preserve even unreadable rows on the next save or undo.
+    private func writeJournalRecord(_ record: BackupRecord, replacing: Bool = false) throws {
+        _ = try validatedOwnedURL(journalURL, root: storageDirectory)
+        var rows: [Any] = []
+        if manager.fileExists(atPath: journalURL.path) {
+            guard let existing = try JSONSerialization.jsonObject(with: Data(contentsOf: journalURL)) as? [Any]
+            else { throw invalidUndoRecord() }
+            rows = existing
+        }
+        let entry = try JSONSerialization.jsonObject(with: JSONEncoder().encode(record))
+        if replacing {
+            guard let index = rows.firstIndex(where: {
+                guard let id = ($0 as? [String: Any])?["id"] as? String else { return false }
+                return UUID(uuidString: id) == record.id
+            }) else { throw invalidUndoRecord() }
+            rows[index] = entry
+        } else {
+            rows.append(entry)
+        }
+        try JSONSerialization.data(withJSONObject: rows, options: .sortedKeys).write(to: journalURL, options: .atomic)
+        try synchronizeFile(journalURL)
     }
 
     private func indexData() throws -> Data? {
@@ -1301,7 +1338,7 @@ actor AudioFileStore {
     }
 
     func readArtwork(_ reference: ArtworkReference) throws -> AudioArtwork {
-        guard ArtworkReference.isDigest(reference.digest) else { throw artworkError() }
+        guard SHA256.isDigest(reference.digest) else { throw artworkError() }
         let url = try validatedOwnedURL(artworkDirectory.appendingPathComponent(reference.digest),
                                         root: storageDirectory, requireRegularFile: true)
         let artwork = AudioArtwork(data: try Data(contentsOf: url, options: .mappedIfSafe), mimeType: reference.mimeType)
@@ -1332,7 +1369,7 @@ actor AudioFileStore {
         let directory = open(artworkDirectory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
         guard directory >= 0 else { return }
         defer { close(directory) }
-        for name in files where !retained.contains(name) && ArtworkReference.isDigest(name) {
+        for name in files where !retained.contains(name) && SHA256.isDigest(name) {
             var info = stat()
             if fstatat(directory, name, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_mode & S_IFMT == S_IFREG {
                 _ = unlinkat(directory, name, 0)

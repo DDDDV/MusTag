@@ -585,7 +585,7 @@ final class MusTagUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["reviewSelectionSummary"].label.hasPrefix("12/13 selected ·"))
 
         app.buttons["reviewMoreOptionsButton"].tap()
-        app.buttons["Backup & safety info"].tap()
+        app.buttons["About saving and undo"].tap()
         XCTAssertTrue(app.staticTexts["Safe local save"].waitForExistence(timeout: 5))
         app.buttons["Done"].tap()
 
@@ -1451,6 +1451,9 @@ final class MusTagUITests: XCTestCase {
     }
 
     func testBackupHistorySearchAndStatusFilters() {
+        let appearance = XCUIDevice.shared.appearance
+        XCUIDevice.shared.appearance = .light
+        defer { XCUIDevice.shared.appearance = appearance }
         app.terminate()
         app.launchArguments += ["--ui-testing-with-audio", "--ui-testing-backup-history"]
         app.launch()
@@ -1460,6 +1463,8 @@ final class MusTagUITests: XCTestCase {
         let search = app.searchFields.firstMatch
         XCTAssertTrue(search.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["All 2"].exists)
+        assertNoBackupExportOrTypeLabels()
+        capture("undo-history-light")
         app.buttons["Restored 1"].tap()
         XCTAssertTrue(app.staticTexts["Restored"].exists)
         XCTAssertFalse(restore.exists)
@@ -1498,9 +1503,11 @@ final class MusTagUITests: XCTestCase {
         history.tap()
         let restore = app.buttons["Restore original"]
         reveal(restore)
+        assertNoBackupExportOrTypeLabels()
         restore.tap()
         let draft = app.staticTexts["Restoring also discards this file’s unsaved draft changes."]
         reveal(draft)
+        assertNoBackupExportOrTypeLabels()
         let longValue = app.staticTexts["Live recording from the evening concert"]
         reveal(longValue)
         XCTAssertGreaterThan(longValue.frame.height, 40)
@@ -1512,6 +1519,64 @@ final class MusTagUITests: XCTestCase {
         confirm.tap()
         XCTAssertTrue(app.navigationBars["Undo changes"].waitForExistence(timeout: 10))
         XCTAssertTrue(restore.waitForNonExistence(timeout: 10))
+    }
+
+    func testDamagedSaveShowsRefusalWithoutExportOrTypeLabels() {
+        app.terminate()
+        app.launchArguments += ["--ui-testing-with-audio", "--ui-testing-backup-history", "--ui-testing-damaged-undo"]
+        app.launch()
+        app.tabBars.buttons["Settings"].tap()
+        app.buttons["backupHistoryButton"].tap()
+        let restore = app.buttons["Restore original"]
+        XCTAssertTrue(restore.waitForExistence(timeout: 5))
+        assertNoBackupExportOrTypeLabels()
+        restore.tap()
+        let message = app.staticTexts["This save record is incomplete or damaged. Its changes cannot be undone."]
+        XCTAssertTrue(message.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["confirmRestoreButton"].isEnabled)
+        assertNoBackupExportOrTypeLabels()
+    }
+
+    func testMissingAudioDisablesUndoInChineseDarkMode() {
+        let appearance = XCUIDevice.shared.appearance
+        XCUIDevice.shared.appearance = .dark
+        defer { XCUIDevice.shared.appearance = appearance }
+        app.terminate()
+        app.launchArguments = ["--ui-testing", "--ui-testing-with-audio", "--ui-testing-backup-history",
+                               "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"]
+        app.launch()
+        let song = app.buttons["audioRow_UI Test.m4a"]
+        XCTAssertTrue(song.waitForExistence(timeout: 15))
+        song.swipeLeft()
+        app.buttons["songDelete_UI Test.m4a"].tap()
+        app.buttons["confirmLocalDeleteButton"].tap()
+        let notice = app.alerts.firstMatch
+        XCTAssertTrue(notice.waitForExistence(timeout: 8))
+        notice.buttons.firstMatch.tap()
+        app.tabBars.buttons["设置"].tap()
+        let history = app.buttons["backupHistoryButton"]
+        reveal(history)
+        history.tap()
+        let missing = app.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH 'backupAudioMissing_'")).firstMatch
+        reveal(missing)
+        XCTAssertTrue(app.frame.contains(missing.frame))
+        let restore = app.buttons["恢复原文件"]
+        XCTAssertTrue(restore.exists)
+        XCTAssertFalse(restore.isEnabled)
+        assertNoBackupExportOrTypeLabels()
+        capture("undo-missing-audio-zh-dark")
+        let restored = app.staticTexts["已恢复"]
+        reveal(restored)
+        XCTAssertTrue(app.frame.contains(restored.frame))
+    }
+
+    private func assertNoBackupExportOrTypeLabels(file: StaticString = #filePath, line: UInt = #line) {
+        for label in ["Export backup", "导出备份", "Full-file backup · older version", "完整文件备份 · 旧版",
+                      "Metadata backup · tags and covers", "元数据包 · 标签和封面"] {
+            XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", label))
+                .firstMatch.exists, label, file: file, line: line)
+        }
     }
 
     private func selectReviewFilter(_ filter: String) {

@@ -5,8 +5,8 @@ import XCTest
 final class BackupHistoryIndexTests: XCTestCase {
     private func record(_ path: String) -> BackupRecord {
         BackupRecord(documentID: UUID(), originalURL: URL(fileURLWithPath: "/Music/" + path),
-                     bookmark: nil, backupURL: URL(fileURLWithPath: "/backup"),
-                     originalHash: "old", writtenHash: "new", libraryRelativePath: path)
+                     backupURL: URL(fileURLWithPath: "/backup"),
+                     originalHash: "old", writtenHash: "new", backupHash: "archive", libraryRelativePath: path)
     }
 
     func testSearchUsesSeparateFieldsAndBothTagVersions() async throws {

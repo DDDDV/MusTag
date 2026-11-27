@@ -161,8 +161,8 @@ private struct LibraryContentsView: View {
             Button(L10n.text("Cancel", "取消"), role: .cancel) { }
         } message: { _ in
             Text(L10n.text(
-                "These files will be removed from the MusTag list and their unsaved changes discarded. Original audio files and saved backups will be kept.",
-                "这些文件将从 MusTag 列表移除，尚未保存的修改将丢弃。原始音频文件和已保存的备份会保留。"
+                "These files will be removed from the MusTag list and their unsaved changes discarded. Local audio files and their undo history will be kept.",
+                "这些文件将从 MusTag 列表移除，尚未保存的修改将丢弃。本地音频文件和撤销记录会保留。"
             ))
         }
     }

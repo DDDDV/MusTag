@@ -2,6 +2,7 @@ import SwiftUI
 
 struct BackupHistoryView: View {
     @EnvironmentObject private var model: AppModel
+    @Environment(\.scenePhase) private var scenePhase
     @State private var query = ""
     @State private var filter = BackupStatusFilter.all
     @State private var restoring: BackupRecord?
@@ -29,7 +30,7 @@ struct BackupHistoryView: View {
                 }
                 if rows.isEmpty && completed == request {
                     ContentUnavailableView {
-                        Label(L10n.text("No matching backups", "没有匹配的备份"), systemImage: "magnifyingglass")
+                        Label(L10n.text("No matching saves", "没有匹配的保存记录"), systemImage: "magnifyingglass")
                     } actions: {
                         Button(L10n.text("Reset search and filter", "重置搜索和筛选")) { query = ""; filter = .all }
                             .accessibilityIdentifier("resetBackupSearch")
@@ -40,12 +41,15 @@ struct BackupHistoryView: View {
         .overlay {
             if snapshot?.rows.isEmpty == true {
                 ContentUnavailableView(L10n.text("No saved changes yet", "尚无已保存的修改"), systemImage: "clock.arrow.circlepath",
-                                       description: Text(L10n.text("Original tags and covers are backed up before each save.", "每次保存前会自动备份原标签和封面。")))
+                                       description: Text(L10n.text("MusTag keeps the original tags and covers on this device before each save.", "每次保存前，MusTag 都会在本机保留原标签和封面。")))
             } else if snapshot == nil { ProgressView() }
         }
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
                     prompt: L10n.text("File, folder or tags", "文件名、目录或标签"))
         .scrollDismissesKeyboard(.interactively)
+        .task(id: scenePhase) {
+            if scenePhase == .active { await model.refreshMissingBackupAudio() }
+        }
         .task(id: request) {
             guard let snapshot, !showAll else { return }
             guard let result = try? await snapshot.matches(query: query, filter: filter), !Task.isCancelled else { return }
@@ -83,19 +87,11 @@ struct BackupHistoryView: View {
     }
 }
 
-extension BackupRecord {
-    var kindDescription: String {
-        backupHash == nil ? L10n.text("Full-file backup · older version", "完整文件备份 · 旧版")
-            : L10n.text("Metadata backup · tags and covers", "元数据包 · 标签和封面")
-    }
-}
-
 private struct BackupHistoryRow: View, Equatable {
     let backup: BackupRecord
     let missing: Bool
     let isWorking: Bool
     let restore: () -> Void
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.backup == rhs.backup && lhs.missing == rhs.missing && lhs.isWorking == rhs.isWorking
@@ -106,27 +102,22 @@ private struct BackupHistoryRow: View, Equatable {
             Text(backup.originalURL.lastPathComponent).font(.body.weight(.medium))
             Text(backup.createdAt, format: .dateTime.year().month().day().hour().minute())
                 .font(.caption).foregroundStyle(.secondary)
-            Text(backup.kindDescription).font(.caption).foregroundStyle(.secondary)
             if missing {
-                Label(L10n.text("Local audio is missing · restore unavailable", "本地音频已删除或缺失 · 无法恢复"), systemImage: "exclamationmark.circle")
+                Label(L10n.text("Local audio file is missing", "本地音频文件缺失"), systemImage: "exclamationmark.circle")
                     .font(.caption).foregroundStyle(.secondary)
                     .accessibilityIdentifier("backupAudioMissing_\(backup.id)")
             }
-            let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
-            layout {
-                if backup.restored {
-                    Label(L10n.text("Restored", "已恢复"), systemImage: "checkmark").foregroundStyle(.secondary)
-                } else {
-                    Button(L10n.text("Restore original", "恢复原文件"), action: restore).disabled(isWorking)
-                }
-                if !dynamicTypeSize.isAccessibilitySize { Spacer() }
-                ShareLink(item: backup.backupURL, preview: SharePreview(backup.originalURL.lastPathComponent)) {
-                    Label(L10n.text("Export backup", "导出备份"), systemImage: "square.and.arrow.up")
-                }
+            if backup.restored {
+                Label(L10n.text("Restored", "已恢复"), systemImage: "checkmark")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            } else {
+                Button(L10n.text("Restore original", "恢复原文件"), action: restore)
+                    .font(.subheadline)
+                    .buttonStyle(.borderless)
+                    .disabled(isWorking || missing)
             }
-            .font(.subheadline)
-            .buttonStyle(.borderless)
         }
+        .fixedSize(horizontal: false, vertical: true)
         .padding(.vertical, 3)
     }
 }
