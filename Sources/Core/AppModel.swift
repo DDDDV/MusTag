@@ -207,6 +207,10 @@ final class AppModel: ObservableObject {
                 documents = result.documents
                 folders = result.folders
                 if !result.failures.isEmpty { throw MusTagError.message(result.failures.joined(separator: "\n")) }
+            } else if ProcessInfo.processInfo.arguments.contains("--ui-testing-review-batch"),
+                      let directory = uiTestDirectory {
+                let source = try Self.makeUITestAudio(in: directory)
+                documents = try await CoverArtUITestSupport.reviewBatch(from: source, store: fileStore)
             } else if ProcessInfo.processInfo.arguments.contains("--ui-testing-with-bulk-audio"),
                       let directory = uiTestDirectory {
                 let fixture = try Self.makeUITestAudio(in: directory)

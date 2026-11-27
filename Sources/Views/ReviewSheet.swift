@@ -271,6 +271,7 @@ struct ReviewSnapshot: Equatable, Sendable {
 struct ReviewSheet: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let documentIDs: [UUID]
 
     /// Auto-expand cards up to this threshold so small reviews are scannable immediately,
@@ -285,7 +286,9 @@ struct ReviewSheet: View {
     @State private var activeFilter: ReviewFilter = .all
     @State private var searchText = ""
     @State private var showsSearchField = false
-    @State private var showsBackupInfo = false
+    @FocusState private var searchFocused: Bool
+    @State private var showsBackupAlert = false
+    @State private var showsBackupSheet = false
     @State private var initializedExpansion = false
 
     private var snapshot: ReviewSnapshot {
@@ -293,7 +296,7 @@ struct ReviewSheet: View {
     }
 
     private var isBatch: Bool {
-        snapshot.items.count > 1
+        documentIDs.count > 1
     }
 
     private var showsSearch: Bool {
@@ -304,28 +307,48 @@ struct ReviewSheet: View {
         let currentSnapshot = snapshot
         let items = currentSnapshot.filteredItems(filter: activeFilter, query: searchText, excludedIDs: excludedIDs)
         let selectedStats = currentSnapshot.selectionSummary(excludedIDs: excludedIDs)
-        let batch = currentSnapshot.items.count > 1
+        let batch = isBatch
+        let header = reviewHeader(snapshot: currentSnapshot, isBatch: batch, visibleItems: items,
+                                  selectedFileCount: selectedStats.fileCount)
 
         NavigationStack {
-            Group {
+            VStack(spacing: 0) {
                 if currentSnapshot.items.isEmpty {
                     emptyReviewState
                 } else {
                     VStack(spacing: 0) {
-                        reviewHeader(
-                            snapshot: currentSnapshot,
-                            isBatch: batch,
-                            visibleItems: items,
-                            selectedFileCount: selectedStats.fileCount
-                        )
-                        Divider()
-                        if items.isEmpty {
-                            filteredEmptyState
-                        } else {
-                            reviewList(items: items, isBatch: batch)
+                        if !dynamicTypeSize.isAccessibilitySize {
+                            header
+                            Divider()
                         }
+                        List {
+                            if dynamicTypeSize.isAccessibilitySize {
+                                header
+                                    .listRowInsets(EdgeInsets())
+                                    .listRowSeparator(.hidden)
+                            }
+                            if items.isEmpty {
+                                filteredEmptyState
+                                    .listRowBackground(Color.clear)
+                                    .listRowSeparator(.hidden)
+                            }
+                            reviewRows(items: items, isBatch: batch)
+                            if dynamicTypeSize.isAccessibilitySize {
+                                saveSummary(snapshot: currentSnapshot, selected: selectedStats, visibleCount: items.count, isBatch: batch)
+                                    .listRowBackground(Color.clear)
+                                    .listRowSeparator(.hidden)
+                            }
+                        }
+                        .listStyle(.plain)
+                        .accessibilityIdentifier("reviewList")
+                        .scrollContentBackground(.hidden)
+                        .scrollDismissesKeyboard(.interactively)
+                        .environment(\.defaultMinListRowHeight, 10)
                     }
                     .background(Color(uiColor: .systemGroupedBackground))
+                }
+                if !currentSnapshot.items.isEmpty && !searchFocused {
+                    bottomSaveBar(snapshot: currentSnapshot, selected: selectedStats, visibleCount: items.count, isBatch: batch)
                 }
             }
             .navigationTitle(L10n.text("Review changes", "预览修改"))
@@ -335,7 +358,7 @@ struct ReviewSheet: View {
                     Button(L10n.text("Cancel", "取消")) { dismiss() }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    if batch && currentSnapshot.items.count < Self.inlineSearchThreshold {
+                    if batch && !currentSnapshot.items.isEmpty && currentSnapshot.items.count < Self.inlineSearchThreshold {
                         Button {
                             withAnimation(.snappy(duration: 0.2)) {
                                 showsSearchField.toggle()
@@ -347,10 +370,10 @@ struct ReviewSheet: View {
                         .accessibilityLabel(L10n.text("Search files", "搜索文件"))
                         .accessibilityIdentifier("reviewSearchToggleButton")
                     }
-                    if batch {
+                    if batch && !currentSnapshot.items.isEmpty {
                         batchOptionsMenu(snapshot: currentSnapshot, visibleItems: items)
-                    } else {
-                        Button { showsBackupInfo = true } label: {
+                    } else if !currentSnapshot.items.isEmpty {
+                        Button(action: showBackupInfo) {
                             Image(systemName: "info.circle")
                         }
                         .accessibilityLabel(L10n.text("Backup information", "备份说明"))
@@ -358,19 +381,21 @@ struct ReviewSheet: View {
                     }
                 }
             }
-            .safeAreaInset(edge: .bottom) {
-                bottomSaveBar(snapshot: currentSnapshot, selected: selectedStats, visibleCount: items.count, isBatch: batch)
-            }
-            .popover(isPresented: $showsBackupInfo, arrowEdge: .top) {
-                BackupInfoPopover()
-                    .presentationCompactAdaptation(.popover)
-            }
+            .modifier(BackupInformation(showsAlert: $showsBackupAlert, showsSheet: $showsBackupSheet))
         }
         .onAppear {
             rebuildSnapshot(initializeExpansion: !initializedExpansion)
         }
         .onReceive(model.$documents.dropFirst()) { updatedDocuments in
             rebuildSnapshot(from: updatedDocuments, initializeExpansion: false)
+        }
+    }
+
+    private func showBackupInfo() {
+        if dynamicTypeSize.isAccessibilitySize {
+            showsBackupSheet = true
+        } else {
+            showsBackupAlert = true
         }
     }
 
@@ -387,7 +412,7 @@ struct ReviewSheet: View {
                 summary: snapshot.summary,
                 selectedFileCount: selectedFileCount,
                 isBatch: isBatch,
-                onTapInfo: { showsBackupInfo = true }
+                onTapInfo: showBackupInfo
             )
             .padding(.horizontal, 16)
 
@@ -395,7 +420,7 @@ struct ReviewSheet: View {
                 filterBar(snapshot: snapshot)
 
                 if showsSearch {
-                    ReviewSearchBar(text: $searchText)
+                    ReviewSearchBar(text: $searchText, focused: $searchFocused)
                         .padding(.horizontal, 16)
                 }
 
@@ -462,7 +487,10 @@ struct ReviewSheet: View {
     private func batchQuickControls(visibleItems: [ReviewItem], totalCount: Int) -> some View {
         let allSelected = !visibleItems.isEmpty && visibleItems.allSatisfy { !excludedIDs.contains($0.id) }
         let allExpanded = !visibleItems.isEmpty && visibleItems.allSatisfy { expandedIDs.contains($0.id) }
-        return HStack(spacing: 12) {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
             Button {
                 let ids = visibleItems.map(\.id)
                 if allSelected {
@@ -484,7 +512,7 @@ struct ReviewSheet: View {
             .disabled(visibleItems.isEmpty)
             .accessibilityIdentifier("reviewSelectVisibleButton")
 
-            Spacer()
+            if !dynamicTypeSize.isAccessibilitySize { Spacer() }
 
             if visibleItems.count != totalCount {
                 Text(L10n.text("Showing \(visibleItems.count)/\(totalCount)", "显示 \(visibleItems.count)/\(totalCount)"))
@@ -515,6 +543,7 @@ struct ReviewSheet: View {
             .disabled(visibleItems.isEmpty)
             .accessibilityIdentifier("reviewToggleExpandAllButton")
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func batchOptionsMenu(snapshot: ReviewSnapshot, visibleItems: [ReviewItem]) -> some View {
@@ -550,7 +579,7 @@ struct ReviewSheet: View {
                 )
             }
             Divider()
-            Button { showsBackupInfo = true } label: {
+            Button(action: showBackupInfo) {
                 Label(L10n.text("Backup & safety info", "备份与安全说明"), systemImage: "checkmark.shield")
             }
         } label: {
@@ -562,87 +591,81 @@ struct ReviewSheet: View {
 
     // MARK: - Virtualized Card List
 
-    private func reviewList(items: [ReviewItem], isBatch: Bool) -> some View {
-        List {
-            ForEach(items) { item in
-                let isExpanded = !isBatch || expandedIDs.contains(item.id)
-                let isSelected = !excludedIDs.contains(item.id)
-                let artworks = resolveArtwork(for: item.id)
+    private func reviewRows(items: [ReviewItem], isBatch: Bool) -> some View {
+        ForEach(items) { item in
+            let isExpanded = !isBatch || expandedIDs.contains(item.id)
+            let isSelected = !excludedIDs.contains(item.id)
+            let artworks = resolveArtwork(for: item.id)
 
-                ReviewItemCard(
-                    item: item,
-                    artworks: artworks,
-                    isBatch: isBatch,
-                    isSelected: isSelected,
-                    isExpanded: isExpanded,
-                    isWorking: model.isWorking,
-                    onToggleSelect: {
+            ReviewItemCard(
+                item: item,
+                artworks: artworks,
+                isBatch: isBatch,
+                isSelected: isSelected,
+                isExpanded: isExpanded,
+                isWorking: model.isWorking,
+                onToggleSelect: {
+                    if excludedIDs.contains(item.id) {
+                        excludedIDs.remove(item.id)
+                    } else {
+                        excludedIDs.insert(item.id)
+                    }
+                },
+                onToggleExpand: {
+                    withAnimation(.snappy(duration: 0.22)) {
+                        if expandedIDs.contains(item.id) {
+                            expandedIDs.remove(item.id)
+                        } else {
+                            expandedIDs.insert(item.id)
+                        }
+                    }
+                },
+                onRevertField: { field in
+                    withAnimation(.snappy(duration: 0.2)) {
+                        model.revertField(field, for: item.id)
+                    }
+                },
+                onResetArtwork: {
+                    withAnimation(.snappy(duration: 0.2)) {
+                        model.resetArtwork(for: item.id)
+                    }
+                },
+                onDiscardFile: {
+                    withAnimation(.snappy(duration: 0.2)) {
+                        model.discardChanges(for: item.id)
+                    }
+                }
+            )
+            .listRowInsets(EdgeInsets(top: 5, leading: 14, bottom: 5, trailing: 14))
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                Button(role: .destructive) {
+                    withAnimation(.snappy(duration: 0.2)) {
+                        model.discardChanges(for: item.id)
+                    }
+                } label: {
+                    Label(L10n.text("Discard", "撤销草稿"), systemImage: "arrow.uturn.backward")
+                }
+                .disabled(model.isWorking)
+
+                if isBatch {
+                    Button {
                         if excludedIDs.contains(item.id) {
                             excludedIDs.remove(item.id)
                         } else {
                             excludedIDs.insert(item.id)
                         }
-                    },
-                    onToggleExpand: {
-                        withAnimation(.snappy(duration: 0.22)) {
-                            if expandedIDs.contains(item.id) {
-                                expandedIDs.remove(item.id)
-                            } else {
-                                expandedIDs.insert(item.id)
-                            }
-                        }
-                    },
-                    onRevertField: { field in
-                        withAnimation(.snappy(duration: 0.2)) {
-                            model.revertField(field, for: item.id)
-                        }
-                    },
-                    onResetArtwork: {
-                        withAnimation(.snappy(duration: 0.2)) {
-                            model.resetArtwork(for: item.id)
-                        }
-                    },
-                    onDiscardFile: {
-                        withAnimation(.snappy(duration: 0.2)) {
-                            model.discardChanges(for: item.id)
-                        }
-                    }
-                )
-                .listRowInsets(EdgeInsets(top: 5, leading: 14, bottom: 5, trailing: 14))
-                .listRowSeparator(.hidden)
-                .listRowBackground(Color.clear)
-                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                    Button(role: .destructive) {
-                        withAnimation(.snappy(duration: 0.2)) {
-                            model.discardChanges(for: item.id)
-                        }
                     } label: {
-                        Label(L10n.text("Discard", "撤销草稿"), systemImage: "arrow.uturn.backward")
+                        Label(
+                            isSelected ? L10n.text("Skip", "跳过") : L10n.text("Include", "勾选"),
+                            systemImage: isSelected ? "minus.circle" : "checkmark.circle"
+                        )
                     }
-                    .disabled(model.isWorking)
-
-                    if isBatch {
-                        Button {
-                            if excludedIDs.contains(item.id) {
-                                excludedIDs.remove(item.id)
-                            } else {
-                                excludedIDs.insert(item.id)
-                            }
-                        } label: {
-                            Label(
-                                isSelected ? L10n.text("Skip", "跳过") : L10n.text("Include", "勾选"),
-                                systemImage: isSelected ? "minus.circle" : "checkmark.circle"
-                            )
-                        }
-                        .tint(.indigo)
-                    }
+                    .tint(.indigo)
                 }
             }
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .scrollDismissesKeyboard(.interactively)
-        .environment(\.defaultMinListRowHeight, 10)
     }
 
     // MARK: - Empty States
@@ -660,21 +683,36 @@ struct ReviewSheet: View {
         .background(Color(uiColor: .systemGroupedBackground))
     }
 
-    private var filteredEmptyState: some View {
-        ContentUnavailableView {
-            Label(L10n.text("No matching files", "没有符合条件的文件"), systemImage: "line.3.horizontal.decrease.circle")
-        } description: {
-            Text(L10n.text("Try clearing your search or switching the filter.", "尝试清空搜索词或切换筛选条件。"))
-        } actions: {
-            Button(L10n.text("Show all", "显示全部")) {
-                withAnimation(.snappy(duration: 0.2)) {
-                    activeFilter = .all
-                    searchText = ""
-                }
+    @ViewBuilder private var filteredEmptyState: some View {
+        let title = L10n.text("No matching files", "没有符合条件的文件")
+        if searchFocused {
+            VStack(spacing: 6) {
+                Text(title).font(.headline)
+                showAllButton
             }
-            .buttonStyle(.bordered)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+        } else {
+            ContentUnavailableView {
+                Label(title, systemImage: "line.3.horizontal.decrease.circle")
+            } description: {
+                Text(L10n.text("Try clearing your search or switching the filter.", "尝试清空搜索词或切换筛选条件。"))
+            } actions: {
+                showAllButton
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var showAllButton: some View {
+        Button(L10n.text("Show all", "显示全部")) {
+            withAnimation(.snappy(duration: 0.2)) {
+                activeFilter = .all
+                searchText = ""
+                searchFocused = false
+            }
+        }
+        .buttonStyle(.bordered)
     }
 
     // MARK: - Bottom Save Bar
@@ -686,34 +724,8 @@ struct ReviewSheet: View {
         isBatch: Bool
     ) -> some View {
         VStack(spacing: 8) {
-            if !snapshot.items.isEmpty {
-                HStack(spacing: 6) {
-                    Image(systemName: "checkmark.shield")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
-                    if isBatch {
-                        Text(batchFooterText(snapshot: snapshot, selected: selected, visibleCount: visibleCount))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    } else {
-                        Text(L10n.text(
-                            "Saves to local Music · Backed up for undo",
-                            "仅写入本机 Music · 保存前自动备份，可随时撤销"
-                        ))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    }
-                    Spacer(minLength: 4)
-                    if isBatch && selected.fileCount < snapshot.items.count {
-                        Button(L10n.text("Include all", "全选")) {
-                            excludedIDs.removeAll()
-                        }
-                        .font(.caption.weight(.medium))
-                    }
-                }
+            if !dynamicTypeSize.isAccessibilitySize {
+                saveSummary(snapshot: snapshot, selected: selected, visibleCount: visibleCount, isBatch: isBatch)
             }
 
             Button {
@@ -740,6 +752,40 @@ struct ReviewSheet: View {
         .background(.bar)
     }
 
+    private func saveSummary(
+        snapshot: ReviewSnapshot, selected: ReviewSelectionSummary, visibleCount: Int, isBatch: Bool
+    ) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: "checkmark.shield")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            if isBatch {
+                Text(batchFooterText(snapshot: snapshot, selected: selected, visibleCount: visibleCount))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text(L10n.text(
+                    "Saves to local Music · Backed up for undo",
+                    "仅写入本机 Music · 保存前自动备份，可随时撤销"
+                ))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 4)
+            if isBatch && selected.fileCount < snapshot.items.count {
+                Button(L10n.text("Include all", "全选")) {
+                    excludedIDs.removeAll()
+                }
+                .font(.caption.weight(.medium))
+                .buttonStyle(.borderless)
+                .fixedSize()
+            }
+        }
+    }
+
     private func batchFooterText(snapshot: ReviewSnapshot, selected: ReviewSelectionSummary, visibleCount: Int) -> String {
         var parts: [String] = [
             L10n.text(
@@ -748,10 +794,12 @@ struct ReviewSheet: View {
             )
         ]
         if selected.fieldChangeCount > 0 {
-            parts.append(L10n.text("\(selected.fieldChangeCount) tags", "\(selected.fieldChangeCount) 项标签"))
+            parts.append(L10n.text(selected.fieldChangeCount == 1 ? "1 tag" : "\(selected.fieldChangeCount) tags",
+                                   "\(selected.fieldChangeCount) 项标签"))
         }
         if selected.artworkChangeCount > 0 {
-            parts.append(L10n.text("\(selected.artworkChangeCount) covers", "\(selected.artworkChangeCount) 张封面"))
+            parts.append(L10n.text(selected.artworkChangeCount == 1 ? "1 cover" : "\(selected.artworkChangeCount) covers",
+                                   "\(selected.artworkChangeCount) 张封面"))
         }
         if visibleCount != snapshot.items.count {
             parts.append(L10n.text("filter active", "已筛选"))
@@ -816,7 +864,7 @@ private struct ReviewSummaryStrip: View {
                     if isBatch {
                         metricPill(
                             value: "\(selectedFileCount)/\(summary.fileCount)",
-                            label: L10n.text("files", "文件"),
+                            label: L10n.text(summary.fileCount == 1 ? "file" : "files", "文件"),
                             tint: .indigo
                         )
                     }
@@ -891,16 +939,23 @@ private struct ReviewSummaryStrip: View {
 
 private struct ReviewSearchBar: View {
     @Binding var text: String
+    var focused: FocusState<Bool>.Binding
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
+        let prompt = L10n.text("Filter by file, title, artist, album", "搜索文件名、歌名、艺术家或专辑")
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
-            TextField(L10n.text("Filter by file, title, artist, album", "搜索文件名、歌名、艺术家或专辑"), text: $text)
+            TextField(dynamicTypeSize.isAccessibilitySize ? L10n.text("Search", "搜索") : prompt, text: $text)
                 .font(.subheadline)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
+                .focused(focused)
+                .submitLabel(.search)
+                .onSubmit { focused.wrappedValue = false }
+                .accessibilityLabel(prompt)
                 .accessibilityIdentifier("reviewSearchField")
             if !text.isEmpty {
                 Button {
@@ -920,22 +975,42 @@ private struct ReviewSearchBar: View {
     }
 }
 
-private struct BackupInfoPopover: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label(L10n.text("Safe local save", "安全本地保存"), systemImage: "checkmark.shield.fill")
-                .font(.headline)
-                .foregroundStyle(.indigo)
-            Text(L10n.text(
-                "Changes are saved to this device's Music folder. Tags and covers are backed up for undo; remote and imported source files are never changed.",
-                "修改仅保存到本机 Music 文件夹，并备份标签和封面以便撤销。远程文件和导入来源的文件不会被修改。"
-            ))
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(16)
-        .frame(maxWidth: 320, alignment: .leading)
+private struct BackupInformation: ViewModifier {
+    @Binding var showsAlert: Bool
+    @Binding var showsSheet: Bool
+
+    private let title = L10n.text("Safe local save", "安全本地保存")
+    private let message = L10n.text(
+        "Changes are saved to this device’s Music folder. Tags and covers are backed up for undo. Remote and imported source files are never changed.",
+        "修改仅保存到本机 Music 文件夹，并备份标签和封面以便撤销。远程文件和导入来源的文件不会被修改。"
+    )
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(isPresented: $showsSheet) {
+                VStack(spacing: 0) {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+                            Text(message).font(.body)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding()
+                    }
+                    Divider()
+                    Button(L10n.text("Done", "完成")) { showsSheet = false }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        .accessibilityIdentifier("reviewBackupDoneButton")
+                        .padding()
+                }
+                .presentationDragIndicator(.visible)
+            }
+            .alert(title, isPresented: $showsAlert) {
+                Button(L10n.text("Done", "完成"), role: .cancel) {}
+            } message: {
+                Text(message)
+            }
     }
 }
 
@@ -1011,7 +1086,6 @@ private struct ReviewItemCard: View, Equatable {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(borderColor, lineWidth: isSelected ? 0.75 : 0.5)
         }
-        .opacity(isBatch && !isSelected ? 0.58 : 1.0)
     }
 
     private var borderColor: Color {
@@ -1025,112 +1099,142 @@ private struct ReviewItemCard: View, Equatable {
 
     // MARK: Card Header
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     private var cardHeader: some View {
-        HStack(alignment: .center, spacing: 10) {
-            if isBatch {
-                Button(action: onToggleSelect) {
-                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                        .font(.title3)
-                        .foregroundStyle(isSelected ? Color.indigo : Color.secondary)
-                        .frame(width: 28, height: 36)
-                        .contentShape(Rectangle())
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        if isBatch { selectionButton }
+                        headerThumbnail
+                        Spacer()
+                        cardActions
+                    }
+                    trackIdentity
+                    compactCountBadges
                 }
-                .buttonStyle(.plain)
-                .disabled(isWorking)
-                .accessibilityLabel(
-                    isSelected
-                        ? L10n.text("Skip \(item.fileName)", "跳过 \(item.fileName)")
-                        : L10n.text("Include \(item.fileName)", "勾选 \(item.fileName)")
-                )
-                .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-                .accessibilityIdentifier("reviewSelect_\(item.id)")
-            }
-
-            HStack(alignment: .center, spacing: 10) {
-                headerThumbnail
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(item.displayTitle)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-
-                    HStack(spacing: 5) {
-                        Text(item.fileName)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        if !item.fileExtension.isEmpty {
-                            Text(item.fileExtension)
-                                .font(.system(size: 9, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 4)
-                                .padding(.vertical, 1)
-                                .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+            } else {
+                HStack(spacing: 10) {
+                    if isBatch { selectionButton }
+                    HStack(spacing: 10) {
+                        headerThumbnail
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 8) {
+                                trackIdentity
+                                compactCountBadges
+                            }
+                            VStack(alignment: .leading, spacing: 3) {
+                                trackIdentity
+                                compactCountBadges
+                            }
                         }
                     }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                compactCountBadges
-            }
-            .contentShape(Rectangle())
-            .onTapGesture {
-                if isBatch { onToggleExpand() }
-            }
-
-            HStack(spacing: 4) {
-                Menu {
-                    if isBatch {
-                        Button(action: onToggleSelect) {
-                            Label(
-                                isSelected ? L10n.text("Skip this file", "跳过此文件") : L10n.text("Include this file", "勾选此文件"),
-                                systemImage: isSelected ? "minus.circle" : "checkmark.circle"
-                            )
-                        }
-                    }
-                    if item.hasArtworkChange {
-                        Button(action: onResetArtwork) {
-                            Label(L10n.text("Keep original cover", "保留原封面"), systemImage: "photo")
-                        }
-                    }
-                    Button(role: .destructive, action: onDiscardFile) {
-                        Label(L10n.text("Discard draft changes", "撤销此文件全部修改"), systemImage: "arrow.uturn.backward")
-                    }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 32)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(isWorking)
-                .accessibilityLabel(L10n.text("Actions for \(item.fileName)", "\(item.fileName) 的操作"))
-                .accessibilityIdentifier("reviewCardMenu_\(item.id)")
-
-                if isBatch {
-                    Button(action: onToggleExpand) {
-                        Image(systemName: "chevron.down")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .rotationEffect(.degrees(isExpanded ? 180 : 0))
-                            .frame(width: 26, height: 32)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(
-                        isExpanded
-                            ? L10n.text("Collapse \(item.fileName)", "收起 \(item.fileName)")
-                            : L10n.text("Expand \(item.fileName)", "展开 \(item.fileName)")
-                    )
-                    .accessibilityIdentifier("reviewExpand_\(item.id)")
+                    .contentShape(Rectangle())
+                    .onTapGesture { if isBatch { onToggleExpand() } }
+                    cardActions
                 }
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
+    }
+
+    private var selectionButton: some View {
+        Button(action: onToggleSelect) {
+            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                .font(.title3)
+                .foregroundStyle(isSelected ? Color.indigo : Color.secondary)
+                .frame(minWidth: 28, minHeight: 36)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isWorking)
+        .accessibilityLabel(
+            isSelected
+                ? L10n.text("Skip \(item.fileName)", "跳过 \(item.fileName)")
+                : L10n.text("Include \(item.fileName)", "勾选 \(item.fileName)")
+        )
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+        .accessibilityIdentifier("reviewSelect_\(item.id)")
+    }
+
+    private var trackIdentity: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(item.displayTitle)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(isExpanded || dynamicTypeSize.isAccessibilitySize ? nil : 2)
+
+            HStack(spacing: 5) {
+                Text(item.fileName)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(isExpanded || dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                    .truncationMode(.middle)
+                if !item.fileExtension.isEmpty {
+                    Text(item.fileExtension)
+                        .font(.caption2.weight(.semibold))
+                        .fixedSize()
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var cardActions: some View {
+        HStack(spacing: 4) {
+            Menu {
+                if isBatch {
+                    Button(action: onToggleSelect) {
+                        Label(
+                            isSelected ? L10n.text("Skip this file", "跳过此文件") : L10n.text("Include this file", "勾选此文件"),
+                            systemImage: isSelected ? "minus.circle" : "checkmark.circle"
+                        )
+                    }
+                }
+                if item.hasArtworkChange {
+                    Button(action: onResetArtwork) {
+                        Label(L10n.text("Keep original cover", "保留原封面"), systemImage: "photo")
+                    }
+                }
+                Button(role: .destructive, action: onDiscardFile) {
+                    Label(L10n.text("Discard draft changes", "撤销此文件全部修改"), systemImage: "arrow.uturn.backward")
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 28, minHeight: 32)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(isWorking)
+            .accessibilityLabel(L10n.text("Actions for \(item.fileName)", "\(item.fileName) 的操作"))
+            .accessibilityIdentifier("reviewCardMenu_\(item.id)")
+
+            if isBatch {
+                Button(action: onToggleExpand) {
+                    Image(systemName: "chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(isExpanded ? 180 : 0))
+                        .frame(minWidth: 26, minHeight: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(
+                    isExpanded
+                        ? L10n.text("Collapse \(item.fileName)", "收起 \(item.fileName)")
+                        : L10n.text("Expand \(item.fileName)", "展开 \(item.fileName)")
+                )
+                .accessibilityIdentifier("reviewExpand_\(item.id)")
+            }
+        }
     }
 
     private var headerThumbnail: some View {
@@ -1225,91 +1329,105 @@ private struct ReviewItemCard: View, Equatable {
     // MARK: Expanded Cover Diff Strip
 
     private var coverDiffStrip: some View {
-        HStack(alignment: .center, spacing: 10) {
-            HStack(alignment: .top, spacing: 8) {
-                VStack(spacing: 4) {
-                    ArtworkPreviewButton(
-                        artwork: artworks.original,
-                        size: 58,
-                        cornerRadius: 9,
-                        cacheKey: item.originalArtworkKey,
-                        label: L10n.text("Preview original cover", "预览原封面")
-                    )
-                    .accessibilityIdentifier("originalArtworkPreview")
-
-                    Text(item.originalArtworkKey == nil
-                         ? L10n.text("No original cover", "原文件无封面")
-                         : L10n.text("Original", "原封面"))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(width: 72)
-                }
-
-                Image(systemName: "arrow.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .padding(.top, 22)
-                    .accessibilityHidden(true)
-
-                VStack(spacing: 4) {
-                    ArtworkPreviewButton(
-                        artwork: artworks.draft,
-                        size: 58,
-                        cornerRadius: 9,
-                        cacheKey: item.draftArtworkKey,
-                        label: L10n.text("Preview new cover", "预览新封面")
-                    )
-                    .accessibilityIdentifier("draftArtworkPreview")
-
-                    Text(L10n.text("New cover", "新封面"))
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.indigo)
-                        .multilineTextAlignment(.center)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(minWidth: 64)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                coverPair
+                coverDescription
+                resetCoverButton
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                coverPair
+                HStack {
+                    coverDescription
+                    resetCoverButton
                 }
             }
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(item.originalArtworkKey == nil
-                     ? L10n.text("Embed cover", "嵌入新封面")
-                     : L10n.text("Replace cover", "替换封面"))
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(2)
-
-                if let sizeText = artworkSizeCaption {
-                    Text(sizeText)
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-
-                Text(L10n.text("Tap to zoom", "点击可放大"))
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            Button(action: onResetArtwork) {
-                Image(systemName: "arrow.uturn.backward")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 30, height: 30)
-                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .disabled(isWorking)
-            .accessibilityLabel(L10n.text("Keep original cover", "保留原封面"))
-            .accessibilityIdentifier("reviewResetArtwork_\(item.id)")
         }
         .padding(10)
         .background(Color(uiColor: .tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private var coverPair: some View {
+        HStack(alignment: .top, spacing: 8) {
+            VStack(spacing: 4) {
+                ArtworkPreviewButton(
+                    artwork: artworks.original,
+                    size: 58,
+                    cornerRadius: 9,
+                    cacheKey: item.originalArtworkKey,
+                    label: L10n.text("Preview original cover", "预览原封面")
+                )
+                .accessibilityIdentifier("originalArtworkPreview")
+
+                Text(item.originalArtworkKey == nil
+                     ? L10n.text("No original cover", "原文件无封面")
+                     : L10n.text("Original", "原封面"))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(minWidth: 58)
+            }
+
+            Image(systemName: "arrow.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.top, 22)
+                .accessibilityHidden(true)
+
+            VStack(spacing: 4) {
+                ArtworkPreviewButton(
+                    artwork: artworks.draft,
+                    size: 58,
+                    cornerRadius: 9,
+                    cacheKey: item.draftArtworkKey,
+                    label: L10n.text("Preview new cover", "预览新封面")
+                )
+                .accessibilityIdentifier("draftArtworkPreview")
+
+                Text(L10n.text("New cover", "新封面"))
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.indigo)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(minWidth: 58)
+            }
+        }
+    }
+
+    private var coverDescription: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(item.originalArtworkKey == nil
+                 ? L10n.text("Embed cover", "嵌入新封面")
+                 : L10n.text("Replace cover", "替换封面"))
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.primary)
+
+            if let sizeText = artworkSizeCaption {
+                Text(sizeText)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+
+            Text(L10n.text("Tap to zoom", "点击可放大"))
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var resetCoverButton: some View {
+        Button(action: onResetArtwork) {
+            Image(systemName: "arrow.uturn.backward")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .frame(minWidth: 30, minHeight: 30)
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isWorking)
+        .accessibilityLabel(L10n.text("Keep original cover", "保留原封面"))
+        .accessibilityIdentifier("reviewResetArtwork_\(item.id)")
     }
 
     private var artworkSizeCaption: String? {
@@ -1382,40 +1500,61 @@ private struct ReviewFieldDiffRow: View {
     let onRevert: () -> Void
     @Environment(\.colorScheme) private var colorScheme
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     var body: some View {
-        HStack(alignment: .center, spacing: 8) {
-            HStack(spacing: 4) {
-                Text(symbol)
-                    .font(.caption2.monospaced().weight(.bold))
-                    .foregroundStyle(tint)
-                    .frame(width: 14, height: 14)
-                    .background(tint.opacity(colorScheme == .dark ? 0.18 : 0.12), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                    .accessibilityHidden(true)
-
-                Text(diff.field.label)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            .frame(minWidth: 68, alignment: .leading)
-
-            diffValueView
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        fieldLabel
+                        Spacer()
+                        revertButton
+                    }
+                    diffValueView
+                }
                 .frame(maxWidth: .infinity, alignment: .leading)
-
-            Button(action: onRevert) {
-                Image(systemName: "arrow.uturn.backward")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 28, height: 28)
-                    .contentShape(Rectangle())
+            } else {
+                HStack(spacing: 8) {
+                    fieldLabel
+                    diffValueView
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    revertButton
+                }
             }
-            .buttonStyle(.plain)
-            .disabled(isWorking)
-            .accessibilityLabel(L10n.text("Revert \(diff.field.label)", "恢复\(diff.field.label)"))
-            .accessibilityIdentifier("reviewRevertField_\(documentID)_\(diff.field.rawValue)")
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
+    }
+
+    private var fieldLabel: some View {
+        HStack(spacing: 4) {
+            Text(symbol)
+                .font(.caption2.monospaced().weight(.bold))
+                .foregroundStyle(tint)
+                .padding(2)
+                .background(tint.opacity(colorScheme == .dark ? 0.18 : 0.12), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                .accessibilityHidden(true)
+
+            Text(diff.field.label)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+        }
+        .frame(minWidth: 68, alignment: .leading)
+    }
+
+    private var revertButton: some View {
+        Button(action: onRevert) {
+            Image(systemName: "arrow.uturn.backward")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .frame(minWidth: 28, minHeight: 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isWorking)
+        .accessibilityLabel(L10n.text("Revert \(diff.field.label)", "恢复\(diff.field.label)"))
+        .accessibilityIdentifier("reviewRevertField_\(documentID)_\(diff.field.rawValue)")
     }
 
     private var diffValueView: some View {
@@ -1454,6 +1593,8 @@ private struct ReviewFieldDiffRow: View {
                         .textSelection(.enabled)
                 }
             }
+            .lineLimit(nil)
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 

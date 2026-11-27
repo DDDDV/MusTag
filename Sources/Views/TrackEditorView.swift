@@ -327,57 +327,57 @@ struct ShazamAttributionView: View {
                     Text(context)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
                     if !summaryLine.isEmpty {
                         Text(summaryLine)
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.primary)
-                            .lineLimit(1)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             if attribution.appleMusicURL != nil || attribution.metadata != nil || attribution.appleMusicMetadata != nil {
-                HStack(spacing: 8) {
-                    if let url = attribution.appleMusicURL {
-                        Link(destination: url) {
-                            Label(L10n.text("Apple Music", "Apple Music"), systemImage: "arrow.up.right")
-                                .font(.caption2.weight(.medium))
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 4)
-                                .background(.indigo.opacity(0.11), in: Capsule())
-                        }
-                        .buttonStyle(.borderless)
-                        .foregroundStyle(.indigo)
-                        .accessibilityLabel(L10n.text("Listen on Apple Music", "在 Apple Music 中聆听"))
-                        .accessibilityIdentifier(linkIdentifier)
-                    }
-                    if attribution.metadata != nil || attribution.appleMusicMetadata != nil {
-                        Button {
-                            showsMetadataDetails = true
-                        } label: {
-                            Text(L10n.text("Recognition details", "识别详情"))
-                                .font(.caption2.weight(.medium))
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 4)
-                                .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
-                        }
-                        .buttonStyle(.borderless)
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("shazamMetadataDetailsButton")
-                    }
-                    Spacer(minLength: 0)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { compactActions }
+                    VStack(alignment: .leading, spacing: 6) { compactActions }
                 }
             }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .background(Color(uiColor: .tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
+
+    @ViewBuilder
+    private var compactActions: some View {
+        if let url = attribution.appleMusicURL {
+            Link(destination: url) {
+                Label(L10n.text("Apple Music", "Apple Music"), systemImage: "arrow.up.right")
+                    .labelStyle(.titleAndIcon)
+                    .font(.caption2.weight(.medium))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(.indigo.opacity(0.11), in: Capsule())
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(.indigo)
+            .accessibilityLabel(L10n.text("Listen on Apple Music", "在 Apple Music 中聆听"))
+            .accessibilityIdentifier(linkIdentifier)
+        }
+        if attribution.metadata != nil || attribution.appleMusicMetadata != nil {
+            Button {
+                showsMetadataDetails = true
+            } label: {
+                Text(L10n.text("Recognition details", "识别详情"))
+                    .font(.caption2.weight(.medium))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(.secondary)
+            .accessibilityIdentifier("shazamMetadataDetailsButton")
+        }
     }
 }
 
