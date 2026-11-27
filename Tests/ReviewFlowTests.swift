@@ -71,11 +71,15 @@ final class ReviewFlowTests: XCTestCase {
         XCTAssertEqual(snapshot.summary.additionsOnlyFileCount, 1)
 
         let addedItem = try XCTUnwrap(snapshot.items.first { $0.id == addedOnly.id })
+        XCTAssertEqual(addedItem.metadataPreview, "Artist A · 2024")
+        XCTAssertEqual(addedItem.changeSummary, L10n.text("Add cover and 2 tags", "新增封面及 2 项标签"))
+        XCTAssertEqual(snapshot.availableFilters(excludedIDs: []), [.all, .overwrites, .additionsOnly])
         XCTAssertTrue(addedItem.isAdditionsOnly)
         XCTAssertFalse(addedItem.hasOverwrite)
         XCTAssertEqual(addedItem.fieldDiffs.map(\.kind), [.added, .added])
 
         let overwrittenItem = try XCTUnwrap(snapshot.items.first { $0.id == overwritten.id })
+        XCTAssertEqual(overwrittenItem.metadataPreview, "Old Artist")
         XCTAssertTrue(overwrittenItem.hasOverwrite)
         XCTAssertFalse(overwrittenItem.isAdditionsOnly)
         XCTAssertEqual(overwrittenItem.fieldDiffs.map(\.kind), [.modified, .cleared])
@@ -92,6 +96,23 @@ final class ReviewFlowTests: XCTestCase {
         XCTAssertEqual(selected.fieldChangeCount, 2)
         XCTAssertEqual(selected.artworkChangeCount, 1)
         XCTAssertEqual(snapshot.selectedIDs(excludedIDs: [overwritten.id]), [addedOnly.id])
+    }
+
+    func testReviewUsesFilenameAndChangedValueWhenKeyTagsAreMissing() throws {
+        var document = AudioDocument(url: root.appendingPathComponent("Track.mp3"), original: .empty,
+                                     draft: AudioTags(genre: "Jazz"), duration: 120,
+                                     originalArtwork: try ArtworkReference(makeArtwork(color: .red)))
+        let item = try XCTUnwrap(ReviewItem(document: document))
+        XCTAssertEqual(item.displayTitle, "Track.mp3")
+        XCTAssertEqual(item.metadataPreview, TagField.genre.label + " · Jazz")
+        XCTAssertEqual(item.changeSummary, L10n.text("Remove cover · Add 1 tag", "移除封面 · 补全 1 项标签"))
+
+        document.draft = .empty
+        let coverOnly = try XCTUnwrap(ReviewItem(document: document))
+        XCTAssertTrue(coverOnly.metadataPreview.isEmpty)
+        XCTAssertEqual(coverOnly.changeSummary, L10n.text("Remove cover", "移除封面"))
+        let snapshot = ReviewSnapshot(documents: [document], targetIDs: [document.id])
+        XCTAssertEqual(snapshot.availableFilters(excludedIDs: []), [.all])
     }
 
     func testReviewSnapshotBuildsAndFilters600ChangedFilesQuickly() throws {

@@ -472,7 +472,7 @@ final class MusTagUITests: XCTestCase {
         review.tap()
         let save = app.buttons["confirmSaveButton"]
         XCTAssertTrue(save.waitForExistence(timeout: 5))
-        XCTAssertEqual(save.label, "Save 1 file")
+        XCTAssertEqual(save.label, "Save changes")
         XCTAssertTrue(app.staticTexts["Folder Track.m4a"].exists)
         XCTAssertFalse(app.staticTexts["UI Test.m4a"].exists)
         XCTAssertFalse(app.staticTexts["Other Track.m4a"].exists)
@@ -505,41 +505,29 @@ final class MusTagUITests: XCTestCase {
 
         let save = app.buttons["confirmSaveButton"]
         XCTAssertTrue(save.waitForExistence(timeout: 5))
-        XCTAssertEqual(save.label, "Save 2 files")
-        XCTAssertTrue(app.staticTexts["UI Test.m4a"].exists)
-        XCTAssertTrue(app.staticTexts["Folder Track.m4a"].exists)
+        let summary = app.staticTexts["reviewSelectionSummary"]
+        XCTAssertEqual(save.label, "Save changes")
+        XCTAssertTrue(summary.label.hasPrefix("2 selected ·"))
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'reviewExpand_'"))
+        XCTAssertEqual(rows.matching(NSPredicate(format: "label CONTAINS 'UI Test.m4a'")).count, 1)
+        XCTAssertFalse(app.buttons["reviewFilterMenu"].exists, "Both files have the same change categories")
         capture("review-batch-2files")
 
-        // Filter to overwrites (both files modified existing titles)
-        let overwritesFilter = app.buttons["reviewFilter_overwrites"]
-        XCTAssertTrue(overwritesFilter.exists)
-        overwritesFilter.tap()
-        XCTAssertTrue(app.staticTexts["UI Test.m4a"].exists)
-        app.buttons["reviewFilter_all"].tap()
-
-        // Uncheck one file to skip it from this save batch
-        let toggles = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "reviewSelect_"))
+        let toggles = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'reviewSelect_'"))
         XCTAssertEqual(toggles.count, 2)
         toggles.element(boundBy: 0).tap()
-        XCTAssertEqual(save.label, "Save 1 file")
+        XCTAssertTrue(summary.label.hasPrefix("1/2 selected ·"))
+        selectReviewFilter("excluded")
+        XCTAssertEqual(toggles.count, 1)
+        selectReviewFilter("all")
 
-        // Switch to Skipped filter and confirm 1 skipped item is shown
-        let skippedFilter = app.buttons["reviewFilter_excluded"]
-        XCTAssertTrue(skippedFilter.waitForExistence(timeout: 3))
-        skippedFilter.tap()
-        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "reviewSelect_")).count, 1)
-        app.buttons["reviewFilter_all"].tap()
-
-        // Revert one field on one of the tracks directly in ReviewSheet
-        let revertButtons = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "reviewRevertField_"))
-        XCTAssertEqual(revertButtons.count, 2)
-        revertButtons.element(boundBy: 1).tap()
-        // The remaining draft was skipped. It must still be possible to include it.
-        XCTAssertEqual(save.label, "Save 0 files")
+        rows.element(boundBy: 1).tap()
+        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'reviewRevertField_'")).firstMatch.tap()
+        XCTAssertEqual(summary.label, "0/1 selected")
         XCTAssertFalse(save.isEnabled)
         toggles.firstMatch.tap()
-        expectation(for: NSPredicate(format: "label == %@", "Save 1 file"), evaluatedWith: save)
-        waitForExpectations(timeout: 3)
+        XCTAssertTrue(summary.label.hasPrefix("1 selected ·"))
+        XCTAssertTrue(save.isEnabled)
 
         capture("review-batch-modern")
         save.tap()
@@ -552,6 +540,9 @@ final class MusTagUITests: XCTestCase {
     }
 
     func testLargeReviewSearchFiltersAndPartialSave() {
+        let appearance = XCUIDevice.shared.appearance
+        XCUIDevice.shared.appearance = .dark
+        defer { XCUIDevice.shared.appearance = appearance }
         app.terminate()
         app.launchArguments.append("--ui-testing-review-batch")
         app.launch()
@@ -561,11 +552,11 @@ final class MusTagUITests: XCTestCase {
         review.tap()
         let save = app.buttons["confirmSaveButton"]
         XCTAssertTrue(save.waitForExistence(timeout: 5))
-        XCTAssertEqual(app.buttons["reviewToggleExpandAllButton"].label, "Expand all")
+        XCTAssertFalse(app.buttons["reviewToggleExpandAllButton"].exists)
+        XCTAssertFalse(app.searchFields.firstMatch.exists)
         capture("review-large-batch")
 
-        let search = app.textFields["reviewSearchField"]
-        search.tap()
+        let search = openReviewSearch()
         search.typeText("nonexistent")
         XCTAssertTrue(app.staticTexts["No matching files"].exists)
         XCTAssertLessThanOrEqual(app.buttons["Show all"].frame.maxY, app.keyboards.firstMatch.frame.minY)
@@ -574,27 +565,27 @@ final class MusTagUITests: XCTestCase {
         XCTAssertFalse(app.keyboards.firstMatch.exists)
         app.buttons["Show all"].tap()
 
-        app.buttons["reviewFilter_artwork"].tap()
-        app.buttons["reviewToggleExpandAllButton"].tap()
+        selectReviewFilter("artwork")
+        performReviewOption("reviewToggleExpandAllButton")
         XCTAssertTrue(app.staticTexts["Ensemble"].exists)
         XCTAssertTrue(app.buttons["originalArtworkPreview"].isEnabled)
         XCTAssertTrue(app.buttons["draftArtworkPreview"].isEnabled)
         capture("review-expanded-overwrite")
-        app.buttons["reviewFilter_overwrites"].tap()
-        app.buttons["reviewSelectVisibleButton"].tap()
-        XCTAssertEqual(save.label, "Save 12 files")
+        selectReviewFilter("overwrites")
+        performReviewOption("reviewSelectVisibleButton")
+        XCTAssertTrue(app.staticTexts["reviewSelectionSummary"].label.hasPrefix("12/13 selected ·"))
 
         app.buttons["reviewMoreOptionsButton"].tap()
         app.buttons["Backup & safety info"].tap()
         XCTAssertTrue(app.staticTexts["Safe local save"].waitForExistence(timeout: 5))
         app.buttons["Done"].tap()
 
-        app.buttons["reviewFilter_additionsOnly"].tap()
-        app.buttons["reviewSelectVisibleButton"].tap()
+        selectReviewFilter("additionsOnly")
+        performReviewOption("reviewSelectVisibleButton")
         XCTAssertFalse(save.isEnabled)
-        app.buttons["reviewFilter_overwrites"].tap()
-        app.buttons["reviewSelectVisibleButton"].tap()
-        XCTAssertEqual(save.label, "Save 1 file")
+        selectReviewFilter("overwrites")
+        performReviewOption("reviewSelectVisibleButton")
+        XCTAssertTrue(app.staticTexts["reviewSelectionSummary"].label.hasPrefix("1/13 selected ·"))
         save.tap()
         expectation(for: NSPredicate(format: "label == %@", "Review 12"), evaluatedWith: review)
         waitForExpectations(timeout: 15)
@@ -608,22 +599,18 @@ final class MusTagUITests: XCTestCase {
         let review = app.buttons["reviewButton"]
         XCTAssertTrue(review.waitForExistence(timeout: 15))
         review.tap()
-        let search = app.textFields["reviewSearchField"]
-        XCTAssertTrue(search.waitForExistence(timeout: 5))
         capture("review-ax-batch")
-        search.tap()
+        let search = openReviewSearch()
         search.typeText("Review 01")
-        app.keyboards.buttons.matching(NSPredicate(format: "identifier == 'Return' OR label ==[c] 'search'")).firstMatch.tap()
+        search.typeText("\n")
         XCTAssertTrue(app.buttons["confirmSaveButton"].waitForExistence(timeout: 5))
-        let select = app.buttons["reviewSelectVisibleButton"]
-        reveal(select)
-        select.tap()
-        XCTAssertEqual(app.buttons["confirmSaveButton"].label, "Save 12 files")
-        let expand = app.buttons["reviewToggleExpandAllButton"]
-        reveal(expand)
-        expand.tap()
+        performReviewOption("reviewSelectVisibleButton")
+        let summary = app.staticTexts["reviewSelectionSummary"]
+        XCTAssertTrue(summary.label.hasPrefix("12/13 selected ·"))
+        performReviewOption("reviewToggleExpandAllButton")
         let cover = app.buttons["draftArtworkPreview"]
-        reveal(cover)
+        let list = app.collectionViews["reviewList"]
+        for _ in 0..<5 where !cover.isHittable { list.swipeUp(velocity: .slow) }
         XCTAssertTrue(cover.isHittable)
         capture("review-ax-batch-cover")
     }
@@ -633,6 +620,9 @@ final class MusTagUITests: XCTestCase {
     }
 
     private func checkBackupInformation(chinese: Bool, largeText: Bool = false) throws {
+        let appearance = XCUIDevice.shared.appearance
+        if chinese { XCUIDevice.shared.appearance = .dark }
+        defer { XCUIDevice.shared.appearance = appearance }
         let orientation = XCUIDevice.shared.orientation
         if UIDevice.current.userInterfaceIdiom == .pad {
             XCUIDevice.shared.orientation = chinese ? .landscapeLeft : .portrait
@@ -655,10 +645,11 @@ final class MusTagUITests: XCTestCase {
         XCTAssertTrue(alert.waitForExistence(timeout: 15))
         alert.buttons.firstMatch.tap()
         app.buttons["reviewButton"].tap()
-        let info = app.buttons["reviewBackupInfoButton"]
+        let info = app.buttons["reviewMoreOptionsButton"]
         XCTAssertTrue(info.waitForExistence(timeout: 5))
         capture(chinese ? "review-zh-cover" : "review-ax-cover")
         info.tap()
+        app.buttons["reviewBackupInfoButton"].tap()
         let title = app.staticTexts[chinese ? "安全本地保存" : "Safe local save"]
         let message = app.staticTexts.matching(NSPredicate(format: "label ENDSWITH %@",
             chinese ? "文件不会被修改。" : "files are never changed.")).firstMatch
@@ -689,9 +680,10 @@ final class MusTagUITests: XCTestCase {
         XCTAssertTrue(done.waitForExistence(timeout: 5))
         capture(chinese ? "review-zh-cover-preview" : "review-ax-cover-preview")
         done.tap()
-        let reset = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'reviewResetArtwork_'")).firstMatch
-        reveal(reset)
-        reset.tap()
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'reviewExpand_'")).firstMatch
+        reveal(row, towardTop: true)
+        row.press(forDuration: 1)
+        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'reviewResetArtwork_'")).firstMatch.tap()
         XCTAssertTrue(preview.waitForNonExistence(timeout: 5))
         let details = app.buttons["shazamMetadataDetailsButton"]
         reveal(details)
@@ -701,9 +693,8 @@ final class MusTagUITests: XCTestCase {
         let closeDetails = app.buttons["shazamMetadataDetailsDoneButton"]
         XCTAssertTrue(closeDetails.waitForExistence(timeout: 5))
         closeDetails.tap()
-        let menu = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'reviewCardMenu_'")).firstMatch
-        reveal(menu, towardTop: true)
-        menu.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        reveal(row, towardTop: true)
+        row.press(forDuration: 1)
         app.buttons[chinese ? "撤销此文件全部修改" : "Discard draft changes"].tap()
         XCTAssertTrue(app.staticTexts[chinese ? "已无待保存的修改" : "No pending changes"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["confirmSaveButton"].exists)
@@ -1085,6 +1076,7 @@ final class MusTagUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Restore preview"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts[editedTitle].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts[originalTitle].exists)
+        capture("restore-preview")
         app.buttons["confirmRestoreButton"].tap()
         XCTAssertTrue(app.staticTexts["Restored"].waitForExistence(timeout: 15))
         app.navigationBars["Undo changes"].buttons.element(boundBy: 0).tap()
@@ -1360,7 +1352,8 @@ final class MusTagUITests: XCTestCase {
         review.tap()
         let newCover = app.buttons["draftArtworkPreview"]
         XCTAssertTrue(newCover.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["No original cover"].exists)
+        XCTAssertTrue(app.staticTexts["Original cover"].exists)
+        XCTAssertTrue(app.staticTexts["No cover"].exists)
         capture("04-cover-review")
         newCover.tap()
         let done = app.buttons["artworkPreviewDoneButton"]
@@ -1461,6 +1454,31 @@ final class MusTagUITests: XCTestCase {
         XCTAssertTrue(restore.waitForNonExistence(timeout: 10))
     }
 
+    private func openReviewSearch() -> XCUIElement {
+        let field = app.searchFields.firstMatch
+        if !field.exists || !field.isHittable {
+            let list = app.collectionViews["reviewList"]
+            let start = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+            let end = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+        }
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        return field
+    }
+
+    private func selectReviewFilter(_ filter: String) {
+        let menu = app.buttons["reviewFilterMenu"]
+        reveal(menu, towardTop: true)
+        menu.tap()
+        app.buttons["reviewFilter_" + filter].tap()
+    }
+
+    private func performReviewOption(_ identifier: String) {
+        app.buttons["reviewMoreOptionsButton"].tap()
+        app.buttons[identifier].tap()
+    }
+
     private func dismissFormKeyboard() {
         let keyboard = app.keyboards.firstMatch
         guard keyboard.exists else { return }
@@ -1509,7 +1527,8 @@ final class MusTagUITests: XCTestCase {
         let editorActions = app.buttons["trackIdentifyButton"]
         let bounds = list.frame.intersection(app.frame)
         let top = bounds.minY + 4
-        let footerTop = [save, restore, editorActions].first(where: { $0.exists })?.frame.minY ?? bounds.maxY
+        let summary = app.staticTexts["reviewSelectionSummary"]
+        let footerTop = [summary, save, restore, editorActions].first(where: { $0.exists })?.frame.minY ?? bounds.maxY
         let bottom = min(bounds.maxY, footerTop) - 12
         let viewport = CGRect(x: bounds.minX, y: top, width: bounds.width, height: bottom - top)
         let origin = app.coordinate(withNormalizedOffset: .zero)
@@ -1518,7 +1537,7 @@ final class MusTagUITests: XCTestCase {
             if element.exists {
                 let frame = element.frame
                 let center = CGPoint(x: frame.midX, y: frame.midY)
-                if !frame.isEmpty, viewport.contains(center) { return }
+                if !frame.isEmpty, viewport.contains(center), element.isHittable { return }
                 if !frame.isEmpty { scrollBack = center.y < viewport.midY }
             }
             // A short drag keeps neighboring form fields and controls in view on smaller screens.

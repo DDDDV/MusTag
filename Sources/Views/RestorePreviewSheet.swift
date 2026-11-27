@@ -9,8 +9,8 @@ struct RestorePreviewSheet: View {
     @State private var document: AudioDocument?
     @State private var error: String?
 
-    private var beforeLabel: String { L10n.text("Before restore · current file", "恢复前 · 当前文件") }
-    private var afterLabel: String { L10n.text("After restore · original backup", "恢复后 · 原备份") }
+    private var beforeLabel: String { L10n.text("Current file", "当前文件") }
+    private var afterLabel: String { L10n.text("Original backup", "原备份") }
     private var protection: some View {
         Text(L10n.text("MusTag verifies the backup and file again before restoring.",
                        "确认后将再次校验备份与本地文件，校验通过才会恢复。"))
@@ -26,18 +26,15 @@ struct RestorePreviewSheet: View {
                     notice(preview.state.message, blocked: !preview.state.canRestore)
                 }
                 Section {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(backup.originalURL.lastPathComponent).font(.headline)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(backup.originalURL.lastPathComponent)
+                            .font(.headline)
                         Text(backup.createdAt, format: .dateTime.year().month().day().hour().minute().second())
+                            .font(.subheadline).foregroundStyle(.secondary)
                         Text(backup.kindDescription)
-                        if let preview, preview.state.canRestore {
-                            Text(L10n.text("\(preview.fields.count) tag changes", "\(preview.fields.count) 项标签变更")
-                                 + " · " + (preview.coverChanged ? L10n.text("Cover changed", "封面有变更")
-                                                               : L10n.text("Cover unchanged", "封面相同")))
-                                .font(.subheadline.weight(.medium))
-                        }
+                            .font(.caption).foregroundStyle(.tertiary)
                     }
-                    .font(.subheadline)
+                    .padding(.vertical, 4)
                     .fixedSize(horizontal: false, vertical: true)
                 }
                 if document?.hasChanges == true {
@@ -51,9 +48,11 @@ struct RestorePreviewSheet: View {
                 }
                 if typeSize.isAccessibilitySize { protection }
             }
-            .safeAreaInset(edge: .bottom) {
-                VStack(alignment: .leading, spacing: 8) {
+            .listStyle(.plain)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                PreviewActionBar {
                     if !typeSize.isAccessibilitySize { protection }
+                } actionButton: {
                     Button(role: .destructive) {
                         guard preview?.state.canRestore == true, !model.isWorking else { return }
                         dismiss()
@@ -62,11 +61,9 @@ struct RestorePreviewSheet: View {
                         Text(L10n.text("Confirm restore", "确认恢复原文件"))
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent).tint(.red)
                     .disabled(preview?.state.canRestore != true || model.isWorking)
                     .accessibilityIdentifier("confirmRestoreButton")
                 }
-                .padding().background(.bar)
             }
             .navigationTitle(L10n.text("Restore preview", "恢复预览"))
             .navigationBarTitleDisplayMode(.inline)
@@ -87,12 +84,13 @@ struct RestorePreviewSheet: View {
                 }
             }
         }
+        .tint(.primary)
     }
 
     private func notice(_ text: String, blocked: Bool) -> some View {
-        Label(text, systemImage: blocked ? "exclamationmark.shield.fill" : "info.circle")
-            .foregroundStyle(blocked ? Color.red : Color.primary)
-            .font(.callout).fixedSize(horizontal: false, vertical: true)
+        Text(text)
+            .font(.callout.weight(blocked ? .semibold : .regular))
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder private func comparison(_ preview: RestorePreview) -> some View {
@@ -102,27 +100,19 @@ struct RestorePreviewSheet: View {
                 .font(.callout)
         }
         if !preview.fields.isEmpty {
-            Section {
-                ForEach(preview.fields) { diff in
-                    TagFieldDiffRow(diff: diff) { EmptyView() }
-                }
-            } header: {
-                if preview.state.canRestore {
-                    Text(L10n.text("Before restore (current file) → After restore (original backup)",
-                                   "恢复前（当前文件）→ 恢复后（原备份）"))
-                } else {
-                    Text(L10n.text("Recorded values → Original values", "当时写入值 → 原值"))
-                }
+            comparisonHeading(preview.state.canRestore ? beforeLabel + " → " + afterLabel
+                              : L10n.text("Recorded values → Original values", "当时写入值 → 原值"))
+            ForEach(preview.fields) { diff in
+                TagFieldDiffRow(diff: diff) { EmptyView() }
             }
         }
         if preview.coverChanged {
-            Section(L10n.text("Cover comparison", "封面对比")) {
-                let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
-                    : AnyLayout(HStackLayout(alignment: .top, spacing: 10))
-                layout {
-                    cover(preview.currentCover, label: beforeLabel, id: "restoreCurrentCover")
-                    cover(preview.restoredCover, label: afterLabel, id: "restoreOriginalCover")
-                }
+            comparisonHeading(L10n.text("Cover comparison", "封面对比"))
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
+                : AnyLayout(HStackLayout(alignment: .top, spacing: 24))
+            layout {
+                ComparisonCover(memoryArtwork: preview.currentCover, label: beforeLabel, identifier: "restoreCurrentCover")
+                ComparisonCover(memoryArtwork: preview.restoredCover, label: afterLabel, identifier: "restoreOriginalCover")
             }
         }
         if preview.onlyByteChanges {
@@ -130,32 +120,26 @@ struct RestorePreviewSheet: View {
                              "八项标签和主封面均相同。恢复会将其他标签帧、附加图片、填充等底层元数据精确还原到保存前的原始字节。"), blocked: false)
         }
         if preview.state.canRestore, document?.originalShazamAttribution != backup.originalShazamAttribution {
-            Section(L10n.text("Shazam recognition record", "Shazam 识别记录")) {
-                attribution(document?.originalShazamAttribution, label: beforeLabel, id: "restoreCurrentShazam")
-                attribution(backup.originalShazamAttribution, label: afterLabel, id: "restoreOriginalShazam")
-            }
+            comparisonHeading(L10n.text("Shazam recognition record", "Shazam 识别记录"))
+            attribution(document?.originalShazamAttribution, label: beforeLabel, id: "restoreCurrentShazam")
+            attribution(backup.originalShazamAttribution, label: afterLabel, id: "restoreOriginalShazam")
         }
+    }
+
+    private func comparisonHeading(_ title: String) -> some View {
+        Text(title)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .accessibilityAddTraits(.isHeader)
+            .listRowSeparator(.hidden)
     }
 
     @ViewBuilder private func attribution(_ value: ShazamAttribution?, label: String, id: String) -> some View {
         if let value {
-            ShazamAttributionView(attribution: value, context: label, linkIdentifier: id, compact: true)
+            ShazamAttributionView(attribution: value, context: label, linkIdentifier: id)
         } else {
             Text(label + " · " + L10n.text("No record", "无识别记录")).font(.subheadline)
         }
     }
 
-    private func cover(_ artwork: AudioArtwork?, label: String, id: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(label).font(.caption.weight(.medium))
-            if let artwork {
-                ArtworkPreviewButton(memoryArtwork: artwork, size: 92, label: label)
-                    .accessibilityIdentifier(id)
-            } else {
-                Label(L10n.text("No cover", "无封面"), systemImage: "photo")
-                    .font(.subheadline).foregroundStyle(.secondary)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
 }

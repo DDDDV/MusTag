@@ -30,6 +30,7 @@ final class ArtworkThumbnailCache: @unchecked Sendable {
 struct ArtworkImage: View {
     let artwork: ArtworkReference?
     var maximumPixelSize = 600
+    var plainPlaceholder = false
     @EnvironmentObject private var model: AppModel
     @State private var thumbnail: CGImage?
     @State private var loadedRequest: Request?
@@ -56,6 +57,8 @@ struct ArtworkImage: View {
                 Image(decorative: image, scale: 1)
                     .resizable()
                     .scaledToFit()
+            } else if plainPlaceholder {
+                Color(uiColor: .tertiarySystemFill)
             } else {
                 Image(systemName: "music.note")
                     .font(.title2)
@@ -63,7 +66,7 @@ struct ArtworkImage: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .background(.indigo.opacity(0.06))
+        .background(plainPlaceholder ? Color.clear : Color.indigo.opacity(0.06))
         .task(id: request) {
             guard let key = request.key else {
                 thumbnail = nil
@@ -109,12 +112,36 @@ struct ArtworkImage: View {
     }
 }
 
+struct ComparisonCover: View {
+    var artwork: ArtworkReference? = nil
+    var memoryArtwork: AudioArtwork? = nil
+    let label: String
+    let identifier: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(label).font(.caption).foregroundStyle(.secondary)
+            if let bytes = artwork?.byteCount ?? memoryArtwork?.data.count {
+                ArtworkPreviewButton(artwork: artwork, memoryArtwork: memoryArtwork, size: 72, cornerRadius: 5,
+                                     label: label, plainPlaceholder: true)
+                    .accessibilityIdentifier(identifier)
+                Text(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file))
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            } else {
+                Text(L10n.text("No cover", "无封面")).font(.subheadline)
+            }
+        }
+    }
+}
+
 struct ArtworkPreviewButton: View {
     var artwork: ArtworkReference? = nil
     var memoryArtwork: AudioArtwork? = nil
     var size: CGFloat = 160
     var cornerRadius: CGFloat = 8
     var label = L10n.text("Preview cover", "预览封面")
+    var plainPlaceholder = false
     @Environment(\.displayScale) private var displayScale
     @State private var showsPreview = false
 
@@ -140,7 +167,7 @@ struct ArtworkPreviewButton: View {
         if let memoryArtwork {
             MemoryArtworkImage(data: memoryArtwork.data, maximumPixelSize: maximumPixelSize)
         } else {
-            ArtworkImage(artwork: artwork, maximumPixelSize: maximumPixelSize)
+            ArtworkImage(artwork: artwork, maximumPixelSize: maximumPixelSize, plainPlaceholder: plainPlaceholder)
         }
     }
 }
