@@ -397,7 +397,7 @@ private struct LibraryContentsView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack(spacing: 12) {
-                Button { model.identify(targets, automaticallyApply: true) } label: {
+                Button { model.identify(targets, automaticallyApply: true, skipScrapedOrComplete: true) } label: {
                     Label(L10n.text("Auto-match", "自动匹配"), systemImage: "waveform")
                         .frame(maxWidth: .infinity)
                 }

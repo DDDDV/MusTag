@@ -298,6 +298,11 @@ final class MusTagUITests: XCTestCase {
         XCTAssertTrue(scrapedTrack.isSelected, "Moving between groups must keep the selected file")
         XCTAssertEqual(app.staticTexts["selectedCountLabel"].label, "1 selected")
         XCTAssertEqual(app.buttons["reviewButton"].label, "Review 1")
+        app.buttons["identifyButton"].tap()
+        XCTAssertTrue(notice.waitForExistence(timeout: 5))
+        XCTAssertTrue(notice.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "No tracks need matching")).firstMatch.exists)
+        notice.buttons["OK"].tap()
+        XCTAssertTrue(scrapedTrack.isSelected)
         app.buttons["selectAllButton"].tap()
         XCTAssertEqual(app.staticTexts["selectedCountLabel"].label, "2 selected")
         app.buttons["librarySelectButton"].tap()
@@ -313,6 +318,17 @@ final class MusTagUITests: XCTestCase {
         XCTAssertTrue(pendingHeader.exists)
         XCTAssertLessThan(pendingTrack.frame.minY, scrapedTrack.frame.minY)
         XCTAssertEqual(app.buttons["reviewButton"].label, "Review 1", "Grouping must not save the draft")
+
+        app.buttons["identifyButton"].tap()
+        XCTAssertTrue(notice.waitForExistence(timeout: 15))
+        let summary = notice.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Added to drafts: 1")).firstMatch
+        XCTAssertTrue(summary.exists)
+        XCTAssertTrue(summary.label.contains("Skipped (complete tags or already scraped): 1"))
+        notice.buttons["OK"].tap()
+        XCTAssertFalse(pendingHeader.exists)
+        XCTAssertEqual(app.buttons["reviewButton"].label, "Review 2")
+        app.navigationBars["Music Folder"].buttons.element(boundBy: 0).tap()
+        XCTAssertEqual(app.buttons["reviewButton"].label, "Review 2", "Matching the folder must leave other tracks untouched")
     }
 
     func testCompleteImportedMetadataJoinsScrapedGroupWithoutMatchingAndSurvivesRelaunch() {
@@ -1258,6 +1274,12 @@ final class MusTagUITests: XCTestCase {
         XCTAssertTrue(batchReview.isEnabled, "Cancelling review must keep the automatic draft")
 
         audio.tap()
+        let rematch = app.buttons["trackIdentifyButton"]
+        XCTAssertEqual(rematch.label, "Re-match")
+        rematch.tap()
+        XCTAssertTrue(notice.waitForExistence(timeout: 15))
+        XCTAssertTrue(notice.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Added to drafts: 1")).firstMatch.exists)
+        notice.buttons["OK"].tap()
         let highID = "metadataCandidate_10000000-0000-0000-0000-000000000001"
         let lowID = "metadataCandidate_10000000-0000-0000-0000-000000000002"
         let high = app.buttons[highID]

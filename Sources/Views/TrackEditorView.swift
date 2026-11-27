@@ -141,7 +141,9 @@ struct TrackEditorView: View {
                     else {
                         VStack(spacing: 10) {
                             Button { model.identify([documentID], automaticallyApply: true) } label: {
-                                Label(L10n.text("Auto-match", "自动匹配"), systemImage: "waveform")
+                                Label(document.isScrapedOrComplete
+                                      ? L10n.text("Re-match", "重新匹配")
+                                      : L10n.text("Auto-match", "自动匹配"), systemImage: "waveform")
                                     .frame(maxWidth: .infinity)
                             }
                             .accessibilityIdentifier("trackIdentifyButton")
