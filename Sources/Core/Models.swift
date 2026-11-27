@@ -17,6 +17,44 @@ struct AudioTags: Codable, Equatable, Sendable {
     }
 }
 
+enum TagDiffKind: Equatable, Sendable {
+    case added
+    case modified
+    case cleared
+}
+
+struct TagFieldDiff: Identifiable, Equatable, Sendable {
+    let field: TagField
+    let before: String
+    let after: String
+    let kind: TagDiffKind
+
+    var id: TagField { field }
+
+    static func changes(from before: AudioTags, to after: AudioTags) -> [Self] {
+        TagField.allCases.compactMap { field in
+            let old = field.value(in: before)
+            let new = field.value(in: after)
+            return old == new ? nil : Self(field: field, before: old, after: new)
+        }
+    }
+
+    init(field: TagField, before: String, after: String) {
+        self.field = field
+        self.before = before
+        self.after = after
+        let wasEmpty = before.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let isEmpty = after.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if wasEmpty && !isEmpty {
+            self.kind = .added
+        } else if !wasEmpty && isEmpty {
+            self.kind = .cleared
+        } else {
+            self.kind = .modified
+        }
+    }
+}
+
 struct AudioArtwork: Codable, Equatable, Sendable {
     var data: Data
     var mimeType: String
@@ -148,7 +186,7 @@ struct MetadataCandidate: Identifiable, Sendable {
     }
 }
 
-struct BackupRecord: Identifiable, Codable, Sendable {
+struct BackupRecord: Identifiable, Codable, Equatable, Sendable {
     var id = UUID()
     var documentID: UUID
     var originalURL: URL
@@ -164,6 +202,8 @@ struct BackupRecord: Identifiable, Codable, Sendable {
     // New archives contain only metadata and have their own integrity hash.
     var backupHash: String? = nil
     var libraryRelativePath: String? = nil
+    var originalTags: AudioTags? = nil
+    var writtenTags: AudioTags? = nil
 }
 
 struct ImportResult: Sendable {

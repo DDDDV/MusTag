@@ -212,7 +212,7 @@ actor AudioFileStore {
 
         try ensureAvailableSpace(for: staged)
         let originalPayload = try payloadHasher(staged)
-        let originalArtwork = try codec.read(from: staged).artwork
+        let originalSnapshot = try codec.read(from: staged)
         let backupID = UUID()
         let backupURL = backupDirectory.appendingPathComponent(backupID.uuidString)
             .appendingPathExtension("mustagbackup")
@@ -239,7 +239,7 @@ actor AudioFileStore {
             let artwork = try readArtwork(reference)
             try codec.writeArtwork(artwork, to: staged)
             expectedArtwork = artwork
-        } else { expectedArtwork = originalArtwork }
+        } else { expectedArtwork = originalSnapshot.artwork }
         let verified = try codec.read(from: staged)
         guard tagsEquivalent(verified.tags, document.draft) else {
             throw message("This file format did not preserve the requested tags. The original was not changed.",
@@ -276,6 +276,8 @@ actor AudioFileStore {
             originalHash: originalHash,
             writtenHash: writtenHash
         )
+        backup.originalTags = originalSnapshot.tags
+        backup.writtenTags = verified.tags
         backup.id = backupID
         backup.originalShazamAttribution = document.originalShazamAttribution
         backup.originalScrapeStatus = document.effectiveOriginalScrapeStatus
@@ -316,70 +318,133 @@ actor AudioFileStore {
     }
 
     func backups() throws -> [BackupRecord] {
-        try prepareStorage()
-        return try readJournal().sorted { $0.createdAt > $1.createdAt }
+        try readJournal().sorted { $0.createdAt > $1.createdAt }
+    }
+
+    // Decode only location fields. A normal legacy library decode can migrate inline artwork.
+    private struct RestoreLocation: Decodable {
+        let id: UUID
+        let libraryRelativePath: String?
+    }
+
+    private func legacyRestoreLocations() throws -> [UUID: RestoreLocation] {
+        guard let data = try indexData() else { return [:] }
+        struct Locations: Decodable { let documents: [RestoreLocation] }
+        let decoder = JSONDecoder()
+        let locations = try LibraryIndex.isArray(data)
+            ? decoder.decode([RestoreLocation].self, from: data)
+            : decoder.decode(Locations.self, from: data).documents
+        return Dictionary(locations.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    private func restoreSource(_ backup: BackupRecord) throws -> URL {
+        let relativePath = try backup.libraryRelativePath ?? legacyRestoreLocations()[backup.documentID]?.libraryRelativePath
+        do {
+            return try ownedURL(for: backup.originalURL, relativePath: relativePath, bookmark: backup.bookmark)
+        } catch let error as CocoaError where [.fileNoSuchFile, .fileReadNoSuchFile].contains(error.code) {
+            throw message("The local audio file is missing.", "本地音频文件已缺失。")
+        }
+    }
+
+    private func verifiedBackupIndex(_ id: UUID, in journal: [BackupRecord]) throws -> Int {
+        try Task.checkCancellation()
+        guard let index = journal.firstIndex(where: { $0.id == id }) else {
+            throw message("This backup could not be found.", "找不到此备份。")
+        }
+        let backup = journal[index]
+        guard !backup.restored else {
+            throw message("This backup has already been restored.", "此备份已恢复。")
+        }
+        _ = try validatedOwnedURL(backup.backupURL, root: storageDirectory)
+        guard manager.fileExists(atPath: backup.backupURL.path),
+              try Self.fileHash(backup.backupURL) == (backup.backupHash ?? backup.originalHash) else {
+            throw message("The backup is missing or failed verification.", "备份文件缺失或校验失败。")
+        }
+        return index
+    }
+
+    private func stageOriginal(_ backup: BackupRecord, current: URL, original: URL) throws -> AudioSnapshot {
+        try Task.checkCancellation()
+        if backup.backupHash != nil {
+            try ensureAvailableSpace(for: current)
+            let archive = try AudioMetadataBackup(data: Data(contentsOf: backup.backupURL))
+            try archive.restore(from: current, audioRanges: payloadRanges(current), to: original)
+            guard try payloadHasher(original) == payloadHasher(current) else {
+                throw message("Audio verification failed.", "音频数据校验失败。")
+            }
+        } else {
+            try manager.copyItem(at: backup.backupURL, to: original)
+        }
+        guard try Self.fileHash(original) == backup.originalHash else {
+            throw message("The restored copy failed verification.", "恢复副本校验失败。")
+        }
+        try Task.checkCancellation()
+        let snapshot = try codec.read(from: original)
+        try Task.checkCancellation()
+        return snapshot
+    }
+
+    // Keep hashing, codec reads, reconstruction and the final consumer inside the lifetime
+    // of one coordinated input copy. Only the restore consumer can replace the owned file.
+    private func withRestoreCopies<T>(_ backup: BackupRecord, journal: [BackupRecord],
+                                      read: (URL, URL, URL, RestoreState) throws -> T) throws -> T {
+        try Task.checkCancellation()
+        let source = try restoreSource(backup)
+        let accessing = source.startAccessingSecurityScopedResource()
+        defer { if accessing { source.stopAccessingSecurityScopedResource() } }
+        let workspace = try makeWorkspace()
+        defer { try? manager.removeItem(at: workspace) }
+        let current = workspace.appendingPathComponent("current").appendingPathExtension(source.pathExtension)
+        let original = workspace.appendingPathComponent("original").appendingPathExtension(source.pathExtension)
+        try coordinatedCopy(from: source, to: current)
+        let hash = try Self.fileHash(current)
+        let state: RestoreState
+        if hash == backup.originalHash {
+            state = .alreadyOriginal
+        } else if hash == backup.writtenHash {
+            state = .ready
+        } else {
+            let newerSave = journal.contains {
+                !$0.restored && $0.createdAt > backup.createdAt && $0.writtenHash == hash &&
+                    ($0.documentID == backup.documentID || $0.originalURL == source ||
+                     ($0.libraryRelativePath != nil && $0.libraryRelativePath == backup.libraryRelativePath))
+            }
+            state = newerSave ? .newerSave : .externallyChanged
+        }
+        try Task.checkCancellation()
+        return try read(source, current, original, state)
+    }
+
+    func previewRestore(_ requested: BackupRecord) throws -> RestorePreview {
+        try Task.checkCancellation()
+        let journal = try readJournal()
+        let backup = try journal[verifiedBackupIndex(requested.id, in: journal)]
+        return try withRestoreCopies(backup, journal: journal) { _, current, original, state in
+            guard state.canRestore else {
+                return RestorePreview(state: state, before: backup.writtenTags, after: backup.originalTags)
+            }
+            let before = try codec.read(from: current)
+            let after = try stageOriginal(backup, current: current, original: original)
+            return RestorePreview(state: state, before: before.tags, after: after.tags,
+                                  currentCover: before.artwork, restoredCover: after.artwork)
+        }
     }
 
     func restore(_ requestedBackup: BackupRecord) throws -> AudioDocument {
         try prepareStorage()
         try Task.checkCancellation()
         var journal = try readJournal()
-        guard let index = journal.firstIndex(where: { $0.id == requestedBackup.id }) else {
-            throw message("This backup could not be found.", "找不到此备份。")
-        }
-        var backup = journal[index]
-        guard !backup.restored else {
-            throw message("This backup has already been restored.", "此备份已恢复。")
-        }
-        guard try Self.fileHash(backup.backupURL) == (backup.backupHash ?? backup.originalHash) else {
-            throw message("The backup failed verification. Nothing was changed.", "备份校验失败，未修改任何文件。")
-        }
-        // Legacy backups may become usable after their document has been copied
-        // into the library. Never restore directly to an external source URL.
-        if backup.libraryRelativePath == nil,
-           let document = try readLibrary().documents.first(where: { $0.id == backup.documentID }),
-           let relativePath = document.libraryRelativePath {
-            backup.originalURL = try ownedURL(for: document.url, relativePath: relativePath, bookmark: document.bookmark)
-            backup.libraryRelativePath = relativePath
-            backup.bookmark = nil
-        }
-        let source = try ownedURL(for: backup.originalURL, relativePath: backup.libraryRelativePath,
-                                  bookmark: backup.bookmark)
-        let accessing = source.startAccessingSecurityScopedResource()
-        defer { if accessing { source.stopAccessingSecurityScopedResource() } }
-        let workspace = try makeWorkspace()
-        defer { try? manager.removeItem(at: workspace) }
-        let originalCopy = workspace.appendingPathComponent("restore").appendingPathExtension(source.pathExtension)
-        let currentHash: String
-        if backup.backupHash != nil {
-            let currentCopy = workspace.appendingPathComponent("current").appendingPathExtension(source.pathExtension)
-            try coordinatedCopy(from: source, to: currentCopy)
-            currentHash = try Self.fileHash(currentCopy)
-            guard currentHash == backup.originalHash || currentHash == backup.writtenHash else {
-                throw message("This file changed after it was saved. Restore newer edits first, or reimport the file.",
-                              "文件在保存后又发生了变化。请先撤销较新的修改，或重新导入文件。")
+        let index = try verifiedBackupIndex(requestedBackup.id, in: journal)
+        let backup = journal[index]
+        let (source, snapshot, restoredCover) = try withRestoreCopies(backup, journal: journal) {
+            source, current, original, state in
+            guard state.canRestore else { throw MusTagError.message(state.message) }
+            let snapshot = try stageOriginal(backup, current: current, original: original)
+            let cover = try snapshot.artwork.map(storeArtwork)
+            if state == .ready {
+                try coordinatedReplace(source, with: original, expectedHash: backup.writtenHash, resultHash: backup.originalHash)
             }
-            try ensureAvailableSpace(for: currentCopy)
-            let archive = try AudioMetadataBackup(data: Data(contentsOf: backup.backupURL))
-            try archive.restore(from: currentCopy, audioRanges: payloadRanges(currentCopy), to: originalCopy)
-            guard try Self.fileHash(originalCopy) == backup.originalHash,
-                  try payloadHasher(originalCopy) == payloadHasher(currentCopy) else {
-                throw message("The metadata backup failed restoration verification. Nothing was changed.",
-                              "元数据备份恢复校验失败，未修改任何文件。")
-            }
-        } else {
-            // Keep existing complete-file backups usable after upgrading.
-            try manager.copyItem(at: backup.backupURL, to: originalCopy)
-            currentHash = try coordinatedHash(source)
-        }
-        let snapshot = try codec.read(from: originalCopy)
-        let restoredCover = try snapshot.artwork.map(storeArtwork)
-        if currentHash != backup.originalHash {
-            guard currentHash == backup.writtenHash else {
-                throw message("This file changed after it was saved. Restore newer edits first, or reimport the file.",
-                              "文件在保存后又发生了变化。请先撤销较新的修改，或重新导入文件。")
-            }
-            try coordinatedReplace(source, with: originalCopy, expectedHash: backup.writtenHash, resultHash: backup.originalHash)
+            return (source, snapshot, cover)
         }
         // Equal-to-original also covers a save cancelled before replacement, or a
         // successful restore interrupted before the journal update.
@@ -579,22 +644,21 @@ actor AudioFileStore {
         }
     }
 
-    func backupAvailability() throws -> (records: [BackupRecord], missing: Set<UUID>) {
-        let records = try readJournal().sorted { $0.createdAt > $1.createdAt }
-        return (records, try missingBackupAudio(in: records))
-    }
-
     func missingBackupAudio(in records: [BackupRecord]) throws -> Set<UUID> {
-        var legacyDocuments: [UUID: AudioDocument] = [:]
-        if records.contains(where: { $0.libraryRelativePath == nil }) {
-            for doc in try readLibrary().documents where legacyDocuments[doc.id] == nil { legacyDocuments[doc.id] = doc }
-        }
+        let legacy = try records.contains { $0.libraryRelativePath == nil } ? legacyRestoreLocations() : [:]
+        var availablePaths: [String: Bool] = [:]
         var missing = Set<UUID>()
         for backup in records {
-            let doc = backup.libraryRelativePath == nil ? legacyDocuments[backup.documentID] : nil
-            let target = doc.flatMap { $0.libraryRelativePath == nil ? nil : $0.url } ?? backup.originalURL
-            if (try? ownedURL(for: target, relativePath: doc?.libraryRelativePath ?? backup.libraryRelativePath,
-                              bookmark: backup.bookmark)) == nil { missing.insert(backup.id) }
+            // A track can have thousands of saves at the same owned path. Validate that
+            // path once per refresh. Bookmark-only records still resolve individually.
+            if let path = backup.libraryRelativePath ?? legacy[backup.documentID]?.libraryRelativePath {
+                let available = availablePaths[path] ?? ((try? ownedURL(for: backup.originalURL, relativePath: path,
+                                                                       bookmark: nil)) != nil)
+                availablePaths[path] = available
+                if !available { missing.insert(backup.id) }
+            } else if (try? ownedURL(for: backup.originalURL, relativePath: nil, bookmark: backup.bookmark)) == nil {
+                missing.insert(backup.id)
+            }
         }
         return missing
     }
@@ -1102,17 +1166,6 @@ actor AudioFileStore {
         guard accessed else { throw message("The file provider did not return this file.", "文件提供器未返回此文件。") }
     }
 
-    private func coordinatedHash(_ source: URL) throws -> String {
-        var coordinationError: NSError?
-        var result: Result<String, Error>?
-        NSFileCoordinator().coordinate(readingItemAt: source, options: [], error: &coordinationError) { coordinated in
-            result = Result { try Self.fileHash(coordinated) }
-        }
-        if let coordinationError { throw coordinationError }
-        guard let result else { throw message("The file provider did not return this file.", "文件提供器未返回此文件。") }
-        return try result.get()
-    }
-
     private func coordinatedReplace(_ destination: URL, with staged: URL, expectedHash: String, resultHash: String) throws {
         _ = try validatedLibraryURL(destination, requireRegularFile: true)
         var coordinationError: NSError?
@@ -1166,13 +1219,14 @@ actor AudioFileStore {
     }
 
     private func readJournal() throws -> [BackupRecord] {
+        _ = try validatedOwnedURL(journalURL, root: storageDirectory)
         guard manager.fileExists(atPath: journalURL.path) else { return [] }
         let records = try JSONDecoder().decode([BackupRecord].self, from: Data(contentsOf: journalURL))
         // iOS can relocate an app's data container after updates or restores.
         // Backups belong to this store, so their location is relative to it.
         return try records.map { record in
             var record = record
-            record.backupURL = backupDirectory.appendingPathComponent(record.backupURL.lastPathComponent)
+            record.backupURL = backupDirectory.appendingPathComponent(record.backupURL.lastPathComponent, isDirectory: false)
             if let relativePath = record.libraryRelativePath {
                 record.originalURL = try lexicalURL(relativePath)
                 record.bookmark = nil

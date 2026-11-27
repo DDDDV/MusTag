@@ -112,7 +112,6 @@ struct SettingsView: View {
                 key = model.apiKey
                 hasLoadedKey = true
             }
-            .task { await model.refreshBackups() }
             .navigationDestination(for: SettingsDestination.self) { destination in
                 switch destination {
                 case .backups: BackupHistoryView()
@@ -120,64 +119,6 @@ struct SettingsView: View {
                 case .license(let name): LicenseTextView(name: name)
                 }
             }
-        }
-    }
-}
-
-private struct BackupHistoryView: View {
-    @EnvironmentObject private var model: AppModel
-    @State private var restoring: BackupRecord?
-
-    var body: some View {
-        Group {
-            if model.backupRecords.isEmpty {
-                ContentUnavailableView(L10n.text("No saved changes yet", "尚无已保存的修改"), systemImage: "clock.arrow.circlepath", description: Text(L10n.text("Original tags and covers are backed up before each save.", "每次保存前会自动备份原标签和封面。")))
-            } else {
-                List(model.backupRecords.sorted { $0.createdAt > $1.createdAt }) { backup in
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(backup.originalURL.lastPathComponent).font(.body.weight(.medium))
-                        Text(backup.createdAt, format: .dateTime.year().month().day().hour().minute())
-                            .font(.caption).foregroundStyle(.secondary)
-                        Text(backup.backupHash == nil
-                             ? L10n.text("Full-file backup · older version", "完整文件备份 · 旧版")
-                             : L10n.text("Tags and covers · audio file required to restore", "标签和封面备份 · 恢复需保留音频文件"))
-                            .font(.caption).foregroundStyle(.secondary)
-                        if model.missingBackupAudioIDs.contains(backup.id) {
-                            Label(L10n.text("Local audio is missing · restore unavailable", "本地音频已删除或缺失 · 无法恢复"), systemImage: "exclamationmark.circle")
-                                .font(.caption).foregroundStyle(.secondary)
-                                .accessibilityIdentifier("backupAudioMissing_\(backup.id)")
-                        }
-                        HStack {
-                            if backup.restored {
-                                Label(L10n.text("Restored", "已恢复"), systemImage: "checkmark")
-                                    .font(.subheadline).foregroundStyle(.secondary)
-                            } else {
-                                Button(L10n.text("Restore original", "恢复原文件")) { restoring = backup }
-                                    .disabled(model.isWorking || model.missingBackupAudioIDs.contains(backup.id))
-                            }
-                            Spacer()
-                            ShareLink(item: backup.backupURL) {
-                                Label(L10n.text("Export backup", "导出备份"), systemImage: "square.and.arrow.up")
-                                    .font(.subheadline)
-                            }
-                        }
-                        .buttonStyle(.borderless)
-                    }
-                    .padding(.vertical, 3)
-                }
-            }
-        }
-        .navigationTitle(L10n.text("Undo changes", "撤销修改"))
-        .navigationBarTitleDisplayMode(.inline)
-        .safeAreaInset(edge: .bottom) { if model.isWorking { OperationFooter() } }
-        .confirmationDialog(L10n.text("Restore this backup?", "恢复这份备份？"), isPresented: Binding(get: { restoring != nil }, set: { if !$0 { restoring = nil } }), titleVisibility: .visible, presenting: restoring) { backup in
-            Button(L10n.text("Restore original", "恢复原文件"), role: .destructive) {
-                model.restore(backup)
-                restoring = nil
-            }
-            .accessibilityIdentifier("confirmRestoreButton")
-        } message: { _ in
-            Text(L10n.text("The saved changes will be undone. If another app has changed the file, restoration will stop to protect it.", "将撤销该次保存的修改。如果文件已被其他 App 更改，恢复操作会停止以保护文件。"))
         }
     }
 }

@@ -1082,6 +1082,9 @@ final class MusTagUITests: XCTestCase {
         let restore = app.buttons["Restore original"].firstMatch
         XCTAssertTrue(restore.waitForExistence(timeout: 3))
         restore.tap()
+        XCTAssertTrue(app.navigationBars["Restore preview"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts[editedTitle].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts[originalTitle].exists)
         app.buttons["confirmRestoreButton"].tap()
         XCTAssertTrue(app.staticTexts["Restored"].waitForExistence(timeout: 15))
         app.navigationBars["Undo changes"].buttons.element(boundBy: 0).tap()
@@ -1376,6 +1379,13 @@ final class MusTagUITests: XCTestCase {
         let restore = app.buttons["Restore original"].firstMatch
         XCTAssertTrue(restore.waitForExistence(timeout: 3))
         restore.tap()
+        let currentCover = app.buttons["restoreCurrentCover"]
+        XCTAssertTrue(currentCover.waitForExistence(timeout: 5))
+        reveal(currentCover)
+        XCTAssertTrue(app.staticTexts["No cover"].exists)
+        currentCover.tap()
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        done.tap()
         app.buttons["confirmRestoreButton"].tap()
         XCTAssertTrue(app.staticTexts["Restored"].waitForExistence(timeout: 15))
         app.navigationBars["Undo changes"].buttons.element(boundBy: 0).tap()
@@ -1385,6 +1395,70 @@ final class MusTagUITests: XCTestCase {
         for _ in 0..<5 where !noCover.isHittable { app.swipeUp() }
         XCTAssertTrue(noCover.exists)
         XCTAssertFalse(review.isEnabled)
+    }
+
+    func testBackupHistorySearchAndStatusFilters() {
+        app.terminate()
+        app.launchArguments += ["--ui-testing-with-audio", "--ui-testing-backup-history"]
+        app.launch()
+        app.tabBars.buttons["Settings"].tap()
+        app.buttons["backupHistoryButton"].tap()
+        let restore = app.buttons["Restore original"]
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["All 2"].exists)
+        app.buttons["Restored 1"].tap()
+        XCTAssertTrue(app.staticTexts["Restored"].exists)
+        XCTAssertFalse(restore.exists)
+        app.buttons["Pending 1"].tap()
+        XCTAssertTrue(restore.waitForExistence(timeout: 5))
+        app.buttons["All 2"].tap()
+        let restored = app.staticTexts["Restored"]
+        XCTAssertTrue(restored.waitForExistence(timeout: 5))
+        search.tap()
+        for term in ["周杰伦", "zhoujielun", "zjl 2003"] {
+            search.typeText(term)
+            XCTAssertEqual(search.value as? String, term)
+            XCTAssertTrue(restored.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(restore.exists)
+            search.buttons["Clear text"].tap()
+            XCTAssertTrue(restored.waitForExistence(timeout: 5))
+        }
+        app.buttons["Pending 1"].tap()
+        search.tap()
+        search.typeText("zjl missing")
+        let reset = app.buttons["resetBackupSearch"]
+        XCTAssertTrue(reset.waitForExistence(timeout: 5))
+        reset.tap()
+        XCTAssertTrue(restore.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Restored"].exists)
+    }
+
+    func testRestorePreviewAtAccessibilitySize() {
+        app.terminate()
+        app.launchArguments += ["--ui-testing-with-audio", "--ui-testing-backup-history",
+                                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        app.tabBars.buttons["Settings"].tap()
+        let history = app.buttons["backupHistoryButton"]
+        reveal(history)
+        history.tap()
+        let restore = app.buttons["Restore original"]
+        reveal(restore)
+        restore.tap()
+        let draft = app.staticTexts["Restoring also discards this file’s unsaved draft changes."]
+        reveal(draft)
+        let longValue = app.staticTexts["Live recording from the evening concert"]
+        reveal(longValue)
+        XCTAssertGreaterThan(longValue.frame.height, 40)
+        XCTAssertLessThanOrEqual(longValue.frame.maxX, app.frame.maxX)
+        let confirm = app.buttons["confirmRestoreButton"]
+        XCTAssertTrue(confirm.isHittable)
+        XCTAssertTrue(confirm.isEnabled)
+        capture("restore-preview-accessibility")
+        confirm.tap()
+        XCTAssertTrue(app.navigationBars["Undo changes"].waitForExistence(timeout: 10))
+        XCTAssertTrue(restore.waitForNonExistence(timeout: 10))
     }
 
     private func dismissFormKeyboard() {
@@ -1431,10 +1505,11 @@ final class MusTagUITests: XCTestCase {
         let reviewList = app.collectionViews["reviewList"]
         let list = reviewList.exists ? reviewList : app.collectionViews.firstMatch
         let save = app.buttons["confirmSaveButton"]
+        let restore = app.buttons["confirmRestoreButton"]
         let editorActions = app.buttons["trackIdentifyButton"]
         let bounds = list.frame.intersection(app.frame)
         let top = bounds.minY + 4
-        let footerTop = save.exists ? save.frame.minY : (editorActions.exists ? editorActions.frame.minY : bounds.maxY)
+        let footerTop = [save, restore, editorActions].first(where: { $0.exists })?.frame.minY ?? bounds.maxY
         let bottom = min(bounds.maxY, footerTop) - 12
         let viewport = CGRect(x: bounds.minX, y: top, width: bounds.width, height: bottom - top)
         let origin = app.coordinate(withNormalizedOffset: .zero)

@@ -19,12 +19,27 @@ enum LibraryLoadState: Equatable {
 final class AppModel: ObservableObject {
     // An unread library must never be presented as an empty library.
     @Published private(set) var libraryLoadState: LibraryLoadState = .loading
-    @Published var documents: [AudioDocument] = [] { didSet { invalidateLibrary() } }
+    @Published var documents: [AudioDocument] = [] {
+        didSet {
+            invalidateLibrary()
+            if backupHistoryUsesLibrary { indexBackupHistory() }
+        }
+    }
     @Published var folders: [AudioFolder] = [] { didSet { invalidateLibrary() } }
     @Published var candidates: [UUID: [MetadataCandidate]] = [:]
     @Published var appliedCandidateIDs: [UUID: String] = [:]
     @Published var appliedReleaseChoices: [UUID: CandidateReleaseChoice] = [:]
-    @Published var backupRecords: [BackupRecord] = []
+    @Published var backupRecords: [BackupRecord] = [] {
+        didSet {
+            backupHistoryUsesLibrary = backupRecords.contains { $0.originalTags == nil && $0.writtenTags == nil }
+            indexBackupHistory()
+        }
+    }
+    @Published private(set) var backupHistory: BackupHistorySnapshot?
+    private let historyIndex = BackupHistoryIndex()
+    private var historyTask: Task<Void, Never>?
+    private var backupHistoryUsesLibrary = false
+    private var backupRefreshID: UUID?
     @Published private(set) var missingBackupAudioIDs: Set<UUID> = []
     @Published var deletionPlan: LocalDeletionPlan?
     @Published var isShowingImportSources = false
@@ -261,6 +276,18 @@ final class AppModel: ObservableObject {
                 let result = try await fileStore.importFiles(from: [fixture])
                 library.documents = result.documents
                 if !result.failures.isEmpty { throw MusTagError.message(result.failures.joined(separator: "\n")) }
+                if ProcessInfo.processInfo.arguments.contains("--ui-testing-backup-history"), var doc = library.documents.first {
+                    doc.draft.title = "Earlier edit"
+                    let (_, earlier) = try await fileStore.save(doc)
+                    doc = try await fileStore.restore(earlier)
+                    doc.draft.artist = "周杰伦"
+                    doc.draft.year = "2003"
+                    doc.draft.title = "Live recording from the evening concert"
+                    let (saved, _) = try await fileStore.save(doc)
+                    doc = saved
+                    doc.draft.album = "Unsaved album"
+                    library.documents = [doc]
+                }
                 if ProcessInfo.processInfo.arguments.contains("--ui-testing-with-cover"), let document = library.documents.first {
                     candidates[document.id] = [CoverArtUITestSupport.candidate(tags: document.original)]
                 }
@@ -864,13 +891,42 @@ final class AppModel: ObservableObject {
 
     func cancelOperation() { operationTask?.cancel() }
 
-    func refreshBackups() async {
-        do {
-            let availability = try await fileStore.backupAvailability()
-            backupRecords = availability.records
-            missingBackupAudioIDs = availability.missing
+    private func indexBackupHistory() {
+        historyTask?.cancel()
+        let records = backupRecords
+        let library = documents
+        historyTask = Task { [weak self, historyIndex] in
+            do {
+                let basic = try await historyIndex.basic(records: records, documents: library)
+                try Task.checkCancellation()
+                self?.backupHistory = basic
+                if let enriched = try await historyIndex.enriched(basic) {
+                    try Task.checkCancellation()
+                    self?.backupHistory = enriched
+                }
+            } catch is CancellationError { } catch { self?.notice = error.localizedDescription }
         }
-        catch { notice = error.localizedDescription }
+    }
+
+    func previewRestore(_ backup: BackupRecord) async throws -> RestorePreview {
+        try await fileStore.previewRestore(backup)
+    }
+
+    func refreshBackups() async {
+        let request = UUID()
+        backupRefreshID = request
+        do {
+            // Start the in-memory index as soon as the journal is decoded. Checking the
+            // availability of thousands of distinct local paths can finish independently.
+            let records = try await fileStore.backups()
+            guard backupRefreshID == request else { return }
+            backupRecords = records
+            let missing = try await fileStore.missingBackupAudio(in: records)
+            guard backupRefreshID == request else { return }
+            missingBackupAudioIDs = missing
+        } catch {
+            if backupRefreshID == request { notice = error.localizedDescription }
+        }
     }
 
     private func begin(_ name: String, total: Int) -> Bool {

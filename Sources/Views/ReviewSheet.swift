@@ -2,36 +2,6 @@ import SwiftUI
 
 // MARK: - Precomputed Diff Models
 
-enum ReviewDiffKind: Equatable, Sendable {
-    case added
-    case modified
-    case cleared
-}
-
-struct ReviewFieldDiff: Identifiable, Equatable, Sendable {
-    let field: TagField
-    let original: String
-    let draft: String
-    let kind: ReviewDiffKind
-
-    var id: TagField { field }
-
-    init(field: TagField, original: String, draft: String) {
-        self.field = field
-        self.original = original
-        self.draft = draft
-        let originalEmpty = original.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let draftEmpty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        if originalEmpty && !draftEmpty {
-            self.kind = .added
-        } else if !originalEmpty && draftEmpty {
-            self.kind = .cleared
-        } else {
-            self.kind = .modified
-        }
-    }
-}
-
 enum ReviewFilter: String, CaseIterable, Identifiable, Sendable {
     case all
     case overwrites
@@ -68,7 +38,7 @@ struct ReviewItem: Identifiable, Equatable, Sendable {
     let folderName: String
     let fileExtension: String
     let displayTitle: String
-    let fieldDiffs: [ReviewFieldDiff]
+    let fieldDiffs: [TagFieldDiff]
     let hasArtworkChange: Bool
     let originalArtwork: ArtworkReference?
     let draftArtwork: ArtworkReference?
@@ -92,17 +62,11 @@ struct ReviewItem: Identifiable, Equatable, Sendable {
     }
 
     init?(document: AudioDocument) {
-        var diffs: [ReviewFieldDiff] = []
-        diffs.reserveCapacity(TagField.allCases.count)
+        let diffs = TagFieldDiff.changes(from: document.original, to: document.draft)
         var added = 0
         var modified = 0
         var cleared = 0
-        for field in TagField.allCases {
-            let original = field.value(in: document.original)
-            let draft = field.value(in: document.draft)
-            guard original != draft else { continue }
-            let diff = ReviewFieldDiff(field: field, original: original, draft: draft)
-            diffs.append(diff)
+        for diff in diffs {
             switch diff.kind {
             case .added: added += 1
             case .modified: modified += 1
@@ -877,11 +841,11 @@ private struct ReviewSummaryStrip: View {
     }
 
     private var addedTint: Color {
-        colorScheme == .dark ? Color(red: 0.35, green: 0.85, blue: 0.58) : Color(red: 0.08, green: 0.50, blue: 0.28)
+        TagDiffKind.added.tint(for: colorScheme)
     }
 
     private var modifiedTint: Color {
-        colorScheme == .dark ? Color(red: 1.0, green: 0.72, blue: 0.30) : Color(red: 0.72, green: 0.38, blue: 0.02)
+        TagDiffKind.modified.tint(for: colorScheme)
     }
 
     private func metricPill(value: String, label: String, tint: Color, icon: String? = nil) -> some View {
@@ -1273,9 +1237,9 @@ private struct ReviewItemCard: View, Equatable {
                     .background(Color.indigo.opacity(colorScheme == .dark ? 0.18 : 0.10), in: Capsule())
                 }
                 ForEach(item.fieldDiffs) { diff in
-                    let tint = tintFor(diff.kind)
+                    let tint = diff.kind.tint(for: colorScheme)
                     HStack(spacing: 3) {
-                        Text(symbolFor(diff.kind))
+                        Text(diff.kind.symbol)
                             .fontWeight(.bold)
                         Text(diff.field.label)
                     }
@@ -1410,14 +1374,19 @@ private struct ReviewItemCard: View, Equatable {
                     Divider()
                         .padding(.leading, 10)
                 }
-                ReviewFieldDiffRow(
-                    documentID: item.id,
-                    diff: diff,
-                    tint: tintFor(diff.kind),
-                    symbol: symbolFor(diff.kind),
-                    isWorking: isWorking,
-                    onRevert: { onRevertField(diff.field) }
-                )
+                TagFieldDiffRow(diff: diff) {
+                    Button { onRevertField(diff.field) } label: {
+                        Image(systemName: "arrow.uturn.backward")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(minWidth: 28, minHeight: 28)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isWorking)
+                    .accessibilityLabel(L10n.text("Revert \(diff.field.label)", "恢复\(diff.field.label)"))
+                    .accessibilityIdentifier("reviewRevertField_\(item.id)_\(diff.field.rawValue)")
+                }
             }
         }
         .background(Color(uiColor: .tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -1426,140 +1395,11 @@ private struct ReviewItemCard: View, Equatable {
     // MARK: Semantic Colors
 
     private var addedTint: Color {
-        colorScheme == .dark ? Color(red: 0.35, green: 0.85, blue: 0.58) : Color(red: 0.08, green: 0.50, blue: 0.28)
+        TagDiffKind.added.tint(for: colorScheme)
     }
 
     private var modifiedTint: Color {
-        colorScheme == .dark ? Color(red: 1.0, green: 0.72, blue: 0.30) : Color(red: 0.72, green: 0.38, blue: 0.02)
+        TagDiffKind.modified.tint(for: colorScheme)
     }
 
-    private func tintFor(_ kind: ReviewDiffKind) -> Color {
-        switch kind {
-        case .added: return addedTint
-        case .modified: return modifiedTint
-        case .cleared: return .red
-        }
-    }
-
-    private func symbolFor(_ kind: ReviewDiffKind) -> String {
-        switch kind {
-        case .added: return "+"
-        case .modified: return "~"
-        case .cleared: return "−"
-        }
-    }
-}
-
-// MARK: - Single Field Diff Row
-
-private struct ReviewFieldDiffRow: View {
-    let documentID: UUID
-    let diff: ReviewFieldDiff
-    let tint: Color
-    let symbol: String
-    let isWorking: Bool
-    let onRevert: () -> Void
-    @Environment(\.colorScheme) private var colorScheme
-
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
-    var body: some View {
-        Group {
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        fieldLabel
-                        Spacer()
-                        revertButton
-                    }
-                    diffValueView
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                HStack(spacing: 8) {
-                    fieldLabel
-                    diffValueView
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    revertButton
-                }
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-    }
-
-    private var fieldLabel: some View {
-        HStack(spacing: 4) {
-            Text(symbol)
-                .font(.caption2.monospaced().weight(.bold))
-                .foregroundStyle(tint)
-                .padding(2)
-                .background(tint.opacity(colorScheme == .dark ? 0.18 : 0.12), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                .accessibilityHidden(true)
-
-            Text(diff.field.label)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
-        }
-        .frame(minWidth: 68, alignment: .leading)
-    }
-
-    private var revertButton: some View {
-        Button(action: onRevert) {
-            Image(systemName: "arrow.uturn.backward")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .frame(minWidth: 28, minHeight: 28)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(isWorking)
-        .accessibilityLabel(L10n.text("Revert \(diff.field.label)", "恢复\(diff.field.label)"))
-        .accessibilityIdentifier("reviewRevertField_\(documentID)_\(diff.field.rawValue)")
-    }
-
-    private var diffValueView: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline, spacing: 5) {
-                Text(displayTag(diff.original))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .strikethrough(diff.kind != .added)
-                    .textSelection(.enabled)
-                Image(systemName: "arrow.right")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-                    .accessibilityHidden(true)
-                Text(displayTag(diff.draft))
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(draftColor)
-                    .textSelection(.enabled)
-            }
-            .fixedSize(horizontal: true, vertical: false)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(displayTag(diff.original))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .strikethrough(diff.kind != .added)
-                    .textSelection(.enabled)
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Image(systemName: "arrow.right")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                        .accessibilityHidden(true)
-                    Text(displayTag(diff.draft))
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(draftColor)
-                        .textSelection(.enabled)
-                }
-            }
-            .lineLimit(nil)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private var draftColor: Color {
-        diff.kind == .cleared ? .red : .indigo
-    }
 }

@@ -79,9 +79,7 @@ struct ArtworkImage: View {
             loadedRequest = nil
             let size = maximumPixelSize
             guard let data = try? await model.artworkBytes(key), !Task.isCancelled else { return }
-            let result = await Task.detached(priority: .utility) {
-                Self.makeThumbnail(data: data, maximumPixelSize: size)
-            }.value
+            let result = await Self.makeThumbnail(data: data, maximumPixelSize: size)
             guard !Task.isCancelled else { return }
             if let result {
                 ArtworkThumbnailCache.shared.store(result, for: key, maximumPixelSize: size)
@@ -97,7 +95,8 @@ struct ArtworkImage: View {
         let maximumPixelSize: Int
     }
 
-    nonisolated private static func makeThumbnail(data: Data, maximumPixelSize: Int) -> CGImage? {
+    nonisolated static func makeThumbnail(data: Data, maximumPixelSize: Int) async -> CGImage? {
+        guard !Task.isCancelled else { return nil }
         guard let source = CGImageSourceCreateWithData(data as CFData, [
             kCGImageSourceShouldCache: false
         ] as CFDictionary) else { return nil }
@@ -111,7 +110,8 @@ struct ArtworkImage: View {
 }
 
 struct ArtworkPreviewButton: View {
-    let artwork: ArtworkReference?
+    var artwork: ArtworkReference? = nil
+    var memoryArtwork: AudioArtwork? = nil
     var size: CGFloat = 160
     var cornerRadius: CGFloat = 8
     var label = L10n.text("Preview cover", "预览封面")
@@ -120,7 +120,7 @@ struct ArtworkPreviewButton: View {
 
     var body: some View {
         Button { showsPreview = true } label: {
-            ArtworkImage(artwork: artwork, maximumPixelSize: Int(size * displayScale))
+            previewImage(maximumPixelSize: Int(size * displayScale))
                 .frame(width: size, height: size)
                 .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
                 .overlay {
@@ -129,21 +129,50 @@ struct ArtworkPreviewButton: View {
                 }
         }
         .buttonStyle(.plain)
-        .disabled(artwork == nil)
-        .accessibilityLabel(artwork == nil ? L10n.text("No cover", "无封面") : label)
+        .disabled(artwork == nil && memoryArtwork == nil)
+        .accessibilityLabel(artwork == nil && memoryArtwork == nil ? L10n.text("No cover", "无封面") : label)
         .sheet(isPresented: $showsPreview) {
-            if let artwork { ArtworkPreviewSheet(artwork: artwork) }
+            ArtworkPreviewSheet { previewImage(maximumPixelSize: 1600) }
+        }
+    }
+
+    @ViewBuilder private func previewImage(maximumPixelSize: Int) -> some View {
+        if let memoryArtwork {
+            MemoryArtworkImage(data: memoryArtwork.data, maximumPixelSize: maximumPixelSize)
+        } else {
+            ArtworkImage(artwork: artwork, maximumPixelSize: maximumPixelSize)
         }
     }
 }
 
-private struct ArtworkPreviewSheet: View {
-    let artwork: ArtworkReference
+private struct MemoryArtworkImage: View {
+    let data: Data
+    let maximumPixelSize: Int
+    @State private var image: CGImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(decorative: image, scale: 1).resizable().scaledToFit()
+            } else {
+                Image(systemName: "photo").foregroundStyle(.secondary)
+            }
+        }
+        .task(id: maximumPixelSize) {
+            let decoded = await ArtworkImage.makeThumbnail(data: data, maximumPixelSize: maximumPixelSize)
+            if !Task.isCancelled { image = decoded }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+private struct ArtworkPreviewSheet<Content: View>: View {
+    @ViewBuilder let content: () -> Content
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
-            ArtworkImage(artwork: artwork, maximumPixelSize: 1600)
+            content()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding()
                 .navigationTitle(L10n.text("Cover preview", "封面预览"))

@@ -636,6 +636,8 @@ final class AudioFileStoreTests: XCTestCase {
         let loaded = try await relaunched.backups()
         let backup = try XCTUnwrap(loaded.first)
         XCTAssertNil(backup.backupHash)
+        XCTAssertNil(backup.originalTags)
+        XCTAssertNil(backup.writtenTags)
         XCTAssertEqual(try Data(contentsOf: backup.backupURL), original)
         nextEdit.draft.title = "Saved by the new version"
         let (_, metadataBackup) = try await relaunched.save(nextEdit)
@@ -646,6 +648,10 @@ final class AudioFileStoreTests: XCTestCase {
         } catch { }
         _ = try await relaunched.restore(metadataBackup)
         XCTAssertEqual(try Data(contentsOf: nextEdit.url), legacyEdited)
+        let preview = try await relaunched.previewRestore(backup)
+        XCTAssertEqual(preview.state, .ready)
+        XCTAssertEqual(preview.fields.first?.before, "Saved by an older version")
+        XCTAssertEqual(preview.fields.first?.after, "Original")
         let restored = try await relaunched.restore(backup)
         XCTAssertEqual(restored.original, originalTags)
         XCTAssertEqual(try Data(contentsOf: restored.url), original)
@@ -908,6 +914,151 @@ final class AudioFileStoreTests: XCTestCase {
             XCTFail("Restoration must reject a redirected ancestor")
         } catch { }
         XCTAssertEqual(try Data(contentsOf: outsideFile), bytes)
+    }
+
+    func testPreviewUsesVerifiedTagsAndReadsWithoutMutatingTheLibrary() async throws {
+        let store = makeStore()
+        let source = try fixture()
+        let original = AudioArtwork(data: Data("original".utf8), mimeType: "image/png")
+        let replacement = AudioArtwork(data: Data("replacement".utf8), mimeType: "image/png")
+        try FixtureCodec().writeArtwork(original, to: source)
+        var doc = try await firstDocument(source, store: store)
+        let sourceTags = doc.original
+        doc.original.title = "Stale library metadata"
+        doc.draft.title = "Saved title"
+        doc.draft.artist = ""
+        doc.draft.genre = "Jazz"
+        doc.draftArtwork = try await store.storeArtwork(replacement)
+        let (saved, backup) = try await store.save(doc)
+        let records = try await store.backups()
+        XCTAssertEqual(records.first?.originalTags, sourceTags)
+        XCTAssertEqual(records.first?.writtenTags, saved.original)
+        // If the preview used storeArtwork the removed original blob would reappear.
+        let covers = root.appendingPathComponent("State/Artworks")
+        try FileManager.default.removeItem(at: covers.appendingPathComponent(ArtworkReference(original).digest))
+        let observed = [source, saved.url, backup.backupURL, root.appendingPathComponent("State/documents.json"),
+                        root.appendingPathComponent("State/backups.json")]
+        let bytes = try observed.map { try Data(contentsOf: $0) }
+        let blobs = try FileManager.default.contentsOfDirectory(atPath: covers.path)
+        let preview = try await store.previewRestore(backup)
+        XCTAssertEqual(preview.state, .ready)
+        XCTAssertEqual(preview.currentCover, replacement)
+        XCTAssertEqual(preview.restoredCover, original)
+        XCTAssertEqual(preview.fields, [
+            TagFieldDiff(field: .title, before: "Saved title", after: "Original"),
+            TagFieldDiff(field: .artist, before: "", after: "Original Artist"),
+            TagFieldDiff(field: .genre, before: "Jazz", after: "")
+        ])
+        XCTAssertEqual(preview.fields.map(\.kind), [.modified, .added, .cleared])
+        let cancelling = makeStore(codec: FixtureCodec(cancelOnRead: true))
+        let task = Task { try await cancelling.previewRestore(backup) }
+        do { _ = try await task.value; XCTFail("Cancelled previews must not publish") }
+        catch is CancellationError { }
+        XCTAssertEqual(try observed.map { try Data(contentsOf: $0) }, bytes)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: covers.path), blobs)
+        try assertNoTemporaryFiles()
+    }
+
+    func testPreviewBlocksUnsafeRestoresAndRecognizesAnAlreadyOriginalFile() async throws {
+        let store = makeStore()
+        var doc = try await firstDocument(fixture(), store: store)
+        let original = try Data(contentsOf: doc.url)
+        doc.draft.title = "First"
+        let (saved, first) = try await store.save(doc)
+        doc = saved
+        doc.draft.title = "Second"
+        let (_, second) = try await store.save(doc)
+        let outOfOrder = try await store.previewRestore(first)
+        XCTAssertEqual(outOfOrder.state, .newerSave)
+        XCTAssertFalse(outOfOrder.state.canRestore)
+        XCTAssertEqual(outOfOrder.fields.first?.before, "First")
+        try Data("External change".utf8).write(to: doc.url)
+        let external = try await store.previewRestore(first)
+        XCTAssertEqual(external.state, .externallyChanged)
+        XCTAssertFalse(external.state.canRestore)
+        XCTAssertEqual(try Data(contentsOf: doc.url), Data("External change".utf8))
+        try original.write(to: doc.url)
+        let identical = try await store.previewRestore(first)
+        XCTAssertEqual(identical.state, .alreadyOriginal)
+        XCTAssertTrue(identical.fields.isEmpty)
+        _ = try await store.restore(first)
+        do { _ = try await store.previewRestore(first); XCTFail("Already restored") }
+        catch { XCTAssertEqual(error.localizedDescription, L10n.text("This backup has already been restored.", "此备份已恢复。")) }
+        try FileManager.default.removeItem(at: doc.url)
+        do { _ = try await store.previewRestore(second); XCTFail("Missing audio") }
+        catch { XCTAssertEqual(error.localizedDescription, L10n.text("The local audio file is missing.", "本地音频文件已缺失。")) }
+        try Data("corrupt".utf8).write(to: second.backupURL)
+        do { _ = try await store.previewRestore(second); XCTFail("Corrupt backup") }
+        catch { XCTAssertEqual(error.localizedDescription, L10n.text("The backup is missing or failed verification.", "备份文件缺失或校验失败。")) }
+        try assertNoTemporaryFiles()
+    }
+
+    func testPreviewChecksReconstructionAndConfirmRevalidatesTheLiveFile() async throws {
+        let store = makeStore()
+        var doc = try await firstDocument(fixture(), store: store)
+        doc.draft.album = "Saved album"
+        let (_, backup) = try await store.save(doc)
+        let state = root.appendingPathComponent("State")
+        let journal = state.appendingPathComponent("backups.json")
+        let originalJournal = try Data(contentsOf: journal)
+        var invalid = backup
+        invalid.originalHash = "incorrect reconstructed hash"
+        try JSONEncoder().encode([invalid]).write(to: journal)
+        do { _ = try await store.previewRestore(backup); XCTFail("Restored bytes must match originalHash") }
+        catch { XCTAssertEqual(error.localizedDescription, L10n.text("The restored copy failed verification.", "恢复副本校验失败。")) }
+        try originalJournal.write(to: journal)
+
+        let badPayload = AudioFileStore(codec: FixtureCodec(), storageDirectory: state,
+                                        payloadHasher: { $0.lastPathComponent },
+                                        payloadRanges: { try FixtureCodec.payloadRanges($0) })
+        do { _ = try await badPayload.previewRestore(backup); XCTFail("Payload mismatch must block preview") }
+        catch { XCTAssertEqual(error.localizedDescription, L10n.text("Audio verification failed.", "音频数据校验失败。")) }
+
+        let preview = try await store.previewRestore(backup)
+        XCTAssertTrue(preview.state.canRestore)
+        let changed = Data("Changed while the confirmation sheet was open".utf8)
+        try changed.write(to: doc.url)
+        do { _ = try await store.restore(backup); XCTFail("Preview must not authorize a stale write") }
+        catch { XCTAssertEqual(error.localizedDescription, RestoreState.externallyChanged.message) }
+        XCTAssertEqual(try Data(contentsOf: doc.url), changed)
+        XCTAssertEqual(try Data(contentsOf: journal), originalJournal)
+        try assertNoTemporaryFiles()
+    }
+
+    func testLegacyPreviewRestoresMissingCoverAndExplainsByteOnlyDifferences() async throws {
+        let store = makeStore()
+        let source = try fixture()
+        let doc = try await firstDocument(source, store: store)
+        let cache = root.appendingPathComponent("State/Artworks")
+        let original = AudioArtwork(data: Data("old embedded art".utf8), mimeType: "image/png")
+        let backupURL = root.appendingPathComponent("State/Backups/old.mp3")
+        try FileManager.default.copyItem(at: doc.url, to: backupURL)
+        try FixtureCodec().writeArtwork(original, to: backupURL)
+        var backup = BackupRecord(documentID: doc.id, originalURL: source, backupURL: backupURL,
+                                  originalHash: try AudioFileStore.fileHash(backupURL), writtenHash: doc.sourceHash)
+        // Inline artwork in a legacy document index must never trigger artwork migration during preview.
+        var row = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(doc)) as? [String: Any])
+        row["originalArtwork"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(original))
+        let index = try JSONSerialization.data(withJSONObject: [row])
+        let docsURL = root.appendingPathComponent("State/documents.json")
+        try index.write(to: docsURL)
+        let journal = root.appendingPathComponent("State/backups.json")
+        try JSONEncoder().encode([backup]).write(to: journal)
+        let preview = try await store.previewRestore(backup)
+        XCTAssertTrue(preview.coverChanged)
+        XCTAssertNil(preview.currentCover)
+        XCTAssertEqual(preview.restoredCover, original)
+        XCTAssertEqual(try Data(contentsOf: docsURL), index)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cache.appendingPathComponent(ArtworkReference(original).digest).path))
+        var bytes = try Data(contentsOf: doc.url)
+        bytes.append(0x20) // JSON padding changes only the full-file hash.
+        try bytes.write(to: backupURL)
+        backup.originalHash = try AudioFileStore.fileHash(backupURL)
+        try JSONEncoder().encode([backup]).write(to: journal)
+        let padding = try await store.previewRestore(backup)
+        XCTAssertTrue(padding.onlyByteChanges)
+        XCTAssertTrue(padding.fields.isEmpty)
+        try assertNoTemporaryFiles()
     }
 
     private func assertNoTemporaryFiles(file: StaticString = #filePath, line: UInt = #line) throws {
