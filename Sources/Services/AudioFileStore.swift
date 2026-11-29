@@ -101,7 +101,13 @@ actor AudioFileStore {
         }
     }
 
-    func importFiles(from urls: [URL]) throws -> ImportResult {
+    struct FileProgress: Sendable {
+        let url: URL
+        var completed = 0
+    }
+    typealias ProgressHandler = @Sendable (FileProgress) -> Void
+
+    func importFiles(from urls: [URL], progress: ProgressHandler? = nil) throws -> ImportResult {
         try prepareStorage()
         var documents: [AudioDocument] = []
         var failures: [String] = []
@@ -165,6 +171,7 @@ actor AudioFileStore {
                                 }
                                 guard values.isRegularFile == true,
                                       AudioFormats.supports(file.pathExtension) else { continue }
+                                progress?(FileProgress(url: file))
                                 try importOne(file, folderID: folder.id, locations: &locations, libraryIndex: libraryIndex,
                                               storedCovers: &storedCovers, seen: &seen, documents: &documents)
                             } catch is CancellationError {
@@ -177,6 +184,7 @@ actor AudioFileStore {
                         guard AudioFormats.supports(root.pathExtension) else {
                             throw MusTagError.message(AudioFormats.chooseFiles)
                         }
+                        progress?(FileProgress(url: root))
                         try importOne(root, locations: &locations, libraryIndex: libraryIndex, storedCovers: &storedCovers, seen: &seen, documents: &documents)
                     }
                 } catch is CancellationError {
@@ -793,7 +801,7 @@ actor AudioFileStore {
         return missing
     }
 
-    func prepareDeletion(urls: [URL]) throws -> LocalDeletionPlan {
+    func prepareDeletion(urls: [URL], progress: ProgressHandler? = nil) throws -> LocalDeletionPlan {
         try prepareStorage()
         try recoverPendingDeletion()
         let library = try readLibrary()
@@ -813,6 +821,7 @@ actor AudioFileStore {
         var entries: [LocalDeletionEntry] = []
         func snapshot(_ url: URL) throws {
             try Task.checkCancellation()
+            progress?(FileProgress(url: url))
             let local = try validatedLibraryURL(url)
             let path = try relativeLibraryPath(local)
             guard !path.isEmpty else { throw deletionError() }
@@ -834,7 +843,7 @@ actor AudioFileStore {
         return LocalDeletionPlan(roots: roots.map(\.url), rootIdentity: identity.identity, entries: entries)
     }
 
-    func deleteLocalFiles(_ plan: LocalDeletionPlan) throws -> LocalDeletionResult {
+    func deleteLocalFiles(_ plan: LocalDeletionPlan, progress: ProgressHandler? = nil) throws -> LocalDeletionResult {
         try prepareStorage()
         try recoverPendingDeletion()
         try validateDeletionPlan(plan)
@@ -844,7 +853,7 @@ actor AudioFileStore {
         _ = try readStoredImportLocations()
         _ = try readDownloadLocations()
         try writeJSON(plan, to: deletionURL)
-        return try executeDeletion(plan)
+        return try executeDeletion(plan, progress: progress)
     }
 
     private func recoverPendingDeletion() throws {
@@ -869,7 +878,7 @@ actor AudioFileStore {
         }
     }
 
-    private func executeDeletion(_ plan: LocalDeletionPlan) throws -> LocalDeletionResult {
+    private func executeDeletion(_ plan: LocalDeletionPlan, progress: ProgressHandler? = nil) throws -> LocalDeletionResult {
         try validateDeletionPlan(plan)
         var library = try readLibrary()
         var locations = try readStoredImportLocations()
@@ -889,6 +898,7 @@ actor AudioFileStore {
             return !$0.isDirectory && $1.isDirectory
         }
         for entry in entries {
+            progress?(FileProgress(url: libraryDirectory.appendingPathComponent(entry.relativePath), completed: deleted.count))
             do {
                 try coordinatedDelete(entry, rootIdentity: plan.rootIdentity, directories: directorySnapshots)
                 deleted.insert(entry.relativePath)

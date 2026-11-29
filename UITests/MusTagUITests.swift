@@ -1010,7 +1010,7 @@ final class MusTagUITests: XCTestCase {
         app.buttons["librarySelectButton"].tap()
         app.buttons["selectAllButton"].tap()
         app.buttons["batchRemoveButton"].tap()
-        let remove = app.buttons["confirmRemoveButton"]
+        let remove = app.buttons["confirmRemoveButton"].firstMatch
         XCTAssertTrue(remove.waitForExistence(timeout: 3))
         remove.tap()
         let welcome = app.descendants(matching: .any).matching(identifier: "welcomeScreen").firstMatch
@@ -1303,6 +1303,60 @@ final class MusTagUITests: XCTestCase {
         XCTAssertEqual(status.value as? String, "No API key needed")
         XCTAssertFalse(app.secureTextFields["apiKeyField"].exists)
         app.tabBars.buttons["Home"].tap()
+    }
+
+    func testTaskCapsuleFollowsTabsAndStopsConcurrentRecognitionFromDetails() {
+        app.terminate()
+        app.launchArguments += ["--ui-testing-with-folders", "--ui-testing-shazam", "--ui-testing-pending-match"]
+        app.launch()
+        let capsule = app.buttons["activeTaskDetailsButton"]
+        let identify = app.buttons["identifyButton"]
+        XCTAssertTrue(identify.waitForExistence(timeout: 15))
+        XCTAssertFalse(capsule.exists)
+        identify.tap()
+        XCTAssertTrue(capsule.waitForExistence(timeout: 5))
+        XCTAssertFalse(identify.exists)
+        for tab in ["Connections", "Settings"] {
+            app.tabBars.buttons[tab].tap()
+            XCTAssertTrue(capsule.isHittable)
+        }
+        capture("task-capsule-identifying")
+        capsule.tap()
+        XCTAssertTrue(app.navigationBars["Task details"].waitForExistence(timeout: 5))
+        let files = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "activeTaskFile_"))
+        XCTAssertEqual(files.count, 3)
+        capture("task-details-identifying")
+        app.buttons["taskDetailsStopButton"].tap()
+        let notice = app.alerts["Notice"]
+        XCTAssertTrue(notice.waitForExistence(timeout: 8))
+        notice.buttons["OK"].tap()
+        XCTAssertFalse(capsule.exists)
+        app.tabBars.buttons["Home"].tap()
+        XCTAssertTrue(identify.isHittable)
+    }
+
+    func testTaskCapsuleAtAccessibilitySizeKeepsControlsSeparate() {
+        let appearance = XCUIDevice.shared.appearance
+        XCUIDevice.shared.appearance = .light
+        defer { XCUIDevice.shared.appearance = appearance }
+        app.terminate()
+        app.launchArguments += ["--ui-testing-with-audio", "--ui-testing-shazam", "--ui-testing-pending-match",
+                                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        let identify = app.buttons["identifyButton"]
+        XCTAssertTrue(identify.waitForExistence(timeout: 15))
+        identify.tap()
+        let capsule = app.buttons["activeTaskDetailsButton"]
+        let stop = app.buttons["activeTaskStopButton"]
+        XCTAssertTrue(capsule.waitForExistence(timeout: 5))
+        XCTAssertTrue(capsule.isHittable)
+        XCTAssertTrue(stop.isHittable)
+        XCTAssertGreaterThanOrEqual(stop.frame.width, 44)
+        XCTAssertLessThanOrEqual(capsule.frame.maxX, stop.frame.minX + 1)
+        capture("task-capsule-accessibility-light")
+        stop.tap()
+        XCTAssertTrue(app.alerts["Notice"].waitForExistence(timeout: 8))
+        XCTAssertFalse(capsule.exists)
     }
 
     func testShazamRecognizesWithoutKeyAndKeepsResultsInDraftUntilSaved() {

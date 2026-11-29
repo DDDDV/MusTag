@@ -87,7 +87,8 @@ final class AppModel: ObservableObject {
     // Bound the entire pipeline, including decoding, metadata and artwork, per file.
     // This is an app resource limit, not a published Shazam service quota.
     private static let shazamRecognitionConcurrency = 3
-    private var activeRecognitions: [UUID: (fileName: String, phase: String)] = [:]
+    @Published private(set) var taskPhase: ActiveTaskPhase?
+    @Published private(set) var activeTaskItems: [ActiveTaskItem] = []
     private var isLoadingLibrary = false
     private var canPersist = false
     private(set) var startupDirectory: LibraryDirectory?
@@ -111,8 +112,13 @@ final class AppModel: ObservableObject {
     func artworkBytes(_ reference: ArtworkReference) async throws -> Data {
         try await fileStore.readArtwork(reference).data
     }
-    private var pendingLocalImports: [URL] = []
-    private var importingDownloadBatchIDs = Set<UUID>()
+    private struct PendingImport {
+        var urls: [URL]
+        let batchID: UUID?
+        var completion: ((_ failures: [String], _ cancelled: Bool) -> Void)?
+    }
+    private var pendingLocalImports: [PendingImport] = []
+    private(set) var activeImportBatchID: UUID?
     private let uiTestDirectory: URL?
 
     private static var isUITesting: Bool {
@@ -152,7 +158,12 @@ final class AppModel: ObservableObject {
             let session = CoverArtUITestSupport.session()
             let hasAlbumConflict = ProcessInfo.processInfo.arguments.contains("--ui-testing-shazam-album-conflict")
             self.recognition = MusicRecognitionService(session: session,
-                shazamProvider: { _ in [CoverArtUITestSupport.shazamResult()] },
+                shazamProvider: { _ in
+                    if ProcessInfo.processInfo.arguments.contains("--ui-testing-pending-match") {
+                        try await Task.sleep(for: .seconds(90))
+                    }
+                    return [CoverArtUITestSupport.shazamResult()]
+                },
                 appleMusicProvider: { _ in
                     var song = CoverArtUITestSupport.appleMusicSong()
                     if hasAlbumConflict { song.albumTitle = "Different catalog album" }
@@ -202,30 +213,33 @@ final class AppModel: ObservableObject {
     var canDeleteLocalFiles: Bool { libraryLoadState == .ready && !isWorking && deletionLease == nil }
     var canCancelOperation: Bool { operation != nil && !isDeletingLocalFiles }
 
-    func enqueueLocalImports(_ urls: [URL], downloadBatchID: UUID? = nil) {
+    func enqueueLocalImports(_ urls: [URL], downloadBatchID: UUID? = nil,
+                             onCompletion: ((_ failures: [String], _ cancelled: Bool) -> Void)? = nil) {
         guard !urls.isEmpty else { return }
-        if let downloadBatchID { importingDownloadBatchIDs.insert(downloadBatchID) }
-        pendingLocalImports.append(contentsOf: urls)
+        // Coalesce Wi-Fi arrivals, but keep download results scoped to their own batch.
+        if downloadBatchID == nil, onCompletion == nil, let last = pendingLocalImports.indices.last,
+           pendingLocalImports[last].batchID == nil, pendingLocalImports[last].completion == nil {
+            pendingLocalImports[last].urls.append(contentsOf: urls)
+        } else {
+            pendingLocalImports.append(PendingImport(urls: urls, batchID: downloadBatchID, completion: onCompletion))
+        }
         isImportingLocalFiles = true
         drainLocalImports()
     }
 
     func isImportingDownload(_ batchID: UUID) -> Bool {
-        isImportingLocalFiles && importingDownloadBatchIDs.contains(batchID)
+        activeImportBatchID == batchID || pendingLocalImports.contains { $0.batchID == batchID }
     }
 
     private func finishLocalImportsIfQueueEmpty() {
-        if pendingLocalImports.isEmpty {
-            importingDownloadBatchIDs.removeAll()
-            isImportingLocalFiles = false
-        }
+        if pendingLocalImports.isEmpty { isImportingLocalFiles = false }
     }
 
     private func drainLocalImports() {
         guard canPersist, !isWorking, !pendingLocalImports.isEmpty else { return }
-        let urls = Array(Set(pendingLocalImports))
-        pendingLocalImports.removeAll()
-        importFiles(urls)
+        var next = pendingLocalImports.removeFirst()
+        next.urls = Array(Set(next.urls))
+        importFiles(next)
     }
     var hasAPIKey: Bool { !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var recognitionHint: String {
@@ -382,15 +396,20 @@ final class AppModel: ObservableObject {
         do { deletionLease = try LocalLibraryAccess.shared.acquire(localLibraryDirectory, deleting: true) }
         catch { notice = error.localizedDescription; return }
         notice = nil
+        taskPhase = .checking
         isPreparingDeletion = true
         let requestID = UUID()
         deletionRequestID = requestID
         deletionPreparationTask = Task {
             do {
                 try await fileStore.persistLibrary(AudioLibrary(documents: documents, folders: folders))
-                let plan = try await fileStore.prepareDeletion(urls: targets)
+                let plan = try await withFileProgress(.checking, requestID: requestID) { progress in
+                    try await self.fileStore.prepareDeletion(urls: targets, progress: progress)
+                }
                 guard deletionRequestID == requestID, !Task.isCancelled else { return }
                 isPreparingDeletion = false
+                taskPhase = nil
+                activeTaskItems = []
                 deletionPlan = plan
             } catch {
                 guard deletionRequestID == requestID else { return }
@@ -407,6 +426,10 @@ final class AppModel: ObservableObject {
         deletionPreparationTask = nil
         deletionPlan = nil
         isPreparingDeletion = false
+        if taskPhase == .checking {
+            taskPhase = nil
+            activeTaskItems = []
+        }
         deletionLease?.release()
         deletionLease = nil
         schedulePersistence()
@@ -421,7 +444,8 @@ final class AppModel: ObservableObject {
         isDeletingLocalFiles = true
         persistenceTask?.cancel()
         notice = nil
-        operation = L10n.text("Deleting local files", "正在删除本地文件")
+        taskPhase = .deleting
+        operation = ActiveTaskPhase.deleting.title
         totalCount = plan.fileCount + plan.folderCount
         completedCount = 0
         runOperation { [self] in
@@ -435,14 +459,23 @@ final class AppModel: ObservableObject {
                 // Flush current drafts once; scene/debounce writes are blocked until
                 // the resulting library has replaced the in-memory snapshot.
                 try await fileStore.persistLibrary(AudioLibrary(documents: documents, folders: folders))
-                let result = try await fileStore.deleteLocalFiles(plan)
+                let result = try await withFileProgress(.deleting) { progress in
+                    try await self.fileStore.deleteLocalFiles(plan, progress: progress)
+                }
+                activeTaskItems = []
                 applyDeletedLibrary(result.library)
                 completedCount = result.deletedFileCount + result.deletedFolderCount
                 let deletedURLs = Set(result.deletedPaths.map { localLibraryDirectory.appendingPathComponent($0).standardizedFileURL })
-                pendingLocalImports.removeAll { url in
-                    let path = url.standardizedFileURL.pathComponents
-                    return deletedURLs.contains { path.starts(with: $0.pathComponents) }
+                for index in pendingLocalImports.indices {
+                    pendingLocalImports[index].urls.removeAll { url in
+                        let path = url.standardizedFileURL.pathComponents
+                        return deletedURLs.contains { path.starts(with: $0.pathComponents) }
+                    }
                 }
+                for request in pendingLocalImports where request.urls.isEmpty {
+                    request.completion?([], true)
+                }
+                pendingLocalImports.removeAll { $0.urls.isEmpty }
                 finishLocalImportsIfQueueEmpty()
                 await refreshBackups()
                 notice = L10n.text(
@@ -488,9 +521,10 @@ final class AppModel: ObservableObject {
     func useCandidate(_ candidate: MetadataCandidate, for id: UUID,
                       useAllMatchedInfo: Bool = false) {
         guard !isWorking, let document = document(id) else { return }
-        guard begin(L10n.text("Loading match", "正在读取匹配结果"), total: 1) else { return }
+        guard begin(.readingMatch, total: 1) else { return }
         let policy = useAllMatchedInfo ? MetadataApplicationPolicy() : metadataApplicationPolicy
         currentFile = document.fileName
+        activeTaskItems = [ActiveTaskItem(id: id.uuidString, fileName: currentFile, phase: .readingMatch)]
         runOperation { [self] in
             defer { finish() }
             do {
@@ -511,14 +545,14 @@ final class AppModel: ObservableObject {
     /// Prepare the complete selection before changing the draft, so cancellation is atomic per file.
     private func applyCandidate(_ candidate: MetadataCandidate, to document: AudioDocument,
                                 policy: MetadataApplicationPolicy) async throws -> String? {
-        setRecognitionPhase(L10n.text("Loading match", "正在读取匹配结果"), for: document.id)
+        setRecognitionPhase(.readingMatch, for: document.id)
         try Task.checkCancellation()
         let (tags, retainedFields) = policy.apply(candidate.tags, to: document.original)
         var artwork = document.originalArtwork
         var retainedArtwork = false
         var coverNotice: String?
         if candidate.artworkURL != nil || candidate.source == .shazamKit {
-            setRecognitionPhase(L10n.text("Downloading cover", "正在下载封面"), for: document.id)
+            setRecognitionPhase(.downloadingCover, for: document.id)
             do {
                 let downloaded: AudioArtwork?
                 if let url = candidate.artworkURL {
@@ -635,21 +669,35 @@ final class AppModel: ObservableObject {
     }
 
     func importFiles(_ urls: [URL]) {
+        importFiles(PendingImport(urls: urls, batchID: nil))
+    }
+
+    private func importFiles(_ request: PendingImport) {
+        let urls = request.urls
         guard !isWorking else { return }
-        guard begin(L10n.text("Importing", "正在导入"), total: 0) else {
+        guard begin(.importing, total: 0) else {
+            if let notice { request.completion?([notice], false) }
             finishLocalImportsIfQueueEmpty()
+            drainLocalImports()
             return
         }
+        activeImportBatchID = request.batchID
         isImportingLocalFiles = true
         let scopedURLs = urls.filter { $0.startAccessingSecurityScopedResource() }
         runOperation { [self] in
+            var importFailures: [String] = []
             defer {
+                request.completion?(importFailures, Task.isCancelled)
+                activeImportBatchID = nil
                 scopedURLs.forEach { $0.stopAccessingSecurityScopedResource() }
                 finishLocalImportsIfQueueEmpty()
                 finish()
             }
             do {
-                let result = try await fileStore.importFiles(from: urls)
+                let result = try await withFileProgress(.importing) { progress in
+                    try await self.fileStore.importFiles(from: urls, progress: progress)
+                }
+                activeTaskItems = []
                 let failures = result.failures
                 let library = AudioLibrary(documents: documents, folders: folders)
                 // Path normalization and draft/artwork comparisons can be expensive.
@@ -663,16 +711,24 @@ final class AppModel: ObservableObject {
                 candidates = candidates.filter { !refreshedIDs.contains($0.key) }
                 appliedCandidates = appliedCandidates.filter { !refreshedIDs.contains($0.key) }
                 await persistNow()
+                importFailures = failures
+                if persistedRevision != revision, let notice { importFailures.append(notice) }
                 if !failures.isEmpty {
+                    guard request.completion == nil else { return }
                     notice = L10n.text("Some files could not be imported:\n", "部分文件未能导入：\n") + failures.prefix(8).joined(separator: "\n")
-                } else if result.documents.isEmpty && result.folders.isEmpty {
-                    notice = L10n.text("No supported audio files found. Choose \(AudioFormats.english) files.", "没有找到支持的音频文件。请选择 \(AudioFormats.chinese) 文件。")
+                } else if result.documents.isEmpty && (result.folders.isEmpty || request.batchID != nil) {
+                    let missing = L10n.text("No supported audio files found. Choose \(AudioFormats.english) files.", "没有找到支持的音频文件。请选择 \(AudioFormats.chinese) 文件。")
+                    importFailures.append(missing)
+                    if request.completion == nil { notice = missing }
                 } else if merged.refreshedDrafts > 0 {
                     notice = L10n.text("Original files refreshed. Your edited fields were kept in the draft; review them against the current file before saving.", "已重新读取原文件。你编辑过的字段仍保留在草稿中，请对照当前文件重新预览后保存。")
                 }
             } catch is CancellationError {
-                notice = L10n.text("Import cancelled.", "已取消导入。")
-            } catch { notice = error.localizedDescription }
+                if request.completion == nil { notice = L10n.text("Import cancelled.", "已取消导入。") }
+            } catch {
+                importFailures = [error.localizedDescription]
+                if request.completion == nil { notice = error.localizedDescription }
+            }
         }
     }
 
@@ -697,7 +753,7 @@ final class AppModel: ObservableObject {
             selectedTab = .settings
             return
         }
-        guard begin(L10n.text("Identifying", "正在识别"), total: items.count) else { return }
+        guard begin(.identifying, total: items.count) else { return }
         let key = apiKey
         let provider = recognitionProvider
         let policy = metadataApplicationPolicy
@@ -783,10 +839,12 @@ final class AppModel: ObservableObject {
     private func identifyItem(_ item: AudioDocument, key: String, provider: RecognitionProvider,
                               policy: MetadataApplicationPolicy, automaticallyApply: Bool) async -> RecognitionOutcome {
         guard !Task.isCancelled else { return .cancelled }
-        activeRecognitions[item.id] = (item.fileName, L10n.text("Identifying", "正在识别"))
+        let id = item.id.uuidString
+        activeTaskItems.append(ActiveTaskItem(id: id, fileName: item.fileName, phase: .identifying))
+        activeTaskItems.sort { ($0.fileName, $0.id) < ($1.fileName, $1.id) }
         updateRecognitionProgress()
         defer {
-            activeRecognitions.removeValue(forKey: item.id)
+            activeTaskItems.removeAll { $0.id == id }
             updateRecognitionProgress()
         }
         candidates.removeValue(forKey: item.id)
@@ -841,22 +899,20 @@ final class AppModel: ObservableObject {
         documents[index].draftScrapeStatus = status
     }
 
-    private func setRecognitionPhase(_ phase: String, for id: UUID) {
-        if activeRecognitions[id] != nil {
-            activeRecognitions[id]?.phase = phase
-            updateRecognitionProgress()
-        } else {
-            operation = phase
-        }
+    private func setRecognitionPhase(_ phase: ActiveTaskPhase, for id: UUID) {
+        guard let index = activeTaskItems.firstIndex(where: { $0.id == id.uuidString }) else { return }
+        activeTaskItems[index].phase = phase
+        if taskPhase != .identifying { taskPhase = phase }
+        updateRecognitionProgress()
     }
 
     private func updateRecognitionProgress() {
-        currentFile = activeRecognitions.values.map(\.fileName).sorted().joined(separator: " · ")
-        if activeRecognitions.count > 1 {
-            operation = L10n.text("Identifying · \(activeRecognitions.count) files",
-                                  "正在识别 · \(activeRecognitions.count) 个文件")
-        } else if let active = activeRecognitions.values.first {
-            operation = active.phase
+        currentFile = activeTaskItems.map(\.fileName).joined(separator: " · ")
+        if activeTaskItems.count > 1 {
+            operation = L10n.text("Identifying · \(activeTaskItems.count) files",
+                                  "正在识别 · \(activeTaskItems.count) 个文件")
+        } else if let active = activeTaskItems.first {
+            operation = active.phase.title
         }
     }
 
@@ -871,13 +927,14 @@ final class AppModel: ObservableObject {
         guard !isWorking else { return }
         let items = documents.filter { ids.contains($0.id) && $0.hasChanges }
         guard !items.isEmpty else { return }
-        guard begin(L10n.text("Saving", "正在保存"), total: items.count) else { return }
+        guard begin(.saving, total: items.count) else { return }
         runOperation { [self] in
             defer { finish() }
             var failures: [String] = []
             for item in items {
                 if Task.isCancelled { break }
                 currentFile = item.fileName
+                activeTaskItems = [ActiveTaskItem(id: item.id.uuidString, fileName: currentFile, phase: .saving)]
                 do {
                     let keep = keepNames.contains(item.id) || (confirmedNames != nil && confirmedNames?[item.id] == nil)
                     let (saved, _) = try await fileStore.save(item, policy: keep ? .keepOriginal : policy,
@@ -900,8 +957,9 @@ final class AppModel: ObservableObject {
 
     func restore(_ backup: BackupRecord) {
         guard !isWorking else { return }
-        guard begin(L10n.text("Restoring", "正在恢复"), total: 1) else { return }
+        guard begin(.restoring, total: 1) else { return }
         currentFile = backup.originalURL.lastPathComponent
+        activeTaskItems = [ActiveTaskItem(id: backup.id.uuidString, fileName: currentFile, phase: .restoring)]
         runOperation { [self] in
             defer { finish() }
             do {
@@ -976,13 +1034,32 @@ final class AppModel: ObservableObject {
         missingBackupAudioIDs = missing
     }
 
-    private func begin(_ name: String, total: Int) -> Bool {
+    // File enumeration and deletion stay synchronous on the store actor. Coalesce
+    // bursts of filenames instead of queuing one main-actor task per disk entry.
+    private func withFileProgress<T>(_ phase: ActiveTaskPhase, requestID: UUID? = nil,
+                                     work: (@escaping AudioFileStore.ProgressHandler) async throws -> T) async rethrows -> T {
+        let (stream, writer) = AsyncStream<AudioFileStore.FileProgress>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let updates = Task {
+            for await update in stream {
+                guard !Task.isCancelled, taskPhase == phase,
+                      requestID == nil || deletionRequestID == requestID else { break }
+                activeTaskItems = [ActiveTaskItem(id: update.url.path, fileName: update.url.lastPathComponent, phase: phase)]
+                if phase == .deleting { completedCount = update.completed }
+                try? await Task.sleep(for: .milliseconds(80))
+            }
+        }
+        defer { writer.finish(); updates.cancel() }
+        return try await work { writer.yield($0) }
+    }
+
+    private func begin(_ phase: ActiveTaskPhase, total: Int) -> Bool {
         guard canPersist else { return false }
         do { activityLease = try LocalLibraryAccess.shared.acquire(localLibraryDirectory) }
         catch { notice = error.localizedDescription; return false }
         persistenceTask?.cancel()
         notice = nil
-        operation = name
+        taskPhase = phase
+        operation = phase == .importing ? L10n.text("Importing", "正在导入") : phase.title
         currentFile = ""
         completedCount = 0
         totalCount = total
@@ -1000,6 +1077,8 @@ final class AppModel: ObservableObject {
     }
 
     private func finish() {
+        activeTaskItems = []
+        taskPhase = nil
         operation = nil
         currentFile = ""
         operationTask = nil

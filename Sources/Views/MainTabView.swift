@@ -1,10 +1,24 @@
 import SwiftUI
 
+extension EnvironmentValues {
+    @Entry var taskHidesBatchActions = false
+}
+
 struct MainTabView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @StateObject private var connectionStore = ConnectionStore()
     @StateObject private var connectionDownloads = ConnectionDownloads()
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var tabBottoms: [AppTab: CGFloat] = [:]
+    @State private var bannerHeight: CGFloat = 54
+
+    private var banner: ActiveTaskBannerState? { .current(model: model, downloads: connectionDownloads) }
+    private var usesNativeAccessory: Bool {
+        if #available(iOS 26.1, *) { return !typeSize.isAccessibilitySize }
+        return false
+    }
 
     var body: some View {
         Group {
@@ -31,6 +45,16 @@ struct MainTabView: View {
                 tabs
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .musTagLocalFilesAdded)) { notification in
+            guard let urls = notification.userInfo?["urls"] as? [URL] else { return }
+            if let batchID = notification.userInfo?["batchID"] as? UUID {
+                model.enqueueLocalImports(urls, downloadBatchID: batchID) { failures, cancelled in
+                    connectionDownloads.finishImport(for: batchID, failures: failures, cancelled: cancelled)
+                }
+            } else {
+                model.enqueueLocalImports(urls)
+            }
+        }
         .alert(L10n.text("Notice", "提示"), isPresented: Binding(
             get: { model.notice != nil && !model.isShowingImportSources },
             set: { if !$0 { model.notice = nil } }
@@ -43,8 +67,46 @@ struct MainTabView: View {
     }
 
     private var tabs: some View {
+        let state = banner
+        return Group {
+            if #available(iOS 26.1, *), usesNativeAccessory {
+                tabView.tabViewBottomAccessory(isEnabled: state != nil) {
+                    if let state { ActiveTaskBanner(state: state, floating: false) }
+                }
+            } else {
+                tabView.overlay {
+                    if let state, let bottom = tabBottoms[model.selectedTab] {
+                        GeometryReader { geometry in
+                            ActiveTaskBanner(state: state)
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bannerHeight = $0 }
+                                .padding(.horizontal, 16)
+                                .padding(.bottom, max(0, geometry.frame(in: .global).maxY - bottom) + 8)
+                                .frame(maxHeight: .infinity, alignment: .bottom)
+                        }
+                    }
+                }
+            }
+        }
+        .environment(\.taskHidesBatchActions, model.isWorking || model.isImportingLocalFiles || connectionDownloads.isRunning)
+        .environmentObject(connectionStore)
+        .environmentObject(connectionDownloads)
+    }
+
+    // Measure from inside the selected tab so rotation, compact bars and the
+    // home indicator use the actual safe area. Only the TabView draws the banner.
+    @ViewBuilder private func bannerSpace(in tab: AppTab) -> some View {
+        if !usesNativeAccessory {
+            Color.clear.frame(height: banner == nil ? 0 : bannerHeight + 16)
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { tabBottoms[tab] = $0 }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private var tabView: some View {
         TabView(selection: $model.selectedTab) {
             LibraryView()
+                .safeAreaInset(edge: .bottom, spacing: 0) { bannerSpace(in: .home) }
                 .environment(\.horizontalSizeClass, horizontalSizeClass)
                 .tabItem {
                     Label(L10n.text("Home", "首页"), systemImage: "house")
@@ -53,6 +115,7 @@ struct MainTabView: View {
 
             if model.libraryLoadState == .ready {
                 ConnectionsView()
+                    .safeAreaInset(edge: .bottom, spacing: 0) { bannerSpace(in: .connections) }
                     .environment(\.horizontalSizeClass, horizontalSizeClass)
                     .tabItem {
                         Label(L10n.text("Connections", "连接"), systemImage: "link")
@@ -60,6 +123,7 @@ struct MainTabView: View {
                     .tag(AppTab.connections)
 
                 SettingsView()
+                    .safeAreaInset(edge: .bottom, spacing: 0) { bannerSpace(in: .settings) }
                     .environment(\.horizontalSizeClass, horizontalSizeClass)
                     .tabItem {
                         Label(L10n.text("Settings", "设置"), systemImage: "gearshape")
@@ -69,7 +133,5 @@ struct MainTabView: View {
         }
         // Keep navigation at the bottom on iPad, while preserving each page's layout traits.
         .environment(\.horizontalSizeClass, .compact)
-        .environmentObject(connectionStore)
-        .environmentObject(connectionDownloads)
     }
 }

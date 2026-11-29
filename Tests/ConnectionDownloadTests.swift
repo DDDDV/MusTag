@@ -398,6 +398,9 @@ final class ConnectionDownloadTests: XCTestCase {
         let provider = ControlledDownloadProvider(bytes: bytes)
         let files = ["one", "two"].map { RemoteFile(id: $0, name: $0 + ".mp3", isDirectory: false, size: size) }
         let id = try XCTUnwrap(downloads.start(connection: connection(), provider: provider, entries: files, parentNames: []))
+        let model = AppModel()
+        func banner() -> ActiveTaskBannerState? { .current(model: model, downloads: downloads) }
+        XCTAssertEqual(banner()?.status, .working(.scanning))
         try await waitUntil("Both network transfers start") { await provider.startedIDs.count == 2 }
         XCTAssertEqual(downloads.downloadingCount, 2)
         XCTAssertEqual(downloads.verifyingCount, 0)
@@ -406,6 +409,9 @@ final class ConnectionDownloadTests: XCTestCase {
         try await waitUntil("First file reaches metadata validation") { gate.readers == 1 }
         XCTAssertEqual(downloads.downloadingCount, 1)
         XCTAssertEqual(downloads.verifyingCount, 1)
+        XCTAssertEqual(banner()?.status, .working(.downloading))
+        XCTAssertEqual(banner()?.items.map(\.phase), [.verifying, .downloading])
+        let ids = downloads.activeTaskItems.map(\.id)
         await provider.release("two")
         try await waitUntil("Both files must enter validation before either returns") { gate.readers == 2 }
         XCTAssertEqual(downloads.downloadingCount, 0)
@@ -413,6 +419,11 @@ final class ConnectionDownloadTests: XCTestCase {
         XCTAssertEqual(downloads.activeCount, 2)
         XCTAssertEqual(downloads.completed, 0)
         XCTAssertEqual(downloads.receivedBytes, 2 * size)
+        XCTAssertEqual(banner()?.status, .working(.verifying))
+        XCTAssertNil(banner()?.progress)
+        XCTAssertEqual(downloads.activeTaskItems.map(\.id), ids)
+        downloads.dismissSummary()
+        XCTAssertEqual(banner()?.stopAction, .download)
 
         gate.release()
         try await waitForCompletion(downloads)
@@ -420,6 +431,16 @@ final class ConnectionDownloadTests: XCTestCase {
         XCTAssertEqual(downloads.completed, 2)
         XCTAssertEqual(downloads.completedBatch, .init(id: id, outcome: .completed, savedCount: 2))
         XCTAssertEqual(downloads.completedBatch?.clearsSelection, true)
+        XCTAssertEqual(banner()?.status, .ready(2))
+        downloads.finishImport(for: UUID(), failures: ["Unrelated batch"], cancelled: false)
+        XCTAssertEqual(banner()?.status, .ready(2))
+        downloads.finishImport(for: id, failures: ["one.mp3: unreadable"], cancelled: false)
+        XCTAssertEqual(banner()?.status, .failed)
+        XCTAssertEqual(banner()?.failures, ["one.mp3: unreadable"])
+        XCTAssertEqual(banner()?.canEdit, false)
+        downloads.dismissSummary()
+        XCTAssertNil(banner())
+        XCTAssertTrue(downloads.failures.isEmpty)
     }
 
     @MainActor

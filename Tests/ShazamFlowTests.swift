@@ -24,6 +24,8 @@ final class ShazamFlowTests: XCTestCase {
         XCTAssertEqual(Set(gate.started), Set(selected.prefix(3).map(\.fileName)))
         XCTAssertEqual(gate.activeCount, 3)
         XCTAssertEqual(context.model.completedCount, 0)
+        XCTAssertEqual(context.model.activeTaskItems.map(\.fileName), selected.prefix(3).map(\.fileName).sorted())
+        XCTAssertEqual(context.model.activeTaskItems.map(\.phase), [.identifying, .identifying, .identifying])
 
         gate.succeed(third.fileName)
         try await waitForBatch { gate.started.count == 4 && context.model.completedCount == 1 }
@@ -46,6 +48,7 @@ final class ShazamFlowTests: XCTestCase {
         XCTAssertEqual(gate.activeCount, 0)
         XCTAssertEqual(context.model.completedCount, 5)
         XCTAssertEqual(context.model.totalCount, 5)
+        XCTAssertTrue(context.model.activeTaskItems.isEmpty)
         XCTAssertEqual(Set(gate.started), Set(selected.map(\.fileName)))
         let persisted = try await context.store.loadLibrary()
         for document in [first, third, fourth] {

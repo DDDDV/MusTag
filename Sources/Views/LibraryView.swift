@@ -15,6 +15,7 @@ struct LibraryView: View {
 }
 
 private struct LibraryContentsView: View {
+    @Environment(\.taskHidesBatchActions) private var taskHidesBatchActions
     @EnvironmentObject private var model: AppModel
     var folder: AudioFolder? = nil
     @State private var selecting = false
@@ -127,9 +128,7 @@ private struct LibraryContentsView: View {
             }
         }
         .safeAreaInset(edge: .bottom) {
-            if model.isWorking {
-                OperationFooter()
-            } else if model.libraryLoadState == .ready && (!scopeDocuments.isEmpty || (selecting && !scopeFolderIDs.isEmpty)) {
+            if !taskHidesBatchActions && model.libraryLoadState == .ready && (!scopeDocuments.isEmpty || (selecting && !scopeFolderIDs.isEmpty)) {
                 batchActions
             }
         }
@@ -589,40 +588,6 @@ private struct MetadataBadgeLayout: Layout {
             rowHeight = max(rowHeight, size.height)
         }
         return (CGSize(width: usedWidth, height: y + rowHeight), frames)
-    }
-}
-
-struct OperationFooter: View {
-    @EnvironmentObject private var model: AppModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(model.operation ?? L10n.text("Checking local files…", "正在检查本地文件…"))
-                        .font(.subheadline.weight(.semibold))
-                    if !model.currentFile.isEmpty {
-                        Text(model.currentFile).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                }
-                Spacer(minLength: 4)
-                if model.totalCount > 0 {
-                    Text("\(model.completedCount)/\(model.totalCount)")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                if model.canCancelOperation {
-                    Button(L10n.text("Stop", "停止")) { model.cancelOperation() }
-                        .font(.subheadline)
-                }
-            }
-            if model.totalCount > 0 {
-                ProgressView(value: Double(model.completedCount), total: Double(model.totalCount))
-            } else { ProgressView().frame(maxWidth: .infinity, alignment: .leading) }
-        }
-        .padding()
-        .background(.bar)
-        .accessibilityElement(children: .contain)
     }
 }
 

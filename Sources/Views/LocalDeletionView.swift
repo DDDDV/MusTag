@@ -26,14 +26,6 @@ private struct LocalDeletionConfirmationModifier: ViewModifier {
             }) { plan in
                 LocalDeletionConfirmationView(plan: plan) { confirming = true }
             }
-            .overlay {
-                if isEnabled && model.isPreparingDeletion {
-                    ProgressView(L10n.text("Checking local files…", "正在检查本地文件…"))
-                        .padding(24)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
-                        .accessibilityIdentifier("preparingDeletionProgress")
-                }
-            }
     }
 }
 

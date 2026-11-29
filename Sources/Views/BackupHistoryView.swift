@@ -58,7 +58,6 @@ struct BackupHistoryView: View {
         }
         .navigationTitle(L10n.text("Undo changes", "撤销修改"))
         .navigationBarTitleDisplayMode(.inline)
-        .safeAreaInset(edge: .bottom) { if model.isWorking { OperationFooter() } }
         .sheet(item: $restoring) { backup in RestorePreviewSheet(backup: backup) }
     }
 

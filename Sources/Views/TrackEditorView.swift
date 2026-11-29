@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct TrackEditorView: View {
+    @Environment(\.taskHidesBatchActions) private var taskHidesBatchActions
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
     let documentID: UUID
@@ -137,8 +138,7 @@ struct TrackEditorView: View {
                     }
                 }
                 .safeAreaInset(edge: .bottom) {
-                    if model.isWorking { OperationFooter() }
-                    else {
+                    if !taskHidesBatchActions {
                         VStack(spacing: 10) {
                             Button { model.identify([documentID], automaticallyApply: true) } label: {
                                 Label(document.isScrapedOrComplete

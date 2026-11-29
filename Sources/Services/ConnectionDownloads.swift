@@ -276,6 +276,7 @@ final class ConnectionDownloads: ObservableObject {
     }
 
     private struct ActiveFile {
+        let id: String
         let name: String
         var isVerifying = false
     }
@@ -283,7 +284,7 @@ final class ConnectionDownloads: ObservableObject {
     static let maximumConcurrentDownloads = 3
     @Published private(set) var isRunning = false
     @Published private(set) var isScanning = false
-    @Published private var scanningName = ""
+    @Published private var scanningFolder: RemoteFile?
     @Published private(set) var completed = 0
     @Published private(set) var total = 0
     @Published private(set) var receivedBytes: Int64 = 0
@@ -293,7 +294,15 @@ final class ConnectionDownloads: ObservableObject {
     var verifyingCount: Int { activeFiles.values.filter(\.isVerifying).count }
     var downloadingCount: Int { activeCount - verifyingCount }
     var currentName: String {
-        isScanning ? scanningName : activeFiles.sorted { $0.key < $1.key }.map(\.value.name).joined(separator: "\n")
+        isScanning ? scanningFolder?.name ?? "" : activeFiles.sorted { $0.key < $1.key }.map(\.value.name).joined(separator: "\n")
+    }
+    var activeTaskItems: [ActiveTaskItem] {
+        if isScanning, let folder = scanningFolder {
+            return [ActiveTaskItem(id: "remote/" + folder.id, fileName: folder.name, phase: .scanning)]
+        }
+        return activeFiles.sorted { $0.key < $1.key }.map { _, file in
+            ActiveTaskItem(id: "remote/" + file.id, fileName: file.name, phase: file.isVerifying ? .verifying : .downloading)
+        }
     }
     @Published private(set) var failures: [String] = []
     @Published private(set) var summary: String?
@@ -328,6 +337,23 @@ final class ConnectionDownloads: ObservableObject {
 
     func cancel() { task?.cancel() }
 
+    func dismissSummary() {
+        guard !isRunning else { return }
+        summary = nil
+        failures = []
+        // The browser still consumes completedBatch to reconcile its selection.
+    }
+
+    func finishImport(for id: UUID, failures importFailures: [String], cancelled: Bool) {
+        guard let batch = completedBatch, batch.id == id, summary != nil,
+              cancelled || !importFailures.isEmpty else { return }
+        failures.append(contentsOf: importFailures)
+        let outcome: BatchResult.Outcome = cancelled || batch.outcome == .cancelled ? .cancelled : .failed
+        completedBatch = BatchResult(id: id, outcome: outcome, savedCount: batch.savedCount)
+        summary = cancelled ? L10n.text("Library import cancelled.", "已取消导入资料库。")
+            : L10n.text("Some files could not be imported.", "部分文件未能导入资料库。")
+    }
+
     @discardableResult
     func start(connection: RemoteConnection, provider: any RemoteFileProvider,
                entries: [RemoteFile], parentNames: [String]) -> UUID? {
@@ -357,13 +383,13 @@ final class ConnectionDownloads: ObservableObject {
             var outcome = BatchResult.Outcome.failed
             defer {
                 lease.release()
+                completedBatch = BatchResult(id: batchID, outcome: outcome, savedCount: savedCount)
                 if !importRoots.isEmpty {
                     NotificationCenter.default.post(name: .musTagLocalFilesAdded, object: nil,
                                                     userInfo: ["urls": Array(importRoots), "batchID": batchID])
                 }
-                completedBatch = BatchResult(id: batchID, outcome: outcome, savedCount: savedCount)
                 activeFiles = [:]
-                scanningName = ""
+                scanningFolder = nil
                 runningBatchID = nil
                 task = nil
                 isScanning = false
@@ -421,7 +447,7 @@ final class ConnectionDownloads: ObservableObject {
                             await transfer(item, index: index, batchID: batchID, connection: connection,
                                            provider: provider, progress: progress)
                         }) else { break }
-                        activeFiles[index] = ActiveFile(name: item.file.name)
+                        activeFiles[index] = ActiveFile(id: item.file.id, name: item.file.name)
                         nextIndex += 1
                     }
                     while let result = await group.next() {
@@ -439,7 +465,7 @@ final class ConnectionDownloads: ObservableObject {
                                 await transfer(item, index: index, batchID: batchID, connection: connection,
                                                provider: provider, progress: progress)
                             }) {
-                                activeFiles[index] = ActiveFile(name: item.file.name)
+                                activeFiles[index] = ActiveFile(id: item.file.id, name: item.file.name)
                                 nextIndex += 1
                             }
                         }
@@ -517,7 +543,7 @@ final class ConnectionDownloads: ObservableObject {
             guard visited.insert(entry.id).inserted else { continue }
             if let reason = entry.unavailableReason { failures.append(entry.name + ": " + reason); continue }
             if entry.isDirectory {
-                scanningName = entry.name
+                scanningFolder = entry
                 do {
                     let children = try await provider.listDirectory(path: entry.id)
                     try await collect(children, names: names + [entry.name], provider: provider, visited: &visited, files: &files)

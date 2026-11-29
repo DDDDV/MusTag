@@ -511,12 +511,19 @@ final class LibraryFlowTests: XCTestCase {
             let id = try XCTUnwrap(downloads.start(connection: connection, provider: provider, entries: entries, parentNames: names))
             let deadline = Date().addingTimeInterval(5)
             while downloads.isRunning, Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            if model.isImportingDownload(id) {
+                let banner = ActiveTaskBannerState.current(model: model, downloads: downloads)
+                XCTAssertEqual(banner?.status, .working(.importing))
+                XCTAssertNil(banner?.progress)
+            }
             XCTAssertFalse(downloads.isRunning)
             XCTAssertTrue(downloads.failures.isEmpty)
             try await waitUntilIdle(model)
             XCTAssertFalse(model.isImportingLocalFiles)
             XCTAssertFalse(model.isImportingDownload(id))
             XCTAssertEqual(downloads.completedBatch?.id, id)
+            XCTAssertEqual(ActiveTaskBannerState.current(model: model, downloads: downloads)?.status,
+                           .ready(try XCTUnwrap(downloads.completedBatch).savedCount))
         }
 
         // Start with loose files, including a track that will be selected again via its album.
@@ -966,6 +973,39 @@ final class LibraryFlowTests: XCTestCase {
         let reloaded = await loadedModel()
         XCTAssertTrue(reloaded.documents.isEmpty)
         XCTAssertTrue(reloaded.folders.isEmpty)
+    }
+
+    @MainActor
+    func testQueuedDownloadImportFailuresAndCancellationStayWithTheirBatch() async throws {
+        let model = AppModel(fileStore: AudioFileStore(codec: NativeMetadataCodec(), storageDirectory: root.appendingPathComponent("State")))
+        let good = try audio("Good", in: root)
+        let missing = root.appendingPathComponent("Missing.mp3")
+        let first = UUID(), second = UUID()
+        var failures: [UUID: [String]] = [:]
+        model.enqueueLocalImports([missing], downloadBatchID: first) { errors, cancelled in
+            XCTAssertFalse(cancelled)
+            failures[first] = errors
+        }
+        model.enqueueLocalImports([good], downloadBatchID: second) { errors, cancelled in
+            XCTAssertFalse(cancelled)
+            failures[second] = errors
+        }
+        XCTAssertTrue(model.isImportingDownload(first))
+        XCTAssertTrue(model.isImportingDownload(second))
+        await model.load()
+        try await waitUntilIdle(model)
+        XCTAssertEqual(try XCTUnwrap(failures[first]).count, 1)
+        XCTAssertTrue(try XCTUnwrap(failures[first]?.first).contains(missing.lastPathComponent))
+        XCTAssertEqual(failures[second], [])
+        XCTAssertEqual(model.documents.map(\.fileName), [good.lastPathComponent])
+        XCTAssertFalse(model.isImportingDownload(first))
+        XCTAssertFalse(model.isImportingDownload(second))
+
+        var cancelled: Bool?
+        model.enqueueLocalImports([good], downloadBatchID: UUID()) { _, stopped in cancelled = stopped }
+        model.cancelOperation()
+        try await waitUntilIdle(model)
+        XCTAssertEqual(cancelled, true)
     }
 
     @MainActor
