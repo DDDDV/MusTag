@@ -196,8 +196,23 @@ private struct RemoteBrowserView: View {
     @State var provider: (any RemoteFileProvider)?
     @State private var entries: [RemoteFile] = []
     @State private var selected: Set<String> = []
+    @State private var activeBatchID: UUID?
     @State private var loading = true
     @State private var error: String?
+
+    private var controlsDisabled: Bool {
+        loading || downloads.isRunning || model.isImportingLocalFiles || model.isWorking
+    }
+    private var finishedBatch: ConnectionDownloads.BatchResult? {
+        guard let batch = downloads.completedBatch, batch.id == activeBatchID,
+              !model.isImportingDownload(batch.id) else { return nil }
+        return batch
+    }
+    private var downloadButtonTitle: String {
+        if downloads.isRunning { return downloads.activityTitle }
+        if model.isImportingLocalFiles { return ConnectionDownloads.importTitle }
+        return L10n.text("Download selected (\(selected.count))", "下载所选（\(selected.count)）")
+    }
 
     var body: some View {
         List {
@@ -208,6 +223,7 @@ private struct RemoteBrowserView: View {
                 if let error {
                     Text(error).foregroundStyle(.red)
                     Button(L10n.text("Retry", "重试")) { Task { await load() } }
+                        .disabled(controlsDisabled)
                 }
                 if !loading && error == nil && entries.isEmpty { Text(L10n.text("This folder is empty.", "此文件夹为空。")) }
             }
@@ -218,14 +234,18 @@ private struct RemoteBrowserView: View {
                             Image(systemName: selected.contains(file.id) ? "checkmark.circle.fill" : "circle").font(.title3).frame(width: 28, height: 32)
                         }.buttonStyle(.plain)
                             .accessibilityLabel(L10n.text("Select ", "选择 ") + file.name)
-                            .disabled(!selectable(file) || downloads.isRunning)
+                            .disabled(!selectable(file))
                         if file.isDirectory, let provider, file.unavailableReason == nil {
                             NavigationLink {
                                 RemoteBrowserView(connection: connection, downloads: downloads, path: file.id,
                                                   parentNames: parentNames + [file.name], provider: provider)
                             } label: { entryLabel(file) }
-                        } else { entryLabel(file).onTapGesture { if !downloads.isRunning { toggle(file) } } }
+                        } else {
+                            Button { toggle(file) } label: { entryLabel(file) }
+                                .buttonStyle(.plain).disabled(!selectable(file))
+                        }
                     }
+                    .disabled(controlsDisabled)
                 }
             }
             if downloads.isRunning || downloads.summary != nil { Section { DownloadStatusView(downloads: downloads) } }
@@ -234,23 +254,28 @@ private struct RemoteBrowserView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button(L10n.text("Select all", "全选")) { selected = Set(entries.filter(selectable).map(\.id)) }
-                    .disabled(loading || downloads.isRunning)
+                    .disabled(controlsDisabled)
             }
         }
         .safeAreaInset(edge: .bottom) {
             Button {
                 guard let provider else { return }
-                downloads.start(connection: connection, provider: provider,
-                                entries: entries.filter { selected.contains($0.id) }, parentNames: parentNames)
+                activeBatchID = downloads.start(connection: connection, provider: provider,
+                                                entries: entries.filter { selected.contains($0.id) }, parentNames: parentNames)
             } label: {
-                Label(L10n.text("Download selected (\(selected.count))", "下载所选（\(selected.count)）"), systemImage: "arrow.down.circle.fill")
+                Label(downloadButtonTitle, systemImage: "arrow.down.circle.fill")
                     .frame(maxWidth: .infinity).padding(.vertical, 7)
             }.buttonStyle(.borderedProminent).padding().background(.bar)
-                .disabled(selected.isEmpty || loading || downloads.isRunning || model.isWorking)
+                .disabled(selected.isEmpty || controlsDisabled)
                 .accessibilityIdentifier("downloadSelectedButton")
         }
         .task { await load() }
-        .refreshable { if !downloads.isRunning { await load() } }
+        .refreshable { if !controlsDisabled { await load() } }
+        .onChange(of: finishedBatch, initial: true) { _, batch in
+            guard let batch else { return }
+            if batch.clearsSelection { selected.removeAll() }
+            activeBatchID = nil
+        }
     }
 
     private func selectable(_ file: RemoteFile) -> Bool { file.unavailableReason == nil && (file.isDirectory || file.isSupportedAudio) }
@@ -289,29 +314,64 @@ private struct RemoteBrowserView: View {
     }
 }
 
+private extension ConnectionDownloads {
+    var isVerifyingOnly: Bool { downloadingCount == 0 && verifyingCount > 0 }
+    static var importTitle: String { L10n.text("Importing into library…", "正在导入到资料库…") }
+    var activityTitle: String {
+        if isScanning { return L10n.text("Scanning folders…", "正在扫描文件夹…") }
+        if isVerifyingOnly { return L10n.text("Verifying and saving…", "正在校验并保存…") }
+        return L10n.text("Downloading…", "正在下载…")
+    }
+    var activeFileDescription: String {
+        let downloading = L10n.text("Downloading \(downloadingCount) \(downloadingCount == 1 ? "file" : "files")",
+                                    "正在下载 \(downloadingCount) 个文件")
+        let saving = L10n.text("Verifying and saving \(verifyingCount) \(verifyingCount == 1 ? "file" : "files") locally",
+                               "正在校验并保存 \(verifyingCount) 个文件到本机")
+        if isVerifyingOnly { return saving + "…" }
+        return verifyingCount > 0 ? downloading + " · " + saving : downloading
+    }
+}
+
 private struct DownloadStatusView: View {
+    @EnvironmentObject private var model: AppModel
     @ObservedObject var downloads: ConnectionDownloads
     var body: some View {
         if downloads.isRunning {
-            Text(downloads.isScanning ? L10n.text("Scanning folders…", "正在扫描文件夹…") : "\(downloads.completed) / \(downloads.total)")
+            Text(downloads.isScanning ? downloads.activityTitle : "\(downloads.completed) / \(downloads.total)")
             if !downloads.isScanning, downloads.activeCount > 0 {
-                Text(L10n.text("Downloading \(downloads.activeCount) files", "正在下载 \(downloads.activeCount) 个文件"))
-                    .font(.caption).foregroundStyle(.secondary)
+                Text(downloads.activeFileDescription).font(.caption).foregroundStyle(.secondary)
             }
-            Text(downloads.currentName).font(.caption).lineLimit(3)
-            if let expected = downloads.expectedBytes, expected > 0, !downloads.isScanning {
+            if !downloads.currentName.isEmpty { Text(downloads.currentName).font(.caption).lineLimit(3) }
+            if downloads.downloadingCount > 0, let expected = downloads.expectedBytes, expected > 0 {
                 ProgressView(value: min(Double(downloads.receivedBytes), Double(expected)), total: Double(expected))
-            } else { ProgressView() }
-            if !downloads.isScanning, downloads.receivedBytes > 0 {
-                Text(ByteCountFormatter.string(fromByteCount: downloads.receivedBytes, countStyle: .file))
+                Text("\(bytes(downloads.receivedBytes)) / \(bytes(expected))")
                     .font(.caption).foregroundStyle(.secondary)
+            } else {
+                ProgressView()
+                if downloads.receivedBytes > 0 {
+                    Text(L10n.text("Received \(bytes(downloads.receivedBytes))", "已接收 \(bytes(downloads.receivedBytes))"))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
             Button(L10n.text("Cancel download", "取消下载"), role: .cancel) { downloads.cancel() }
+        } else if let batch = downloads.completedBatch, model.isImportingDownload(batch.id) {
+            ProgressView(ConnectionDownloads.importTitle)
+        } else if let summary = downloads.summary {
+            Text(summary).font(.footnote).foregroundStyle(.secondary)
+            if let batch = downloads.completedBatch, batch.savedCount > 0 {
+                Button(L10n.text("Edit on Home", "前往首页编辑")) {
+                    model.selectedTab = .home
+                    model.isShowingImportSources = false
+                }
+            }
         }
-        if let summary = downloads.summary { Text(summary).font(.footnote).foregroundStyle(.secondary) }
         ForEach(Array(downloads.failures.prefix(20).enumerated()), id: \.offset) { _, failure in
             Text(failure).font(.caption).foregroundStyle(.red)
         }
+    }
+
+    private func bytes(_ count: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: count, countStyle: .file)
     }
 }
 

@@ -802,13 +802,7 @@ actor AudioFileStore {
         }
         let type = information.st_mode & S_IFMT
         guard type == S_IFREG || type == S_IFDIR else { throw deletionError() }
-        return (identity(information), type == S_IFDIR)
-    }
-
-    private func identity(_ information: stat) -> LocalFileIdentity {
-        LocalFileIdentity(device: UInt64(bitPattern: Int64(information.st_dev)), inode: UInt64(information.st_ino),
-                          size: Int64(information.st_size), modifiedSeconds: Int64(information.st_mtimespec.tv_sec),
-                          modifiedNanoseconds: Int64(information.st_mtimespec.tv_nsec))
+        return (LocalFileIdentity(information), type == S_IFDIR)
     }
 
     private func coordinatedDelete(_ entry: LocalDeletionEntry, rootIdentity: LocalFileIdentity,
@@ -837,7 +831,7 @@ actor AudioFileStore {
         defer { close(descriptor) }
         var rootInfo = stat()
         guard fstat(descriptor, &rootInfo) == 0,
-              rootIdentity.matches(identity(rootInfo), isDirectory: true) else { throw deletionError() }
+              rootIdentity.matches(LocalFileIdentity(rootInfo), isDirectory: true) else { throw deletionError() }
         let parts = entry.relativePath.split(separator: "/").map(String.init)
         var parentPath = ""
         for part in parts.dropLast() {
@@ -853,7 +847,7 @@ actor AudioFileStore {
             if let snapshot = directories[parentPath] {
                 var information = stat()
                 guard fstat(descriptor, &information) == 0, let previous = snapshot.identity,
-                      previous.matches(identity(information), isDirectory: true) else { throw deletionChanged() }
+                      previous.matches(LocalFileIdentity(information), isDirectory: true) else { throw deletionChanged() }
             }
         }
         guard let name = parts.last else { throw deletionError() }
@@ -864,7 +858,7 @@ actor AudioFileStore {
         }
         let expectedType = entry.isDirectory ? S_IFDIR : S_IFREG
         guard information.st_mode & S_IFMT == expectedType, let previous = entry.identity,
-              previous.matches(identity(information), isDirectory: entry.isDirectory) else { throw deletionChanged() }
+              previous.matches(LocalFileIdentity(information), isDirectory: entry.isDirectory) else { throw deletionChanged() }
         guard unlinkat(descriptor, name, entry.isDirectory ? AT_REMOVEDIR : 0) == 0 else {
             if errno == ENOENT { return }
             if errno == ENOTEMPTY { throw deletionChanged() }

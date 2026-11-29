@@ -34,6 +34,14 @@ struct LocalFileIdentity: Codable, Equatable, Sendable {
     let modifiedSeconds: Int64
     let modifiedNanoseconds: Int64
 
+    init(_ information: stat) {
+        device = UInt64(bitPattern: Int64(information.st_dev))
+        inode = UInt64(information.st_ino)
+        size = Int64(information.st_size)
+        modifiedSeconds = Int64(information.st_mtimespec.tv_sec)
+        modifiedNanoseconds = Int64(information.st_mtimespec.tv_nsec)
+    }
+
     func matches(_ other: LocalFileIdentity, isDirectory: Bool) -> Bool {
         device == other.device && inode == other.inode
             && (isDirectory || (size == other.size && modifiedSeconds == other.modifiedSeconds

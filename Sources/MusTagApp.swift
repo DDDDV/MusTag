@@ -12,7 +12,9 @@ struct MusTagApp: App {
                 .tint(.indigo)
                 .task { await model.load() }
                 .onReceive(NotificationCenter.default.publisher(for: .musTagLocalFilesAdded)) { notification in
-                    if let urls = notification.userInfo?["urls"] as? [URL] { model.enqueueLocalImports(urls) }
+                    if let urls = notification.userInfo?["urls"] as? [URL] {
+                        model.enqueueLocalImports(urls, downloadBatchID: notification.userInfo?["batchID"] as? UUID)
+                    }
                 }
                 .onChange(of: scenePhase) { _, phase in
                     if phase != .active { Task { await model.persistNow() } }

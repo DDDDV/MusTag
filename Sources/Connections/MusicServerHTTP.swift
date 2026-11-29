@@ -110,8 +110,9 @@ final class MusicServerHTTP: @unchecked Sendable {
             defer { try? FileManager.default.removeItem(at: temporary) }
             try Task.checkCancellation()
             try Self.validate(response)
-            let count = (try temporary.resourceValues(forKeys: [.fileSizeKey])).fileSize.map(Int64.init) ?? 0
-            guard count > 0, expectedSize.map({ $0 == count }) ?? true,
+            let values = try temporary.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
+            guard values.isRegularFile == true, values.isSymbolicLink == false, let count = values.fileSize.map(Int64.init),
+                  count > 0, expectedSize.map({ $0 == count }) ?? true,
                   response.expectedContentLength < 0 || response.expectedContentLength == count else {
                 throw MusicServerFailure.invalidAudio
             }
@@ -126,9 +127,7 @@ final class MusicServerHTTP: @unchecked Sendable {
             guard !text.hasPrefix("<"), !text.hasPrefix("{"), !text.hasPrefix("[") else {
                 throw MusicServerFailure.invalidAudio
             }
-            try Task.checkCancellation()
-            // The caller owns this local destination. copyItem refuses to overwrite it.
-            try FileManager.default.copyItem(at: temporary, to: destination)
+            try RemoteDownloadStage.commitDownloadedFile(temporary, to: destination, byteCount: count)
             progress(count, expectedSize ?? count)
         } catch { throw Self.sanitized(error) }
     }

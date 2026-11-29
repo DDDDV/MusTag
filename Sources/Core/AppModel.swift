@@ -43,6 +43,7 @@ final class AppModel: ObservableObject {
     @Published var deletionPlan: LocalDeletionPlan?
     @Published var isShowingImportSources = false
     @Published private(set) var isPreparingDeletion = false
+    @Published private(set) var isImportingLocalFiles = false
     @Published private(set) var localFilesRevision = 0
     @Published var apiKey = APIKeyStore.load()
     @Published var recognitionProvider: RecognitionProvider {
@@ -107,6 +108,7 @@ final class AppModel: ObservableObject {
         try await fileStore.readArtwork(reference).data
     }
     private var pendingLocalImports: [URL] = []
+    private var importingDownloadBatchIDs = Set<UUID>()
     private let uiTestDirectory: URL?
 
     private static var isUITesting: Bool {
@@ -187,9 +189,23 @@ final class AppModel: ObservableObject {
     var canDeleteLocalFiles: Bool { libraryLoadState == .ready && !isWorking && deletionLease == nil }
     var canCancelOperation: Bool { operation != nil && !isDeletingLocalFiles }
 
-    func enqueueLocalImports(_ urls: [URL]) {
+    func enqueueLocalImports(_ urls: [URL], downloadBatchID: UUID? = nil) {
+        guard !urls.isEmpty else { return }
+        if let downloadBatchID { importingDownloadBatchIDs.insert(downloadBatchID) }
         pendingLocalImports.append(contentsOf: urls)
+        isImportingLocalFiles = true
         drainLocalImports()
+    }
+
+    func isImportingDownload(_ batchID: UUID) -> Bool {
+        isImportingLocalFiles && importingDownloadBatchIDs.contains(batchID)
+    }
+
+    private func finishLocalImportsIfQueueEmpty() {
+        if pendingLocalImports.isEmpty {
+            importingDownloadBatchIDs.removeAll()
+            isImportingLocalFiles = false
+        }
     }
 
     private func drainLocalImports() {
@@ -280,7 +296,7 @@ final class AppModel: ObservableObject {
                         try FileManager.default.copyItem(at: fixture, to: downloaded.appendingPathComponent("Track-\(index).m4a"))
                     }
                 }.value
-                pendingLocalImports.append(downloaded)
+                enqueueLocalImports([downloaded])
             } else if ProcessInfo.processInfo.arguments.contains("--ui-testing-with-audio"),
                let directory = uiTestDirectory {
                 seeded = true
@@ -414,6 +430,7 @@ final class AppModel: ObservableObject {
                     let path = url.standardizedFileURL.pathComponents
                     return deletedURLs.contains { path.starts(with: $0.pathComponents) }
                 }
+                finishLocalImportsIfQueueEmpty()
                 await refreshBackups()
                 notice = L10n.text(
                     "Deleted \(result.deletedFileCount) files and \(result.deletedFolderCount) folders.",
@@ -606,11 +623,16 @@ final class AppModel: ObservableObject {
 
     func importFiles(_ urls: [URL]) {
         guard !isWorking else { return }
-        guard begin(L10n.text("Importing", "正在导入"), total: 0) else { return }
+        guard begin(L10n.text("Importing", "正在导入"), total: 0) else {
+            finishLocalImportsIfQueueEmpty()
+            return
+        }
+        isImportingLocalFiles = true
         let scopedURLs = urls.filter { $0.startAccessingSecurityScopedResource() }
         runOperation { [self] in
             defer {
                 scopedURLs.forEach { $0.stopAccessingSecurityScopedResource() }
+                finishLocalImportsIfQueueEmpty()
                 finish()
             }
             do {

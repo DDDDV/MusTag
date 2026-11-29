@@ -14,9 +14,12 @@ actor LocalDownloadRepository {
     // Multiple repositories can hold read leases and write to the same index.
     private static let manifestLock = NSLock()
     private let manager = FileManager.default
+    private let readMetadata: @Sendable (URL) throws -> AudioSnapshot
 
-    init(libraryDirectory: URL = AudioFileStore.defaultLibraryDirectory, stateDirectory: URL? = nil) {
+    init(libraryDirectory: URL = AudioFileStore.defaultLibraryDirectory, stateDirectory: URL? = nil,
+         readMetadata: @escaping @Sendable (URL) throws -> AudioSnapshot = { try NativeMetadataCodec.readMetadata(fromValidatedFile: $0) }) {
         self.libraryDirectory = libraryDirectory.standardizedFileURL
+        self.readMetadata = readMetadata
         let state = stateDirectory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("MusTag", isDirectory: true)
         stateURL = state.appendingPathComponent(DownloadManifest.filename)
@@ -99,26 +102,31 @@ actor LocalDownloadRepository {
         .message(L10n.text("Not enough space for this download and local editing.", "本机空间不足，无法下载并保留编辑所需空间。"))
     }
 
-    func accept(_ temporaryURL: URL, connection: RemoteConnection, file: RemoteFile,
-                relativeComponents: [String]) throws -> URL {
+    nonisolated func accept(_ temporaryURL: URL, connection: RemoteConnection, file: RemoteFile,
+                            relativeComponents: [String]) async throws -> URL {
         let lease = try LocalLibraryAccess.shared.acquire(libraryDirectory)
         defer { lease.release() }
+        try Task.checkCancellation()
+        let components = relativeComponents.map(ConnectionPaths.component)
+        guard let name = components.last, file.isSupportedAudio,
+              let format = AudioFormats.format(forExtension: (name as NSString).pathExtension),
+              format == AudioFormats.format(forExtension: temporaryURL.pathExtension) else { throw invalidPath() }
+        let staged = try validateAudio(temporaryURL, expectedSize: file.size)
+        return try await commit(staged, connection: connection, file: file, name: name, folders: components.dropLast())
+    }
+
+    private func commit(_ staged: StagedFile, connection: RemoteConnection, file: RemoteFile,
+                        name: String, folders: ArraySlice<String>) throws -> URL {
         Self.manifestLock.lock()
         defer { Self.manifestLock.unlock() }
         try Task.checkCancellation()
         var manifest = try loadManifest()
         let fileKey = key(connection, file)
         if let existing = try existingFile(in: manifest, key: fileKey) { return existing }
-        let components = relativeComponents.map(ConnectionPaths.component)
-        guard let name = components.last, file.isSupportedAudio,
-              let format = AudioFormats.format(forExtension: (name as NSString).pathExtension),
-              format == AudioFormats.format(forExtension: temporaryURL.pathExtension) else { throw invalidPath() }
-        try validateAudio(temporaryURL, expectedSize: file.size)
         let source = try sourceDirectory(connection, manifest: &manifest)
-        let parent = try directory(["Connections", source.lastPathComponent] + components.dropLast())
+        let parent = try directory(["Connections", source.lastPathComponent] + folders)
         let destination = try unusedURL(in: parent, name: name)
-        try Task.checkCancellation()
-        try manager.moveItem(at: temporaryURL, to: destination)
+        try staged.move(to: destination)
         let relative = String(destination.path.dropFirst(libraryDirectory.path.count + 1))
         manifest.files[fileKey] = relative
         // A valid local audio file remains recoverable in Files if persisting the manifest fails.
@@ -126,7 +134,7 @@ actor LocalDownloadRepository {
         return destination
     }
 
-    func acceptWiFi(_ temporaryURL: URL, relativePath: String, expectedSize: Int64) throws -> URL {
+    nonisolated func acceptWiFi(_ temporaryURL: URL, relativePath: String, expectedSize: Int64) async throws -> URL {
         let lease = try LocalLibraryAccess.shared.acquire(libraryDirectory)
         defer { lease.release() }
         try Task.checkCancellation()
@@ -136,23 +144,47 @@ actor LocalDownloadRepository {
               format == AudioFormats.format(forExtension: temporaryURL.pathExtension) else {
             throw MusTagError.message(AudioFormats.chooseFiles)
         }
-        try validateAudio(temporaryURL, expectedSize: expectedSize)
-        let parent = try directory(["WiFi"] + components.dropLast())
+        let staged = try validateAudio(temporaryURL, expectedSize: expectedSize)
+        return try await commitWiFi(staged, name: name, folders: components.dropLast())
+    }
+
+    private func commitWiFi(_ staged: StagedFile, name: String, folders: ArraySlice<String>) throws -> URL {
+        let parent = try directory(["WiFi"] + folders)
         let destination = try unusedURL(in: parent, name: name)
-        try Task.checkCancellation()
-        try manager.moveItem(at: temporaryURL, to: destination)
+        try staged.move(to: destination)
         return destination
     }
 
-    private func validateAudio(_ url: URL, expectedSize: Int64?) throws {
-        let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
-        let size = Int64(values.fileSize ?? 0)
-        guard size > 0, values.isRegularFile == true, values.isSymbolicLink != true,
-              expectedSize == nil || expectedSize == size else {
-            throw MusTagError.message(L10n.text("The download is incomplete. Retry this file.", "文件下载不完整，请重试。"))
+    nonisolated private func validateAudio(_ url: URL, expectedSize: Int64?) throws -> StagedFile {
+        let staged = try StagedFile(url)
+        guard expectedSize == nil || expectedSize == staged.identity.size else { throw StagedFile.incomplete }
+        _ = try NativeAudio.payloadRanges(url: url)
+        try Task.checkCancellation()
+        _ = try readMetadata(url)
+        return staged
+    }
+
+    private struct StagedFile {
+        let url: URL
+        let identity: LocalFileIdentity
+        static var incomplete: MusTagError {
+            .message(L10n.text("The download is incomplete. Retry this file.", "文件下载不完整，请重试。"))
         }
-        _ = try NativeMetadataCodec().read(from: url)
-        _ = try NativeAudio.payloadHash(url: url)
+
+        init(_ url: URL) throws {
+            var info = stat()
+            guard url.isFileURL, lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+                  info.st_size > 0 else { throw Self.incomplete }
+            self.url = url
+            identity = LocalFileIdentity(info)
+        }
+
+        func move(to destination: URL) throws {
+            // The file at this path must still be the one validated before the actor hop.
+            guard try StagedFile(url).identity == identity else { throw Self.incomplete }
+            try Task.checkCancellation()
+            try FileManager.default.moveItem(at: url, to: destination)
+        }
     }
 
     private func loadManifest() throws -> DownloadManifest {
@@ -227,26 +259,46 @@ actor LocalDownloadRepository {
         return candidate
     }
 
-    private func invalidPath() -> MusTagError {
+    nonisolated private func invalidPath() -> MusTagError {
         .message(L10n.text("The local destination is not a regular folder. Choose another location in Files.", "本地目标路径不是普通文件夹，请在“文件”中检查该位置。"))
     }
 }
 
 @MainActor
 final class ConnectionDownloads: ObservableObject {
+    struct BatchResult: Equatable {
+        enum Outcome { case completed, failed, cancelled, noSupportedAudio }
+        let id: UUID
+        let outcome: Outcome
+        let savedCount: Int
+        var clearsSelection: Bool { outcome == .completed || outcome == .noSupportedAudio }
+    }
+
+    private struct ActiveFile {
+        let name: String
+        var isVerifying = false
+    }
+
     static let maximumConcurrentDownloads = 3
     @Published private(set) var isRunning = false
     @Published private(set) var isScanning = false
-    @Published private(set) var currentName = ""
+    @Published private var scanningName = ""
     @Published private(set) var completed = 0
     @Published private(set) var total = 0
     @Published private(set) var receivedBytes: Int64 = 0
     @Published private(set) var expectedBytes: Int64?
-    @Published private(set) var activeCount = 0
+    @Published private var activeFiles: [Int: ActiveFile] = [:]
+    var activeCount: Int { activeFiles.count }
+    var verifyingCount: Int { activeFiles.values.filter(\.isVerifying).count }
+    var downloadingCount: Int { activeCount - verifyingCount }
+    var currentName: String {
+        isScanning ? scanningName : activeFiles.sorted { $0.key < $1.key }.map(\.value.name).joined(separator: "\n")
+    }
     @Published private(set) var failures: [String] = []
     @Published private(set) var summary: String?
     private var task: Task<Void, Never>?
-    private var activeNames: [Int: String] = [:]
+    @Published private(set) var completedBatch: BatchResult?
+    private var runningBatchID: UUID?
     private let repository: LocalDownloadRepository
 
     private struct DownloadItem: Sendable {
@@ -275,41 +327,56 @@ final class ConnectionDownloads: ObservableObject {
 
     func cancel() { task?.cancel() }
 
+    @discardableResult
     func start(connection: RemoteConnection, provider: any RemoteFileProvider,
-               entries: [RemoteFile], parentNames: [String]) {
-        guard !isRunning else { return }
-        let lease: LocalLibraryAccess.Lease
-        do { lease = try LocalLibraryAccess.shared.acquire(repository.libraryDirectory) }
-        catch { failures = [error.localizedDescription]; summary = error.localizedDescription; return }
-        isRunning = true
-        isScanning = true
+               entries: [RemoteFile], parentNames: [String]) -> UUID? {
+        guard !isRunning else { return nil }
+        let batchID = UUID()
+        completedBatch = nil
         failures = []
         summary = nil
         completed = 0
         total = 0
         receivedBytes = 0
         expectedBytes = nil
-        activeNames = [:]
-        activeCount = 0
+        let lease: LocalLibraryAccess.Lease
+        do { lease = try LocalLibraryAccess.shared.acquire(repository.libraryDirectory) }
+        catch {
+            failures = [error.localizedDescription]
+            summary = error.localizedDescription
+            completedBatch = BatchResult(id: batchID, outcome: .failed, savedCount: 0)
+            return batchID
+        }
+        runningBatchID = batchID
+        isRunning = true
+        isScanning = true
         task = Task { [self] in
             var importRoots = Set<URL>()
             var savedCount = 0
+            var outcome = BatchResult.Outcome.failed
             defer {
-                isRunning = false; isScanning = false; task = nil; currentName = ""
-                activeNames = [:]; activeCount = 0
                 lease.release()
                 if !importRoots.isEmpty {
                     NotificationCenter.default.post(name: .musTagLocalFilesAdded, object: nil,
-                                                    userInfo: ["urls": Array(importRoots)])
+                                                    userInfo: ["urls": Array(importRoots), "batchID": batchID])
                 }
+                completedBatch = BatchResult(id: batchID, outcome: outcome, savedCount: savedCount)
+                activeFiles = [:]
+                scanningName = ""
+                runningBatchID = nil
+                task = nil
+                isScanning = false
+                isRunning = false
             }
             do {
                 var visited = Set<String>()
                 var files: [DownloadItem] = []
                 try await collect(entries, names: parentNames, provider: provider, visited: &visited, files: &files)
+                try Task.checkCancellation()
                 isScanning = false
                 total = files.count
                 guard !files.isEmpty else {
+                    outcome = failures.isEmpty ? .noSupportedAudio : .failed
                     summary = L10n.text("No \(AudioFormats.english) files found.", "没有找到 \(AudioFormats.chinese) 文件。")
                     return
                 }
@@ -340,6 +407,7 @@ final class ConnectionDownloads: ObservableObject {
                     while !Task.isCancelled {
                         do { try await Task.sleep(for: .milliseconds(100)) }
                         catch { return }
+                        guard self?.runningBatchID == batchID else { return }
                         self?.publishProgress(progress)
                     }
                 }
@@ -348,16 +416,15 @@ final class ConnectionDownloads: ObservableObject {
                 await withTaskGroup(of: DownloadResult.self) { group in
                     var nextIndex = 0
                     for (index, item) in pending.prefix(Self.maximumConcurrentDownloads).enumerated() {
-                        guard group.addTaskUnlessCancelled(operation: { [repository] in
-                            await Self.transfer(item, index: index, connection: connection, provider: provider,
-                                                repository: repository, progress: progress)
+                        guard group.addTaskUnlessCancelled(operation: { [self] in
+                            await transfer(item, index: index, batchID: batchID, connection: connection,
+                                           provider: provider, progress: progress)
                         }) else { break }
-                        activeNames[index] = item.file.name
+                        activeFiles[index] = ActiveFile(name: item.file.name)
                         nextIndex += 1
                     }
-                    publishActiveNames()
                     while let result = await group.next() {
-                        activeNames[result.index] = nil
+                        activeFiles[result.index] = nil
                         switch result.outcome {
                         case .saved(let local): record(local, for: pending[result.index]); completed += 1
                         case .failed(let message): failures.append(message); completed += 1
@@ -367,33 +434,37 @@ final class ConnectionDownloads: ObservableObject {
                             group.cancelAll()
                         } else if nextIndex < pending.count {
                             let index = nextIndex, item = pending[index]
-                            if group.addTaskUnlessCancelled(operation: { [repository] in
-                                await Self.transfer(item, index: index, connection: connection, provider: provider,
-                                                    repository: repository, progress: progress)
+                            if group.addTaskUnlessCancelled(operation: { [self] in
+                                await transfer(item, index: index, batchID: batchID, connection: connection,
+                                               provider: provider, progress: progress)
                             }) {
-                                activeNames[index] = item.file.name
+                                activeFiles[index] = ActiveFile(name: item.file.name)
                                 nextIndex += 1
                             }
                         }
-                        publishActiveNames()
                     }
                 }
                 // Drain all children before releasing the library lease, including on cancellation.
                 try Task.checkCancellation()
                 if stopped { throw CancellationError() }
-                summary = L10n.text("\(savedCount) files ready locally. \(failures.count) errors. Edit on Home, or manage and delete in Connections → Local music folder.", "\(savedCount) 个文件已就绪，\(failures.count) 项失败。可在首页编辑，或前往“连接”→“本机音乐文件夹”管理和删除。")
+                outcome = failures.isEmpty ? .completed : .failed
+                summary = L10n.text("\(savedCount) \(savedCount == 1 ? "file" : "files") ready locally.", "\(savedCount) 个文件已就绪。")
+                if !failures.isEmpty {
+                    summary? += L10n.text(" \(failures.count) failed. Retry the selection to finish.", "\(failures.count) 项失败。可重试所选项目。")
+                }
             } catch is CancellationError {
-                summary = L10n.text("Cancelled. Completed downloads were kept; select the same items to retry the rest.", "已取消。完成的文件已保留，重新选择相同项目可重试其余文件。")
+                outcome = .cancelled
+                summary = L10n.text("Cancelled. Completed downloads were kept. Retry the selection to finish.", "已取消，已完成的文件已保留。可重试所选项目。")
             } catch {
                 failures.append(error.localizedDescription)
                 summary = L10n.text("Download stopped. Completed files were kept.", "下载已停止，已完成的文件已保留。")
             }
         }
+        return batchID
     }
 
-    nonisolated private static func transfer(_ item: DownloadItem, index: Int, connection: RemoteConnection,
-                                             provider: any RemoteFileProvider, repository: LocalDownloadRepository,
-                                             progress: DownloadProgressBuffer) async -> DownloadResult {
+    nonisolated private func transfer(_ item: DownloadItem, index: Int, batchID: UUID, connection: RemoteConnection,
+                                      provider: any RemoteFileProvider, progress: DownloadProgressBuffer) async -> DownloadResult {
         let file = item.file
         let temporary = FileManager.default.temporaryDirectory
             .appendingPathComponent("MusTag-download-" + UUID().uuidString)
@@ -410,6 +481,7 @@ final class ConnectionDownloads: ObservableObject {
             }
             let size = try temporary.resourceValues(forKeys: [.fileSizeKey]).fileSize.map(Int64.init)
             progress.finish(index: index, completedBytes: size)
+            await beginVerification(index: index, batchID: batchID, progress: progress)
             try Task.checkCancellation()
             let local = try await repository.accept(temporary, connection: connection, file: file,
                                                     relativeComponents: item.relativePath)
@@ -422,9 +494,10 @@ final class ConnectionDownloads: ObservableObject {
         }
     }
 
-    private func publishActiveNames() {
-        activeCount = activeNames.count
-        currentName = activeNames.sorted { $0.key < $1.key }.map(\.value).joined(separator: "\n")
+    private func beginVerification(index: Int, batchID: UUID, progress: DownloadProgressBuffer) {
+        guard runningBatchID == batchID else { return }
+        activeFiles[index]?.isVerifying = true
+        publishProgress(progress)
     }
 
     private func publishProgress(_ progress: DownloadProgressBuffer) {
@@ -443,7 +516,7 @@ final class ConnectionDownloads: ObservableObject {
             guard visited.insert(entry.id).inserted else { continue }
             if let reason = entry.unavailableReason { failures.append(entry.name + ": " + reason); continue }
             if entry.isDirectory {
-                currentName = entry.name
+                scanningName = entry.name
                 do {
                     let children = try await provider.listDirectory(path: entry.id)
                     try await collect(children, names: names + [entry.name], provider: provider, visited: &visited, files: &files)

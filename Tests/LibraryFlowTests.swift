@@ -147,6 +147,7 @@ final class LibraryFlowTests: XCTestCase {
         let model = AppModel(fileStore: store)
 
         model.enqueueLocalImports([downloaded])
+        XCTAssertTrue(model.isImportingLocalFiles)
         XCTAssertFalse(model.isWorking, "A local download must wait for the existing library to be restored")
         XCTAssertTrue(model.documents.isEmpty)
         await model.load()
@@ -157,6 +158,7 @@ final class LibraryFlowTests: XCTestCase {
         XCTAssertFalse(model.isWorking)
         XCTAssertTrue(model.documents.isEmpty)
         XCTAssertEqual(try Data(contentsOf: index), unreadableIndex)
+        XCTAssertTrue(model.isImportingLocalFiles)
 
         try validIndex.write(to: index, options: .atomic)
         await model.load()
@@ -165,6 +167,7 @@ final class LibraryFlowTests: XCTestCase {
         XCTAssertEqual(model.libraryLoadState, .ready)
         XCTAssertNil(model.notice)
         XCTAssertEqual(Set(model.documents.map(\.fileName)), [song.lastPathComponent, downloaded.lastPathComponent])
+        XCTAssertFalse(model.isImportingLocalFiles)
         XCTAssertEqual(model.document(document.id)?.draft, document.draft)
         let restored = try await store.loadLibrary()
         XCTAssertEqual(Set(restored.documents.map(\.id)), Set(model.documents.map(\.id)))
@@ -497,17 +500,23 @@ final class LibraryFlowTests: XCTestCase {
         var importBatches: [Set<URL>] = []
         let observer = NotificationCenter.default.publisher(for: .musTagLocalFilesAdded).sink { notification in
             guard let urls = notification.userInfo?["urls"] as? [URL] else { return }
+            guard let batchID = notification.userInfo?["batchID"] as? UUID else { return XCTFail("Missing download batch ID") }
             importBatches.append(Set(urls))
-            model.enqueueLocalImports(urls)
+            model.enqueueLocalImports(urls, downloadBatchID: batchID)
+            XCTAssertTrue(model.isImportingLocalFiles)
+            XCTAssertTrue(model.isImportingDownload(batchID))
         }
         defer { observer.cancel() }
         func download(_ entries: [RemoteFile], under names: [String]) async throws {
-            downloads.start(connection: connection, provider: provider, entries: entries, parentNames: names)
+            let id = try XCTUnwrap(downloads.start(connection: connection, provider: provider, entries: entries, parentNames: names))
             let deadline = Date().addingTimeInterval(5)
             while downloads.isRunning, Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
             XCTAssertFalse(downloads.isRunning)
             XCTAssertTrue(downloads.failures.isEmpty)
             try await waitUntilIdle(model)
+            XCTAssertFalse(model.isImportingLocalFiles)
+            XCTAssertFalse(model.isImportingDownload(id))
+            XCTAssertEqual(downloads.completedBatch?.id, id)
         }
 
         // Start with loose files, including a track that will be selected again via its album.
@@ -915,17 +924,44 @@ final class LibraryFlowTests: XCTestCase {
 
         // Model the delayed notification from a completed transfer while its
         // deletion confirmation is still open.
+        XCTAssertFalse(model.isImportingLocalFiles)
         model.enqueueLocalImports([download])
+        XCTAssertTrue(model.isImportingLocalFiles)
         XCTAssertEqual(model.documents.count, 1)
         model.confirmDeletion()
         try await waitUntilIdle(model)
 
+        XCTAssertFalse(model.isImportingLocalFiles)
         XCTAssertTrue(model.documents.isEmpty)
         XCTAssertTrue(model.folders.isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: download.path))
         let reloaded = await loadedModel()
         XCTAssertTrue(reloaded.documents.isEmpty)
         XCTAssertTrue(reloaded.folders.isEmpty)
+    }
+
+    @MainActor
+    func testQueuedImportsStayActiveThroughBothWritesAndResetIfBeginIsBlocked() async throws {
+        let model = await loadedModel()
+        let one = try audio("One", in: root)
+        let two = try audio("Two", in: root)
+        var states: [Bool] = []
+        let observation = model.$isImportingLocalFiles.removeDuplicates().sink { states.append($0) }
+        defer { observation.cancel() }
+        model.enqueueLocalImports([one])
+        model.enqueueLocalImports([two])
+        try await waitUntilIdle(model)
+        XCTAssertEqual(states, [false, true, false])
+        XCTAssertEqual(model.documents.count, 2)
+
+        let deletion = try LocalLibraryAccess.shared.acquire(model.localLibraryDirectory, deleting: true)
+        defer { deletion.release() }
+        let batchID = UUID()
+        model.enqueueLocalImports([one], downloadBatchID: batchID)
+        XCTAssertFalse(model.isWorking)
+        XCTAssertFalse(model.isImportingLocalFiles)
+        XCTAssertFalse(model.isImportingDownload(batchID))
+        XCTAssertNotNil(model.notice)
     }
 
     @MainActor

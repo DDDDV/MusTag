@@ -170,6 +170,58 @@ final class RemoteFileProviderTests: XCTestCase {
         await provider.disconnect()
     }
 
+    func testDAVCommitPreservesDestinationCreatedDuringTransfer() async throws {
+        let server = try await RemoteProtocolTestServer.start(mode: .http, heldDownloadCount: 1)
+        defer { server.stop() }
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let provider = try makeProvider(kind: .webDAV, server: server)
+        let target = directory.appendingPathComponent("track.mp3")
+        let file = remoteFile("track.mp3")
+        let operation = Task {
+            try await provider.download(file, to: target) { _, _ in }
+        }
+        await fulfillment(of: [server.downloadStarted], timeout: 5)
+        let edited = Data("Existing local edits".utf8)
+        try edited.write(to: target)
+        server.releaseDownloads()
+        do { try await operation.value; XCTFail("A competing local file must win") }
+        catch { XCTAssertEqual((error as NSError).code, CocoaError.fileWriteFileExists.rawValue) }
+        XCTAssertEqual(try Data(contentsOf: target), edited)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), ["track.mp3"])
+        await provider.disconnect()
+    }
+
+    func testDAVRejectsListingSizeMismatchEvenWithValidContentLength() async throws {
+        let server = try await RemoteProtocolTestServer.start(mode: .http)
+        defer { server.stop() }
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let provider = try makeProvider(kind: .webDAV, server: server)
+        let wrongSize = RemoteFile(id: "/track.mp3", name: "track.mp3", isDirectory: false, size: 1)
+        do {
+            try await provider.download(wrongSize, to: directory.appendingPathComponent("wrong.mp3")) { _, _ in }
+            XCTFail("A successful HTTP response must also match the listed size")
+        } catch { XCTAssertEqual(error as? RemoteTransportError, .invalidResponse) }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [])
+        await provider.disconnect()
+    }
+
+    func testHTTPCommitMovesSameVolumeFileWithoutCopying() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let temporary = directory.appendingPathComponent("temporary")
+        let target = directory.appendingPathComponent("download")
+        try RemoteProtocolTestServer.audio.write(to: temporary)
+        func inode(_ url: URL) throws -> NSNumber {
+            try XCTUnwrap(FileManager.default.attributesOfItem(atPath: url.path)[.systemFileNumber] as? NSNumber)
+        }
+        let original = try inode(temporary)
+        try RemoteDownloadStage.commitDownloadedFile(temporary, to: target, byteCount: Int64(RemoteProtocolTestServer.audio.count))
+        XCTAssertEqual(try inode(target), original)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: temporary.path))
+    }
+
     func testDAVTaskCancellationAndDisconnectCloseStalledDownloads() async throws {
         for cancelTask in [true, false] {
             let server = try await RemoteProtocolTestServer.start(mode: .httpStall)

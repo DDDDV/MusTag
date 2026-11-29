@@ -20,7 +20,7 @@ final class ConnectionDownloadTests: XCTestCase {
     func testAllNewFormatsPassDownloadedFileValidation() async throws {
         let repository = repository()
         let connection = connection()
-        for ext in ["wav", "aif", "ogg", "opus", "wv", "ape", "dsf"] {
+        for ext in ["mp3", "flac", "m4a", "wav", "aif", "ogg", "opus", "wv", "ape", "dsf"] {
             let asset = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "sample", withExtension: ext == "aif" ? "aiff" : ext, subdirectory: "Fixtures"))
             let file = RemoteFile(id: ext, name: "Music." + ext, isDirectory: false)
             let staged = root.appendingPathComponent(file.name)
@@ -306,6 +306,9 @@ final class ConnectionDownloadTests: XCTestCase {
         XCTAssertEqual(downloads.total, 2)
         XCTAssertEqual(downloads.completed, 2)
         XCTAssertEqual(downloads.failures.count, 3)
+        XCTAssertEqual(downloads.completedBatch?.outcome, .failed)
+        XCTAssertEqual(downloads.completedBatch?.savedCount, 1)
+        XCTAssertEqual(downloads.completedBatch?.clearsSelection, false)
         XCTAssertTrue(downloads.failures.contains { $0.contains("Unavailable.flac") })
         XCTAssertTrue(downloads.failures.contains { $0.contains("Inaccessible") })
         XCTAssertTrue(downloads.failures.contains { $0.contains("Broken.mp3") })
@@ -318,6 +321,113 @@ final class ConnectionDownloadTests: XCTestCase {
         XCTAssertEqual(stages.count, 2)
         XCTAssertTrue(stages.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
         XCTAssertEqual(try audioFiles(in: library), [local])
+    }
+
+    @MainActor
+    func testFileReplacedAfterValidationCannotBeCommitted() async throws {
+        let bytes = try Data(contentsOf: fixture())
+        let staged = try stage(bytes)
+        let other = try stage(bytes)
+        let repository = LocalDownloadRepository(libraryDirectory: library, stateDirectory: state) { url in
+            let metadata = try NativeMetadataCodec.readMetadata(fromValidatedFile: url)
+            try FileManager.default.removeItem(at: url)
+            try FileManager.default.createSymbolicLink(at: url, withDestinationURL: other)
+            return metadata
+        }
+        let file = RemoteFile(id: "one", name: "One.mp3", isDirectory: false)
+        do {
+            _ = try await repository.accept(staged, connection: connection(), file: file, relativeComponents: [file.name])
+            XCTFail("Commit must recheck the validated file identity")
+        } catch { }
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: staged.path), other.path)
+        XCTAssertTrue(try audioFiles(in: library).isEmpty)
+        XCTAssertEqual(try Data(contentsOf: other), bytes)
+    }
+
+    @MainActor
+    func testEmptyFolderAndFailedListingProduceDistinctBatchResults() async throws {
+        let downloads = ConnectionDownloads(repository: repository())
+        let folder = RemoteFile(id: "folder", name: "Folder", isDirectory: true)
+        for listed in [true, false] {
+            let provider = ConnectionDownloadTestProvider(bytes: Data(), directory: listed ? [folder.id: []] : [:])
+            let id = try XCTUnwrap(downloads.start(connection: connection(), provider: provider, entries: [folder], parentNames: []))
+            try await waitForCompletion(downloads)
+            XCTAssertEqual(downloads.completedBatch, .init(id: id, outcome: listed ? .noSupportedAudio : .failed, savedCount: 0))
+            XCTAssertEqual(downloads.completedBatch?.clearsSelection, listed)
+        }
+    }
+
+    @MainActor
+    func testConcurrentVerificationPublishesMixedAndLocalOnlyPhases() async throws {
+        let bytes = try Data(contentsOf: fixture())
+        let size = Int64(bytes.count)
+        let gate = MetadataReadGate()
+        defer { gate.release() }
+        let repository = LocalDownloadRepository(libraryDirectory: library, stateDirectory: state) { try gate.read($0) }
+        let downloads = ConnectionDownloads(repository: repository)
+        let provider = ControlledDownloadProvider(bytes: bytes)
+        let files = ["one", "two"].map { RemoteFile(id: $0, name: $0 + ".mp3", isDirectory: false, size: size) }
+        let id = try XCTUnwrap(downloads.start(connection: connection(), provider: provider, entries: files, parentNames: []))
+        try await waitUntil("Both network transfers start") { await provider.startedIDs.count == 2 }
+        XCTAssertEqual(downloads.downloadingCount, 2)
+        XCTAssertEqual(downloads.verifyingCount, 0)
+
+        await provider.release("one")
+        try await waitUntil("First file reaches metadata validation") { gate.readers == 1 }
+        XCTAssertEqual(downloads.downloadingCount, 1)
+        XCTAssertEqual(downloads.verifyingCount, 1)
+        await provider.release("two")
+        try await waitUntil("Both files must enter validation before either returns") { gate.readers == 2 }
+        XCTAssertEqual(downloads.downloadingCount, 0)
+        XCTAssertEqual(downloads.verifyingCount, 2)
+        XCTAssertEqual(downloads.activeCount, 2)
+        XCTAssertEqual(downloads.completed, 0)
+        XCTAssertEqual(downloads.receivedBytes, 2 * size)
+
+        gate.release()
+        try await waitForCompletion(downloads)
+        XCTAssertEqual(downloads.verifyingCount, 0)
+        XCTAssertEqual(downloads.completed, 2)
+        XCTAssertEqual(downloads.completedBatch, .init(id: id, outcome: .completed, savedCount: 2))
+        XCTAssertEqual(downloads.completedBatch?.clearsSelection, true)
+    }
+
+    @MainActor
+    func testCancellationDuringVerificationPreventsCommitAndDrainsLease() async throws {
+        let gate = MetadataReadGate()
+        defer { gate.release() }
+        let repository = LocalDownloadRepository(libraryDirectory: library, stateDirectory: state) { try gate.read($0) }
+        let downloads = ConnectionDownloads(repository: repository)
+        let provider = ConnectionDownloadTestProvider(bytes: try Data(contentsOf: fixture()))
+        let file = RemoteFile(id: "one", name: "One.mp3", isDirectory: false)
+        downloads.start(connection: connection(), provider: provider, entries: [file], parentNames: [])
+        try await waitUntil("Metadata validation starts") { gate.readers == 1 }
+        downloads.cancel()
+        XCTAssertThrowsError(try LocalLibraryAccess.shared.acquire(library, deleting: true))
+        gate.release()
+        try await waitForCompletion(downloads)
+        XCTAssertEqual(downloads.completedBatch?.outcome, .cancelled)
+        XCTAssertEqual(downloads.completedBatch?.savedCount, 0)
+        XCTAssertEqual(downloads.completedBatch?.clearsSelection, false)
+        XCTAssertEqual(downloads.verifyingCount, 0)
+        XCTAssertTrue(try audioFiles(in: library).isEmpty)
+        let stages = await provider.destinations
+        XCTAssertFalse(stages.contains { FileManager.default.fileExists(atPath: $0.path) })
+        try LocalLibraryAccess.shared.acquire(library, deleting: true).release()
+    }
+
+    func testConcurrentAcceptsOfSameRemoteFileOnlyCommitOnce() async throws {
+        let bytes = try Data(contentsOf: fixture())
+        let stages = try [stage(bytes), stage(bytes)]
+        let repository = repository()
+        let connection = connection()
+        let file = RemoteFile(id: "same", name: "Same.mp3", isDirectory: false)
+        async let first = repository.accept(stages[0], connection: connection, file: file, relativeComponents: [file.name])
+        async let second = repository.accept(stages[1], connection: connection, file: file, relativeComponents: [file.name])
+        let (one, two) = try await (first, second)
+        XCTAssertEqual(one, two)
+        XCTAssertEqual(try audioFiles(in: library), [one])
+        XCTAssertEqual(stages.filter { FileManager.default.fileExists(atPath: $0.path) }.count, 1)
     }
 
     @MainActor
@@ -386,6 +496,9 @@ final class ConnectionDownloadTests: XCTestCase {
         XCTAssertEqual(downloads.total, 1)
         XCTAssertEqual(downloads.completed, 0)
         XCTAssertEqual(downloads.receivedBytes, 100, "Old batches cannot publish into the new batch")
+        XCTAssertEqual(downloads.verifyingCount, 0)
+        XCTAssertEqual(downloads.downloadingCount, 1)
+        XCTAssertNil(downloads.completedBatch)
         XCTAssertEqual(downloads.expectedBytes, size)
         await nextProvider.release("next")
         try await waitForCompletion(downloads)
@@ -705,6 +818,32 @@ final class ConnectionDownloadTests: XCTestCase {
         }
         XCTFail(message)
         throw MusTagError.message(message)
+    }
+}
+
+/// Hold the synchronous metadata reads so overlap is observable independently of file size or disk speed.
+private final class MetadataReadGate: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var count = 0
+    private var released = false
+    var readers: Int { condition.withLock { count } }
+
+    func read(_ url: URL) throws -> AudioSnapshot {
+        try condition.withLock {
+            count += 1
+            let deadline = Date().addingTimeInterval(8)
+            while !released {
+                guard condition.wait(until: deadline) else { throw URLError(.timedOut) }
+            }
+        }
+        return try NativeMetadataCodec.readMetadata(fromValidatedFile: url)
+    }
+
+    func release() {
+        condition.withLock {
+            released = true
+            condition.broadcast()
+        }
     }
 }
 

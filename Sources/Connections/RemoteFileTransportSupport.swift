@@ -53,9 +53,16 @@ final class RemoteDownloadStage {
     let url: URL
     let handle: FileHandle
     private let destination: URL
-    init(destination: URL) throws {
+
+    static func checkDestination(_ destination: URL) throws {
         guard destination.isFileURL else { throw RemoteTransportError.invalidPath }
-        guard !FileManager.default.fileExists(atPath: destination.path) else { throw CocoaError(.fileWriteFileExists) }
+        if (try? FileManager.default.attributesOfItem(atPath: destination.path)) != nil {
+            throw CocoaError(.fileWriteFileExists)
+        }
+    }
+
+    init(destination: URL) throws {
+        try Self.checkDestination(destination)
         self.destination = destination
         url = destination.deletingLastPathComponent().appendingPathComponent(".mustag-download-\(UUID().uuidString)")
         guard FileManager.default.createFile(atPath: url.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
@@ -63,12 +70,46 @@ final class RemoteDownloadStage {
         catch { try? FileManager.default.removeItem(at: url); throw error }
     }
     deinit { try? handle.close(); try? FileManager.default.removeItem(at: url) }
-    func finish() throws {
-        try Task.checkCancellation()
+    func finish(checkCancellation: () throws -> Void = Task.checkCancellation) throws {
+        try checkCancellation()
         try handle.synchronize()
         try handle.close()
+        try checkCancellation()
         // moveItem refuses to overwrite a destination that appeared during the transfer.
         try FileManager.default.moveItem(at: url, to: destination)
+    }
+
+    /// URLSession has already written the file. Only a cross-volume transfer needs a staging copy.
+    static func commitDownloadedFile(_ temporary: URL, to destination: URL, byteCount: Int64,
+                                     checkCancellation: () throws -> Void = Task.checkCancellation) throws {
+        try checkDestination(destination)
+        let manager = FileManager.default
+        let sourceVolume = try temporary.resourceValues(forKeys: [.volumeIdentifierKey]).volumeIdentifier
+        let destinationVolume = try destination.deletingLastPathComponent()
+            .resourceValues(forKeys: [.volumeIdentifierKey]).volumeIdentifier
+        try checkCancellation()
+        // FileManager can perform a synchronous copy itself across volumes. Use
+        // our cancellable staging copy in that case and publish only the finished file.
+        if sourceVolume?.isEqual(destinationVolume) != false {
+            do {
+                try manager.moveItem(at: temporary, to: destination)
+                return
+            } catch let error as NSError {
+                let cause = error.userInfo[NSUnderlyingErrorKey] as? NSError ?? error
+                guard cause.domain == NSPOSIXErrorDomain, cause.code == Int(EXDEV) else { throw error }
+            }
+        }
+        let stage = try RemoteDownloadStage(destination: destination)
+        let input = try FileHandle(forReadingFrom: temporary)
+        defer { try? input.close() }
+        var copied: Int64 = 0
+        while let chunk = try input.read(upToCount: 256 * 1024), !chunk.isEmpty {
+            try checkCancellation()
+            try stage.handle.write(contentsOf: chunk)
+            copied += Int64(chunk.count)
+        }
+        guard copied == byteCount else { throw RemoteTransportError.invalidResponse }
+        try stage.finish(checkCancellation: checkCancellation)
     }
 }
 

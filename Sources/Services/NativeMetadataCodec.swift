@@ -3,6 +3,10 @@ import Foundation
 struct NativeMetadataCodec: AudioMetadataCodec {
     func read(from url: URL) throws -> AudioSnapshot {
         try NativeAudio.validateContainer(url: url)
+        return try Self.readMetadata(fromValidatedFile: url)
+    }
+
+    static func readMetadata(fromValidatedFile url: URL) throws -> AudioSnapshot {
         let raw = try MTTagBridge.read(url: url)
         let tags = raw["tags"] as? [String: String] ?? [:]
         let image = raw["artwork"] as? [String: Any]

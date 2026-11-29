@@ -69,7 +69,7 @@ final class WebDAVFileProvider: RemoteFileProvider, @unchecked Sendable {
     func download(_ file: RemoteFile, to destination: URL,
                   progress: @escaping @Sendable (Int64, Int64?) -> Void) async throws {
         guard !file.isDirectory else { throw RemoteTransportError.invalidPath }
-        let stage = try RemoteDownloadStage(destination: destination)
+        try RemoteDownloadStage.checkDestination(destination)
         var request = URLRequest(url: try url(for: file.id))
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         progress(0, file.size)
@@ -81,17 +81,15 @@ final class WebDAVFileProvider: RemoteFileProvider, @unchecked Sendable {
         defer { try? FileManager.default.removeItem(at: temporary) }
         try Self.validate(response)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw RemoteTransportError.invalidResponse }
-        let input = try FileHandle(forReadingFrom: temporary)
-        defer { try? input.close() }
-        var received: Int64 = 0
-        while let data = try input.read(upToCount: 256 * 1024), !data.isEmpty {
-            try Task.checkCancellation()
-            try stage.handle.write(contentsOf: data)
-            received += Int64(data.count)
+        let values = try temporary.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
+        guard values.isRegularFile == true, values.isSymbolicLink == false, let received = values.fileSize.map(Int64.init),
+              file.size.map({ $0 == received }) ?? true,
+              response.expectedContentLength < 0 || response.expectedContentLength == received else {
+            throw RemoteTransportError.invalidResponse
         }
         let total = response.expectedContentLength >= 0 ? response.expectedContentLength : file.size
-        if let total, received != total { throw RemoteTransportError.invalidResponse }
-        try stage.finish()
+        try RemoteDownloadStage.commitDownloadedFile(temporary, to: destination, byteCount: received,
+                                                    checkCancellation: transfer.checkCancellation)
         progress(received, total)
     }
 
@@ -220,6 +218,11 @@ private final class WebDAVDownloadOperation: WebDAVSessionDelegate, @unchecked S
         let task = downloadTask; let session = activeSession
         lock.unlock()
         task?.cancel(); session?.invalidateAndCancel()
+    }
+
+    func checkCancellation() throws {
+        try Task.checkCancellation()
+        if lock.withLock({ cancelled }) { throw CancellationError() }
     }
 
     override func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
