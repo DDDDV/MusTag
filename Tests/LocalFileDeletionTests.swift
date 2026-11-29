@@ -60,8 +60,8 @@ final class LocalFileDeletionTests: XCTestCase {
     }
 
     func testDeletesNestedConnectionTreeAndEmptyFolder() async throws {
-        let connection = music.appendingPathComponent("Connections/WebDAV-AAE04626", isDirectory: true)
-        let song = try file("Connections/WebDAV-AAE04626/files/mp3/track.mp3")
+        let connection = music.appendingPathComponent("Connections/WebDAV", isDirectory: true)
+        let song = try file("Connections/WebDAV/files/mp3/track.mp3")
         let empty = music.appendingPathComponent("Empty", isDirectory: true)
         try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
         let store = store()
@@ -76,6 +76,35 @@ final class LocalFileDeletionTests: XCTestCase {
         XCTAssertFalse(exists(connection))
         XCTAssertFalse(exists(empty))
         XCTAssertTrue(exists(connection.deletingLastPathComponent()))
+    }
+
+    func testDeletingConnectionDirectoriesReleasesNamesForRedownload() async throws {
+        let repository = LocalDownloadRepository(libraryDirectory: music, stateDirectory: state)
+        let first = RemoteConnection(kind: .feiniu, name: "飞牛音乐", address: "", username: "")
+        var second = first
+        second.id = UUID()
+        let track = RemoteFile(id: "song", name: "Song.mp3", isDirectory: false)
+        let base = try await repository.sourceDirectory(first)
+        let local = try await repository.accept(audio("first.mp3"), connection: second, file: track,
+                                                relativeComponents: [track.name])
+        let numbered = local.deletingLastPathComponent()
+        XCTAssertEqual(base.lastPathComponent, "飞牛音乐")
+        XCTAssertEqual(numbered.lastPathComponent, "飞牛音乐 (2)")
+
+        let store = store()
+        let firstPlan = try await store.prepareDeletion(urls: [base])
+        let firstResult = try await store.deleteLocalFiles(firstPlan)
+        XCTAssertTrue(firstResult.failures.isEmpty)
+        let kept = try await repository.sourceDirectory(second)
+        XCTAssertEqual(kept, numbered)
+
+        let secondPlan = try await store.prepareDeletion(urls: [numbered])
+        let secondResult = try await store.deleteLocalFiles(secondPlan)
+        XCTAssertTrue(secondResult.failures.isEmpty)
+        let redownloaded = try await repository.accept(audio("retry.mp3"), connection: second, file: track,
+                                                       relativeComponents: [track.name])
+        XCTAssertEqual(redownloaded, base.appendingPathComponent(track.name))
+        XCTAssertFalse(exists(numbered))
     }
 
     func testCoordinatedFileLocationAcceptsDirectoryHintsAndSystemAliases() throws {
@@ -133,8 +162,9 @@ final class LocalFileDeletionTests: XCTestCase {
         try await store.persistLibrary(AudioLibrary(documents: imported.documents, folders: imported.folders))
         let parent = try XCTUnwrap(imported.folders.first { $0.name == "Album" })
         let song = try XCTUnwrap(imported.documents.first)
-        try json(["remote-one": song.libraryRelativePath!, "remote-two": song.libraryRelativePath!, "keep": "Other/song.mp3"],
-                 to: state.appendingPathComponent("downloads.json"))
+        let downloadsURL = state.appendingPathComponent(DownloadManifest.filename)
+        try json(DownloadManifest(files: ["remote-one": song.libraryRelativePath!, "remote-two": song.libraryRelativePath!,
+                                          "keep": "Other/song.mp3"]), to: downloadsURL)
 
         let plan = try await store.prepareDeletion(urls: [parent.url])
         let result = try await store.deleteLocalFiles(plan)
@@ -142,8 +172,8 @@ final class LocalFileDeletionTests: XCTestCase {
         XCTAssertTrue(result.failures.isEmpty)
         XCTAssertTrue(result.library.documents.isEmpty)
         XCTAssertTrue(result.library.folders.isEmpty)
-        let downloads = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: state.appendingPathComponent("downloads.json")))
-        XCTAssertEqual(downloads, ["keep": "Other/song.mp3"])
+        let downloads = try JSONDecoder().decode(DownloadManifest.self, from: Data(contentsOf: downloadsURL))
+        XCTAssertEqual(downloads.files, ["keep": "Other/song.mp3"])
         let locations = try JSONDecoder().decode([String: [String: String]].self, from: Data(contentsOf: state.appendingPathComponent("imports.json")))
         XCTAssertTrue(locations["files"]?.isEmpty == true)
         XCTAssertTrue(locations["folders"]?.isEmpty == true)
@@ -320,7 +350,7 @@ final class LocalFileDeletionTests: XCTestCase {
         let song = try file("song.mp3")
         let store = store()
         let plan = try await store.prepareDeletion(urls: [song])
-        try Data("broken index".utf8).write(to: state.appendingPathComponent("downloads.json"))
+        try Data("broken index".utf8).write(to: state.appendingPathComponent(DownloadManifest.filename))
 
         do {
             _ = try await store.deleteLocalFiles(plan)

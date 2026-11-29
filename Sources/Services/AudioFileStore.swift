@@ -43,6 +43,7 @@ actor AudioFileStore {
     private var stagingDirectory: URL { storageDirectory.appendingPathComponent("Staging", isDirectory: true) }
     private var importsURL: URL { storageDirectory.appendingPathComponent("imports.json") }
     private var deletionURL: URL { storageDirectory.appendingPathComponent("pending-deletion.json") }
+    private var downloadsURL: URL { storageDirectory.appendingPathComponent(DownloadManifest.filename) }
 
     private struct ImportLocations: Codable {
         var files: [String: String] = [:]
@@ -761,12 +762,13 @@ actor AudioFileStore {
         }
         locations.files = locations.files.filter { !wasDeleted($0.value) }
         locations.folders = locations.folders.filter { !wasDeleted($0.value) }
-        downloads = downloads.filter { !wasDeleted($0.value) }
+        downloads.files = downloads.files.filter { !wasDeleted($0.value) }
+        downloads.directories = downloads.directories.filter { !wasDeleted("Connections/" + $0.value) }
         // The intent remains durable until every index is updated. Replaying
         // absent files after a crash is safe and completes these writes.
         try writeLibrary(library)
         try writeJSON(locations, to: importsURL)
-        try writeJSON(downloads, to: storageDirectory.appendingPathComponent("downloads.json"))
+        try writeJSON(downloads, to: downloadsURL)
         try manager.removeItem(at: deletionURL)
         collectUnusedArtwork(in: library)
         return LocalDeletionResult(library: library, deletedPaths: deleted,
@@ -780,11 +782,10 @@ actor AudioFileStore {
         return try JSONDecoder().decode(ImportLocations.self, from: Data(contentsOf: importsURL))
     }
 
-    private func readDownloadLocations() throws -> [String: String] {
-        let url = storageDirectory.appendingPathComponent("downloads.json")
-        guard manager.fileExists(atPath: url.path) else { return [:] }
-        _ = try validatedOwnedURL(url, root: storageDirectory, requireRegularFile: true)
-        return try JSONDecoder().decode([String: String].self, from: Data(contentsOf: url))
+    private func readDownloadLocations() throws -> DownloadManifest {
+        guard manager.fileExists(atPath: downloadsURL.path) else { return DownloadManifest() }
+        _ = try validatedOwnedURL(downloadsURL, root: storageDirectory, requireRegularFile: true)
+        return try JSONDecoder().decode(DownloadManifest.self, from: Data(contentsOf: downloadsURL))
     }
 
     private func localRecordPath(_ url: URL, relativePath: String?) -> String? {

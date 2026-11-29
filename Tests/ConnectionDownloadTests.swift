@@ -59,7 +59,7 @@ final class ConnectionDownloadTests: XCTestCase {
         XCTAssertEqual(try audioFiles(in: library), [local])
         // The owner of a download's staging file cleans up a duplicate download.
         XCTAssertTrue(FileManager.default.fileExists(atPath: retry.path))
-        let manifest = try String(contentsOf: state.appendingPathComponent("downloads.json"), encoding: .utf8)
+        let manifest = try String(contentsOf: state.appendingPathComponent(DownloadManifest.filename), encoding: .utf8)
         XCTAssertFalse(manifest.contains(connection.address))
         XCTAssertFalse(manifest.contains(connection.username))
         XCTAssertFalse(manifest.contains(file.id))
@@ -82,9 +82,9 @@ final class ConnectionDownloadTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: local.path))
         let existing = try await repository.existingFile(connection: connection, file: file)
         XCTAssertNil(existing, "The live repository must not reuse a deleted download")
-        let manifest = try JSONDecoder().decode([String: String].self,
-                                               from: Data(contentsOf: state.appendingPathComponent("downloads.json")))
-        XCTAssertTrue(manifest.isEmpty)
+        let manifest = try readManifest()
+        XCTAssertTrue(manifest.files.isEmpty)
+        XCTAssertEqual(manifest.directories[connection.id.uuidString], connection.name)
 
         let redownloaded = try await repository.accept(stage(original), connection: connection, file: file,
                                                        relativeComponents: ["Album", file.name])
@@ -113,10 +113,9 @@ final class ConnectionDownloadTests: XCTestCase {
         let keptURL = try await otherRepository.accept(stage(original), connection: connection, file: kept,
                                                        relativeComponents: ["Kept Album", kept.name])
 
-        let manifest = try JSONDecoder().decode([String: String].self,
-                                               from: Data(contentsOf: state.appendingPathComponent("downloads.json")))
-        XCTAssertEqual(manifest.count, 1, "A cached manifest must not rewrite the deleted entry")
-        XCTAssertFalse(manifest.values.contains { $0.contains("Deleted Album") })
+        let manifest = try readManifest()
+        XCTAssertEqual(manifest.files.count, 1, "A cached manifest must not rewrite the deleted entry")
+        XCTAssertFalse(manifest.files.values.contains { $0.contains("Deleted Album") })
         let available = try await firstRepository.existingFile(connection: connection, file: kept)
         XCTAssertEqual(available, keptURL, "Repositories must observe each other's latest accepted files")
         XCTAssertEqual(try audioFiles(in: library), [keptURL])
@@ -151,9 +150,34 @@ final class ConnectionDownloadTests: XCTestCase {
         let file = RemoteFile(id: "/same", name: "Song.mp3", isDirectory: false, size: Int64(original.count))
         let firstURL = try await repository.accept(stage(original), connection: first, file: file, relativeComponents: [file.name])
         let secondURL = try await repository.accept(stage(original), connection: second, file: file, relativeComponents: [file.name])
-        XCTAssertNotEqual(firstURL, secondURL)
+        let parent = library.appendingPathComponent("Connections", isDirectory: true)
+        XCTAssertEqual(firstURL, parent.appendingPathComponent("Test Server/Song.mp3"))
+        XCTAssertEqual(secondURL, parent.appendingPathComponent("Test Server (2)/Song.mp3"))
+        var renamed = second
+        renamed.name = "Renamed"
+        let newFile = RemoteFile(id: "/new", name: "New.mp3", isDirectory: false)
+        let reopened = self.repository()
+        let newURL = try await reopened.accept(stage(original), connection: renamed, file: newFile, relativeComponents: [newFile.name])
+        XCTAssertEqual(newURL.deletingLastPathComponent(), secondURL.deletingLastPathComponent())
         XCTAssertEqual(try Data(contentsOf: firstURL), original)
         XCTAssertEqual(try Data(contentsOf: secondURL), original)
+    }
+
+    func testConcurrentRepositoriesReserveDistinctSanitizedDirectoryNames() async throws {
+        let connections = (0..<3).map { _ in
+            RemoteConnection(kind: .feiniu, name: "音乐/收藏", address: "", username: "")
+        }
+        let names = try await withThrowingTaskGroup(of: String.self) { group in
+            for connection in connections {
+                let repository = repository()
+                group.addTask { try await repository.sourceDirectory(connection).lastPathComponent }
+            }
+            var names = Set<String>()
+            for try await name in group { names.insert(name) }
+            return names
+        }
+        XCTAssertEqual(names, ["音乐_收藏", "音乐_收藏 (2)", "音乐_收藏 (3)"])
+        XCTAssertEqual(try readManifest().directories.count, connections.count)
     }
 
     func testChangingAccountWithinSavedConnectionDoesNotReuseAnotherUsersFile() async throws {
@@ -637,6 +661,10 @@ final class ConnectionDownloadTests: XCTestCase {
         LocalDownloadRepository(libraryDirectory: library, stateDirectory: state)
     }
 
+    private func readManifest() throws -> DownloadManifest {
+        try JSONDecoder().decode(DownloadManifest.self, from: Data(contentsOf: state.appendingPathComponent(DownloadManifest.filename)))
+    }
+
     private func connection() -> RemoteConnection {
         RemoteConnection(kind: .webDAV, name: "Test Server", address: "https://private-server.example/music", username: "private-user")
     }
@@ -764,7 +792,7 @@ private actor ControlledDownloadProvider: RemoteFileProvider {
     }
 }
 
-private actor ConnectionDownloadTestProvider: RemoteFileProvider {
+actor ConnectionDownloadTestProvider: RemoteFileProvider {
     let bytes: Data
     let directory: [String: [RemoteFile]]
     let failures: Set<String>

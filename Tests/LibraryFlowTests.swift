@@ -204,7 +204,7 @@ final class LibraryFlowTests: XCTestCase {
     func test600DownloadedFilesPublishOnceAndKeepMainActorResponsiveOnImportAndRefresh() async throws {
         let state = root.appendingPathComponent("State")
         let store = AudioFileStore(codec: NativeMetadataCodec(), storageDirectory: state)
-        let downloaded = store.libraryDirectory.appendingPathComponent("Connections/Server", isDirectory: true)
+        let downloaded = store.libraryDirectory.appendingPathComponent("Connections/Server/Album", isDirectory: true)
         try FileManager.default.createDirectory(at: downloaded, withIntermediateDirectories: true)
         for index in 0..<600 { _ = try audio("Track-\(index)", in: downloaded) }
         let model = AppModel(fileStore: store)
@@ -475,6 +475,65 @@ final class LibraryFlowTests: XCTestCase {
         XCTAssertEqual(rebased.effectiveOriginalScrapeStatus, .pending)
         XCTAssertEqual(rebased.effectiveScrapeStatus, .failed,
                        "A retained draft must retain the result of its last recognition attempt")
+    }
+
+    @MainActor
+    func testConnectionDownloadsImportOnlySelectedAlbumsAndStandaloneFiles() async throws {
+        let state = root.appendingPathComponent("State")
+        let model = await loadedModel()
+        let repository = LocalDownloadRepository(libraryDirectory: model.localLibraryDirectory, stateDirectory: state)
+        let connection = RemoteConnection(kind: .feiniu, name: "飞牛音乐", address: "", username: "")
+        let downloads = ConnectionDownloads(repository: repository)
+        let album = RemoteFile(id: "album", name: "专辑", isDirectory: true)
+        let disc = RemoteFile(id: "disc", name: "Disc 2", isDirectory: true)
+        let otherAlbum = RemoteFile(id: "other", name: "演出", isDirectory: true)
+        let tracks = (1...4).map { RemoteFile(id: String($0), name: "Track\($0).m4a", isDirectory: false) }
+        let fixture = try audio("Fixture", in: root)
+        let provider = ConnectionDownloadTestProvider(bytes: try Data(contentsOf: fixture),
+            directory: [album.id: [disc], disc.id: [tracks[0]], otherAlbum.id: [tracks[1]]])
+        let parent = try await repository.sourceDirectory(connection).appendingPathComponent("艺术家", isDirectory: true)
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        _ = try audio("Unselected", in: parent)
+        var importBatches: [Set<URL>] = []
+        let observer = NotificationCenter.default.publisher(for: .musTagLocalFilesAdded).sink { notification in
+            guard let urls = notification.userInfo?["urls"] as? [URL] else { return }
+            importBatches.append(Set(urls))
+            model.enqueueLocalImports(urls)
+        }
+        defer { observer.cancel() }
+        func download(_ entries: [RemoteFile], under names: [String]) async throws {
+            downloads.start(connection: connection, provider: provider, entries: entries, parentNames: names)
+            let deadline = Date().addingTimeInterval(5)
+            while downloads.isRunning, Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertFalse(downloads.isRunning)
+            XCTAssertTrue(downloads.failures.isEmpty)
+            try await waitUntilIdle(model)
+        }
+
+        // Start with loose files, including a track that will be selected again via its album.
+        try await download([tracks[0]], under: ["艺术家", album.name, disc.name])
+        try await download([tracks[2], tracks[3]], under: ["艺术家"])
+        XCTAssertTrue(model.folders.isEmpty)
+        XCTAssertEqual(Set(model.standaloneDocuments.map(\.fileName)), Set([tracks[0], tracks[2], tracks[3]].map(\.name)))
+
+        try await download([album, otherAlbum, tracks[2]], under: ["艺术家"])
+        let albumURL = parent.appendingPathComponent(album.name, isDirectory: true)
+        let otherURL = parent.appendingPathComponent(otherAlbum.name, isDirectory: true)
+        XCTAssertEqual(importBatches, [
+            [albumURL.appendingPathComponent("Disc 2/Track1.m4a")],
+            [parent.appendingPathComponent(tracks[2].name), parent.appendingPathComponent(tracks[3].name)],
+            [albumURL, otherURL, parent.appendingPathComponent(tracks[2].name)]
+        ])
+        let reloaded = await loadedModel()
+        XCTAssertEqual(Set(reloaded.folders.map(\.name)), [album.name, otherAlbum.name])
+        for (url, track) in [(albumURL, tracks[0]), (otherURL, tracks[1])] {
+            let folder = try XCTUnwrap(reloaded.folders.first { $0.url == url })
+            let members = reloaded.documents(in: folder)
+            XCTAssertEqual(members.map(\.fileName), [track.name])
+            XCTAssertEqual(members.first?.importFolderIDs, [folder.id])
+        }
+        XCTAssertEqual(Set(reloaded.standaloneDocuments.map(\.fileName)), [tracks[2].name, tracks[3].name])
+        XCTAssertEqual(reloaded.documents.count, tracks.count)
     }
 
     @MainActor
