@@ -37,7 +37,7 @@ final class WiFiImportTests: XCTestCase {
             let bytes = try Data(contentsOf: source)
             let (_, response) = try await session.upload(for: upload, from: bytes)
             XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200, name)
-            XCTAssertEqual(try Data(contentsOf: library.appendingPathComponent("WiFi/" + name)), bytes)
+            XCTAssertEqual(try Data(contentsOf: library.appendingPathComponent("WiFi Transfer/" + name)), bytes)
         }
         XCTAssertEqual(js.evaluateScript("\(pattern).test('video.mp4')")?.toBool(), false)
     }
@@ -104,7 +104,7 @@ final class WiFiImportTests: XCTestCase {
 
     func testWiFiRepositoryCannotEscapeThroughSymlinkedFolder() async throws {
         let bytes = try Data(contentsOf: fixture())
-        let wifi = library.appendingPathComponent("WiFi", isDirectory: true)
+        let wifi = library.appendingPathComponent("WiFi Transfer", isDirectory: true)
         let outside = root.appendingPathComponent("Outside", isDirectory: true)
         try FileManager.default.createDirectory(at: wifi, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
@@ -136,7 +136,7 @@ final class WiFiImportTests: XCTestCase {
         let (_, response) = try await session.data(for: upload)
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
         let local = try XCTUnwrap(running.events.imported.first)
-        XCTAssertEqual(local, library.appendingPathComponent("WiFi/" + relative))
+        XCTAssertEqual(local, library.appendingPathComponent("WiFi Transfer/" + relative))
         XCTAssertEqual(try Data(contentsOf: local), bytes)
         XCTAssertEqual(try Data(contentsOf: source), bytes)
 

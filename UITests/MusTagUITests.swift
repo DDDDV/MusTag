@@ -962,12 +962,6 @@ final class MusTagUITests: XCTestCase {
 
         app.tabBars.buttons["Connections"].tap()
         app.buttons["connectionLocalFolderButton"].tap()
-        let imported = app.buttons["localFileRow_Imported Files"]
-        XCTAssertTrue(imported.waitForExistence(timeout: 5))
-        imported.tap()
-        let importSource = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "localFileRow_")).firstMatch
-        XCTAssertTrue(importSource.waitForExistence(timeout: 5))
-        importSource.tap()
         let localSong = app.descendants(matching: .any).matching(identifier: "localFileRow_UI Test.m4a").firstMatch
         XCTAssertTrue(localSong.waitForExistence(timeout: 5), "Removing a list record must leave the local audio discoverable")
         app.buttons["localFilesSelectButton"].tap()
@@ -983,6 +977,47 @@ final class MusTagUITests: XCTestCase {
         app.tabBars.buttons["Home"].tap()
         XCTAssertTrue(welcome.waitForExistence(timeout: 5))
     }
+
+    #if targetEnvironment(simulator)
+    func testForegroundExternalDeletionUpdatesReviewAndClosesMissingFolderAndEditor() throws {
+        let id = UUID().uuidString
+        let temporary = FileManager.default.temporaryDirectory
+        let state = temporary.appendingPathComponent("MusTagUITests-" + id, isDirectory: true)
+        let library = state.appendingPathComponent("Music", isDirectory: true)
+        app.launchEnvironment["MUSTAG_UI_TEST_LIBRARY_ID"] = id
+        app.launchEnvironment["MUSTAG_UI_TEST_TEMP_DIRECTORY"] = temporary.path
+        defer {
+            app.terminate()
+            try? FileManager.default.removeItem(at: state)
+        }
+        launchWithFolders()
+        editTrack("UI Test.m4a", prefix: "Unsaved ")
+        app.buttons["reviewButton"].tap()
+        XCTAssertTrue(app.buttons["confirmSaveButton"].waitForExistence(timeout: 5))
+        XCUIDevice.shared.press(.home)
+        try FileManager.default.removeItem(at: library.appendingPathComponent("UI Test.m4a"))
+        app.activate()
+        let alert = app.alerts["Notice"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        XCTAssertTrue(alert.staticTexts.containing(NSPredicate(format: "label CONTAINS[c] %@", "draft")).firstMatch.exists)
+        alert.buttons["OK"].tap()
+        XCTAssertTrue(app.staticTexts["No pending changes"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["confirmSaveButton"].exists)
+        app.buttons["Done"].tap()
+
+        app.buttons["folderRow_Other Folder"].tap()
+        app.buttons["audioRow_Other Track.m4a"].tap()
+        XCTAssertTrue(app.navigationBars["Edit tags"].waitForExistence(timeout: 5))
+        XCUIDevice.shared.press(.home)
+        try FileManager.default.removeItem(at: library.appendingPathComponent("Other Folder", isDirectory: true))
+        app.activate()
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        alert.buttons["OK"].tap()
+        XCTAssertTrue(app.buttons["folderRow_Empty Folder"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["folderRow_Other Folder"].exists)
+        XCTAssertFalse(app.navigationBars["Edit tags"].exists)
+    }
+    #endif
 
     func testEditorDeletionReturnsToLibrary() {
         launchWithAudio()
@@ -1004,7 +1039,7 @@ final class MusTagUITests: XCTestCase {
         XCTAssertFalse(row.exists)
     }
 
-    func testImportSourcesSheetCanDeleteLocalFolderAndReturnToWelcome() {
+    func testImportSourcesSheetCanDeleteLocalSongAndReturnToWelcome() {
         launchWithAudio()
         XCTAssertTrue(app.buttons["audioRow_UI Test.m4a"].waitForExistence(timeout: 15))
         app.buttons["librarySelectButton"].tap()
@@ -1019,9 +1054,9 @@ final class MusTagUITests: XCTestCase {
         let importNavigation = app.navigationBars["Import music"]
         XCTAssertTrue(importNavigation.waitForExistence(timeout: 3))
         app.buttons["connectionLocalFolderButton"].tap()
-        XCTAssertTrue(app.buttons["localFileRow_Imported Files"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "localFileRow_UI Test.m4a").firstMatch.waitForExistence(timeout: 5))
         app.buttons["localFilesSelectButton"].tap()
-        app.buttons["localFileSelection_Imported Files"].tap()
+        app.buttons["localFileSelection_UI Test.m4a"].tap()
         app.buttons["localFilesBatchDeleteButton"].tap()
         let confirm = app.buttons["confirmLocalDeleteButton"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 5), "A deletion confirmation must present above the import sheet")
@@ -1231,8 +1266,8 @@ final class MusTagUITests: XCTestCase {
         XCTAssertTrue(localFiles.waitForExistence(timeout: 3))
         localFiles.tap()
         XCTAssertTrue(app.navigationBars["Local files"].waitForExistence(timeout: 3))
-        XCTAssertTrue(app.buttons["localFileRow_Imported Files"].waitForExistence(timeout: 5),
-                      "Local files must show the saved audio's actual containing folder")
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "localFileRow_UI Test.m4a").firstMatch.waitForExistence(timeout: 5),
+                      "Local files must show the saved song at the library root")
         XCTAssertTrue(app.buttons["refreshLocalFilesButton"].exists)
         capture("16-saved-audio-local-location")
         app.tabBars.buttons["Home"].tap()

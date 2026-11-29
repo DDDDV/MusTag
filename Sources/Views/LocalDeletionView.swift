@@ -89,6 +89,6 @@ private struct LocalDeletionConfirmationView: View {
     private func relativePath(_ url: URL) -> String {
         let root = model.localLibraryDirectory.standardizedFileURL.path + "/"
         let path = url.standardizedFileURL.path
-        return path.hasPrefix(root) ? "Music/" + String(path.dropFirst(root.count)) : url.lastPathComponent
+        return path.hasPrefix(root) ? "MusTag/" + String(path.dropFirst(root.count)) : url.lastPathComponent
     }
 }

@@ -105,7 +105,7 @@ struct AudioDocument: Identifiable, Codable, Sendable {
     var draftScrapeStatus: ScrapeStatus? = nil
     /// Import provenance only. Saving always targets the owned local copy in `url`.
     var sourceURL: URL? = nil
-    /// Relative to Documents/Music, so an app container relocation keeps files usable.
+    /// Relative to Documents, so an app container relocation keeps files usable.
     var libraryRelativePath: String? = nil
     var fileName: String { url.lastPathComponent }
     var hasArtworkChanges: Bool { originalArtwork != draftArtwork }

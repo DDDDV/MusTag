@@ -25,7 +25,7 @@ final class ConnectionDownloadTests: XCTestCase {
             let file = RemoteFile(id: ext, name: "Music." + ext, isDirectory: false)
             let staged = root.appendingPathComponent(file.name)
             try FileManager.default.copyItem(at: asset, to: staged)
-            let local = try await repository.accept(staged, connection: connection, file: file, relativeComponents: [file.name])
+            let local = try await repository.accept(staged, connection: connection, file: file)
             XCTAssertEqual(try Data(contentsOf: local), try Data(contentsOf: asset), ext)
         }
     }
@@ -38,7 +38,7 @@ final class ConnectionDownloadTests: XCTestCase {
         let repository = repository()
         let staged = try stage(original)
         let local = try await repository.accept(staged, connection: connection, file: file,
-                                                relativeComponents: ["Album", file.name])
+                                                topFolder: folder("Album"))
         XCTAssertFalse(FileManager.default.fileExists(atPath: staged.path))
         XCTAssertEqual(try Data(contentsOf: local), original)
         var tags = try NativeMetadataCodec().read(from: local).tags
@@ -52,7 +52,7 @@ final class ConnectionDownloadTests: XCTestCase {
         XCTAssertEqual(existing, local)
         let retry = try stage(original)
         let repeated = try await reopened.accept(retry, connection: connection, file: file,
-                                                 relativeComponents: ["Album", file.name])
+                                                 topFolder: folder("Album"))
         XCTAssertEqual(repeated, local)
         XCTAssertEqual(try Data(contentsOf: local), edited)
         XCTAssertEqual(try Data(contentsOf: source), original)
@@ -71,20 +71,20 @@ final class ConnectionDownloadTests: XCTestCase {
         let connection = connection()
         let file = RemoteFile(id: "/song", name: "Song.mp3", isDirectory: false)
         let other = RemoteFile(id: "/other", name: "Other.mp3", isDirectory: false)
-        let local = try await repository.accept(stage(original), connection: connection, file: file, relativeComponents: [file.name])
+        let local = try await repository.accept(stage(original), connection: connection, file: file)
         let store = AudioFileStore(codec: NativeMetadataCodec(), storageDirectory: state, libraryDirectory: library)
         let imported = try await store.importFiles(from: [local])
         var doc = try XCTUnwrap(imported.documents.first)
         let payload = try NativeAudio.payloadHash(url: local)
         doc.draft.title = "Renamed download"
         let staged = try stage(original)
-        async let concurrent = repository.accept(staged, connection: connection, file: other, relativeComponents: [other.name])
+        async let concurrent = repository.accept(staged, connection: connection, file: other)
         let (saved, backup) = try await store.save(doc, policy: .title)
         let otherURL = try await concurrent
         XCTAssertEqual(saved.fileName, "Renamed download.mp3")
         XCTAssertEqual(try NativeAudio.payloadHash(url: saved.url), payload)
         XCTAssertEqual(try NativeMetadataCodec().read(from: saved.url).tags.title, doc.draft.title)
-        let reuse = try await repository.accept(stage(original), connection: connection, file: file, relativeComponents: [file.name])
+        let reuse = try await repository.accept(stage(original), connection: connection, file: file)
         XCTAssertEqual(reuse, saved.url)
         let restored = try await store.restore(backup)
         let after = try await repository.existingFile(connection: connection, file: file)
@@ -101,7 +101,7 @@ final class ConnectionDownloadTests: XCTestCase {
         let connection = connection()
         let file = RemoteFile(id: "/song", name: "Song.mp3", isDirectory: false, size: Int64(original.count))
         let local = try await repository.accept(stage(original), connection: connection, file: file,
-                                                relativeComponents: ["Album", file.name])
+                                                topFolder: folder("Album"))
         let store = AudioFileStore(codec: NativeMetadataCodec(), storageDirectory: state, libraryDirectory: library)
         let imported = try await store.importFiles(from: [local])
         try await store.persistLibrary(AudioLibrary(documents: imported.documents, folders: imported.folders))
@@ -114,10 +114,10 @@ final class ConnectionDownloadTests: XCTestCase {
         XCTAssertNil(existing, "The live repository must not reuse a deleted download")
         let manifest = try readManifest()
         XCTAssertTrue(manifest.files.isEmpty)
-        XCTAssertEqual(manifest.directories[connection.id.uuidString], connection.name)
+        XCTAssertEqual(Array(manifest.directories.values), ["Album"])
 
         let redownloaded = try await repository.accept(stage(original), connection: connection, file: file,
-                                                       relativeComponents: ["Album", file.name])
+                                                       topFolder: folder("Album"))
         XCTAssertEqual(redownloaded, local, "Deletion should release the original destination name")
         XCTAssertEqual(try Data(contentsOf: redownloaded), original)
         let refreshed = try await store.importFiles(from: [redownloaded])
@@ -134,14 +134,14 @@ final class ConnectionDownloadTests: XCTestCase {
         let deleted = RemoteFile(id: "/delete", name: "Delete.mp3", isDirectory: false, size: Int64(original.count))
         let kept = RemoteFile(id: "/keep", name: "Keep.mp3", isDirectory: false, size: Int64(original.count))
         let deletedURL = try await firstRepository.accept(stage(original), connection: connection, file: deleted,
-                                                          relativeComponents: ["Deleted Album", deleted.name])
+                                                          topFolder: folder("Deleted Album"))
         _ = try await otherRepository.existingFile(connection: connection, file: deleted)
         let store = AudioFileStore(codec: NativeMetadataCodec(), storageDirectory: state, libraryDirectory: library)
         let plan = try await store.prepareDeletion(urls: [deletedURL.deletingLastPathComponent()])
 
         _ = try await store.deleteLocalFiles(plan)
         let keptURL = try await otherRepository.accept(stage(original), connection: connection, file: kept,
-                                                       relativeComponents: ["Kept Album", kept.name])
+                                                       topFolder: folder("Kept Album"))
 
         let manifest = try readManifest()
         XCTAssertEqual(manifest.files.count, 1, "A cached manifest must not rewrite the deleted entry")
@@ -158,9 +158,9 @@ final class ConnectionDownloadTests: XCTestCase {
         let first = RemoteFile(id: "/one", name: "Same.mp3", isDirectory: false, size: Int64(original.count))
         let second = RemoteFile(id: "/two", name: "Same.mp3", isDirectory: false, size: Int64(original.count))
         let firstURL = try await repository.accept(stage(original), connection: connection, file: first,
-                                                   relativeComponents: ["Album", "Same.mp3"])
+                                                   topFolder: folder("Album"))
         let secondURL = try await repository.accept(stage(original), connection: connection, file: second,
-                                                    relativeComponents: ["Album", "Same.mp3"])
+                                                    topFolder: folder("Album"))
         XCTAssertNotEqual(firstURL, secondURL)
         XCTAssertEqual(firstURL.lastPathComponent, "Same.mp3")
         XCTAssertEqual(secondURL.lastPathComponent, "Same (2).mp3")
@@ -178,16 +178,15 @@ final class ConnectionDownloadTests: XCTestCase {
         let first = connection()
         let second = connection()
         let file = RemoteFile(id: "/same", name: "Song.mp3", isDirectory: false, size: Int64(original.count))
-        let firstURL = try await repository.accept(stage(original), connection: first, file: file, relativeComponents: [file.name])
-        let secondURL = try await repository.accept(stage(original), connection: second, file: file, relativeComponents: [file.name])
-        let parent = library.appendingPathComponent("Connections", isDirectory: true)
-        XCTAssertEqual(firstURL, parent.appendingPathComponent("Test Server/Song.mp3"))
-        XCTAssertEqual(secondURL, parent.appendingPathComponent("Test Server (2)/Song.mp3"))
+        let firstURL = try await repository.accept(stage(original), connection: first, file: file)
+        let secondURL = try await repository.accept(stage(original), connection: second, file: file)
+        XCTAssertEqual(firstURL, library.appendingPathComponent("Song.mp3"))
+        XCTAssertEqual(secondURL, library.appendingPathComponent("Song (2).mp3"))
         var renamed = second
         renamed.name = "Renamed"
         let newFile = RemoteFile(id: "/new", name: "New.mp3", isDirectory: false)
         let reopened = self.repository()
-        let newURL = try await reopened.accept(stage(original), connection: renamed, file: newFile, relativeComponents: [newFile.name])
+        let newURL = try await reopened.accept(stage(original), connection: renamed, file: newFile)
         XCTAssertEqual(newURL.deletingLastPathComponent(), secondURL.deletingLastPathComponent())
         XCTAssertEqual(try Data(contentsOf: firstURL), original)
         XCTAssertEqual(try Data(contentsOf: secondURL), original)
@@ -197,10 +196,17 @@ final class ConnectionDownloadTests: XCTestCase {
         let connections = (0..<3).map { _ in
             RemoteConnection(kind: .feiniu, name: "音乐/收藏", address: "", username: "")
         }
+        let bytes = try Data(contentsOf: fixture())
+        let topFolder = folder("音乐/收藏")
+        let file = RemoteFile(id: "id", name: "Song.mp3", isDirectory: false)
         let names = try await withThrowingTaskGroup(of: String.self) { group in
             for connection in connections {
                 let repository = repository()
-                group.addTask { try await repository.sourceDirectory(connection).lastPathComponent }
+                let staged = try stage(bytes)
+                group.addTask {
+                    try await repository.accept(staged, connection: connection, file: file, topFolder: topFolder)
+                        .deletingLastPathComponent().lastPathComponent
+                }
             }
             var names = Set<String>()
             for try await name in group { names.insert(name) }
@@ -210,17 +216,36 @@ final class ConnectionDownloadTests: XCTestCase {
         XCTAssertEqual(try readManifest().directories.count, connections.count)
     }
 
+    func testFolderIdentityUsesRemoteIDAndSkipsOccupiedNamesOnThisVolume() async throws {
+        let bytes = try Data(contentsOf: fixture())
+        let connection = connection()
+        let file = RemoteFile(id: "/one/a", name: "Song.mp3", isDirectory: false)
+        let second = RemoteFile(id: "/two/b", name: "Other.mp3", isDirectory: false)
+        let firstAlbum = RemoteFile(id: "/one/CD1", name: "CD1", isDirectory: true)
+        let secondAlbum = RemoteFile(id: "/two/CD1", name: "CD1", isDirectory: true)
+        try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
+        try Data().write(to: library.appendingPathComponent("cd1"))
+        let caseSensitive = try library.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]).volumeSupportsCaseSensitiveNames == true
+        let firstURL = try await repository().accept(stage(bytes), connection: connection, file: file, topFolder: firstAlbum)
+        let secondURL = try await repository().accept(stage(bytes), connection: connection, file: second, topFolder: secondAlbum)
+        XCTAssertEqual(firstURL.deletingLastPathComponent().lastPathComponent, caseSensitive ? "CD1" : "CD1 (2)")
+        XCTAssertEqual(secondURL.deletingLastPathComponent().lastPathComponent, caseSensitive ? "CD1 (2)" : "CD1 (3)")
+        let third = RemoteFile(id: "/one/c", name: "Other.mp3", isDirectory: false)
+        let thirdURL = try await repository().accept(stage(bytes), connection: connection, file: third, topFolder: firstAlbum)
+        XCTAssertEqual(thirdURL.deletingLastPathComponent(), firstURL.deletingLastPathComponent())
+    }
+
     func testChangingAccountWithinSavedConnectionDoesNotReuseAnotherUsersFile() async throws {
         let bytes = try Data(contentsOf: fixture())
         let repository = repository()
         let first = connection()
         let file = RemoteFile(id: "/same/song.mp3", name: "Song.mp3", isDirectory: false, size: Int64(bytes.count))
-        let firstURL = try await repository.accept(stage(bytes), connection: first, file: file, relativeComponents: [file.name])
+        let firstURL = try await repository.accept(stage(bytes), connection: first, file: file)
         var second = first
         second.username = first.username + "-another-user"
         let reused = try await repository.existingFile(connection: second, file: file)
         XCTAssertNil(reused)
-        let secondURL = try await repository.accept(stage(bytes), connection: second, file: file, relativeComponents: [file.name])
+        let secondURL = try await repository.accept(stage(bytes), connection: second, file: file)
         XCTAssertNotEqual(firstURL, secondURL)
         var third = second
         third.domain = "OtherDomain"
@@ -242,7 +267,7 @@ final class ConnectionDownloadTests: XCTestCase {
             let staged = try stage(item.0)
             let file = RemoteFile(id: "/invalid-\(index)", name: "Song.mp3", isDirectory: false, size: item.1)
             do {
-                _ = try await repository.accept(staged, connection: connection, file: file, relativeComponents: [file.name])
+                _ = try await repository.accept(staged, connection: connection, file: file)
                 XCTFail("Invalid download \(index) must not be accepted")
             } catch { }
             let existing = try await repository.existingFile(connection: connection, file: file)
@@ -258,7 +283,7 @@ final class ConnectionDownloadTests: XCTestCase {
         let staged = try stage(bytes)
         let file = RemoteFile(id: "/broken", name: "Broken.mp3", isDirectory: false, size: Int64(bytes.count))
         do {
-            _ = try await repository().accept(staged, connection: connection(), file: file, relativeComponents: [file.name])
+            _ = try await repository().accept(staged, connection: connection(), file: file)
             XCTFail("Readable metadata alone must not validate a truncated audio payload")
         } catch { }
         XCTAssertTrue(try audioFiles(in: library).isEmpty)
@@ -268,17 +293,20 @@ final class ConnectionDownloadTests: XCTestCase {
         let original = try Data(contentsOf: fixture())
         let repository = repository()
         let connection = connection()
-        let source = try await repository.sourceDirectory(connection)
+        let folder = folder("Album")
+        let sibling = RemoteFile(id: "sibling", name: "Sibling.mp3", isDirectory: false)
+        let source = try await repository.accept(stage(original), connection: connection, file: sibling, topFolder: folder)
+            .deletingLastPathComponent()
         let outside = root.appendingPathComponent("Outside", isDirectory: true)
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
         let sentinel = outside.appendingPathComponent("Sentinel.txt")
         try Data("untouched".utf8).write(to: sentinel)
-        try FileManager.default.createSymbolicLink(at: source.appendingPathComponent("Album"), withDestinationURL: outside)
+        try FileManager.default.createSymbolicLink(at: source.appendingPathComponent("Disc"), withDestinationURL: outside)
         let staged = try stage(original)
         let file = RemoteFile(id: "/song", name: "Song.mp3", isDirectory: false, size: Int64(original.count))
         do {
             _ = try await repository.accept(staged, connection: connection, file: file,
-                                            relativeComponents: ["Album", file.name])
+                                            topFolder: folder, subdirectories: ["Disc"])
             XCTFail("A symlinked parent must not be followed")
         } catch { }
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: outside.path), ["Sentinel.txt"])
@@ -291,7 +319,7 @@ final class ConnectionDownloadTests: XCTestCase {
         let repository = repository()
         let connection = connection()
         let file = RemoteFile(id: "/song", name: "Song.mp3", isDirectory: false, size: Int64(original.count))
-        let local = try await repository.accept(stage(original), connection: connection, file: file, relativeComponents: [file.name])
+        let local = try await repository.accept(stage(original), connection: connection, file: file)
         let outside = root.appendingPathComponent("Outside.mp3")
         try original.write(to: outside)
         try FileManager.default.removeItem(at: local)
@@ -311,7 +339,7 @@ final class ConnectionDownloadTests: XCTestCase {
         try FileManager.default.createSymbolicLink(at: staged, withDestinationURL: outside)
         let file = RemoteFile(id: "/song", name: "Song.mp3", isDirectory: false, size: Int64(original.count))
         do {
-            _ = try await repository().accept(staged, connection: connection(), file: file, relativeComponents: [file.name])
+            _ = try await repository().accept(staged, connection: connection(), file: file)
             XCTFail("Downloaded input must be a regular file")
         } catch { }
         XCTAssertEqual(try Data(contentsOf: outside), original)
@@ -331,7 +359,7 @@ final class ConnectionDownloadTests: XCTestCase {
         let repository = repository()
         let connection = connection()
         let downloads = ConnectionDownloads(repository: repository)
-        downloads.start(connection: connection, provider: provider, entries: [album, inaccessible, unavailable], parentNames: [])
+        downloads.start(connection: connection, provider: provider, entries: [album, inaccessible, unavailable])
         try await waitForCompletion(downloads)
         XCTAssertEqual(downloads.total, 2)
         XCTAssertEqual(downloads.completed, 2)
@@ -366,7 +394,7 @@ final class ConnectionDownloadTests: XCTestCase {
         }
         let file = RemoteFile(id: "one", name: "One.mp3", isDirectory: false)
         do {
-            _ = try await repository.accept(staged, connection: connection(), file: file, relativeComponents: [file.name])
+            _ = try await repository.accept(staged, connection: connection(), file: file)
             XCTFail("Commit must recheck the validated file identity")
         } catch { }
         XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: staged.path), other.path)
@@ -380,7 +408,7 @@ final class ConnectionDownloadTests: XCTestCase {
         let folder = RemoteFile(id: "folder", name: "Folder", isDirectory: true)
         for listed in [true, false] {
             let provider = ConnectionDownloadTestProvider(bytes: Data(), directory: listed ? [folder.id: []] : [:])
-            let id = try XCTUnwrap(downloads.start(connection: connection(), provider: provider, entries: [folder], parentNames: []))
+            let id = try XCTUnwrap(downloads.start(connection: connection(), provider: provider, entries: [folder]))
             try await waitForCompletion(downloads)
             XCTAssertEqual(downloads.completedBatch, .init(id: id, outcome: listed ? .noSupportedAudio : .failed, savedCount: 0))
             XCTAssertEqual(downloads.completedBatch?.clearsSelection, listed)
@@ -397,7 +425,7 @@ final class ConnectionDownloadTests: XCTestCase {
         let downloads = ConnectionDownloads(repository: repository)
         let provider = ControlledDownloadProvider(bytes: bytes)
         let files = ["one", "two"].map { RemoteFile(id: $0, name: $0 + ".mp3", isDirectory: false, size: size) }
-        let id = try XCTUnwrap(downloads.start(connection: connection(), provider: provider, entries: files, parentNames: []))
+        let id = try XCTUnwrap(downloads.start(connection: connection(), provider: provider, entries: files))
         let model = AppModel()
         func banner() -> ActiveTaskBannerState? { .current(model: model, downloads: downloads) }
         XCTAssertEqual(banner()?.status, .working(.scanning))
@@ -451,7 +479,7 @@ final class ConnectionDownloadTests: XCTestCase {
         let downloads = ConnectionDownloads(repository: repository)
         let provider = ConnectionDownloadTestProvider(bytes: try Data(contentsOf: fixture()))
         let file = RemoteFile(id: "one", name: "One.mp3", isDirectory: false)
-        downloads.start(connection: connection(), provider: provider, entries: [file], parentNames: [])
+        downloads.start(connection: connection(), provider: provider, entries: [file])
         try await waitUntil("Metadata validation starts") { gate.readers == 1 }
         downloads.cancel()
         XCTAssertThrowsError(try LocalLibraryAccess.shared.acquire(library, deleting: true))
@@ -473,8 +501,8 @@ final class ConnectionDownloadTests: XCTestCase {
         let repository = repository()
         let connection = connection()
         let file = RemoteFile(id: "same", name: "Same.mp3", isDirectory: false)
-        async let first = repository.accept(stages[0], connection: connection, file: file, relativeComponents: [file.name])
-        async let second = repository.accept(stages[1], connection: connection, file: file, relativeComponents: [file.name])
+        async let first = repository.accept(stages[0], connection: connection, file: file)
+        async let second = repository.accept(stages[1], connection: connection, file: file)
         let (one, two) = try await (first, second)
         XCTAssertEqual(one, two)
         XCTAssertEqual(try audioFiles(in: library), [one])
@@ -491,7 +519,7 @@ final class ConnectionDownloadTests: XCTestCase {
         let observation = downloads.$receivedBytes.dropFirst().sink { _ in updates += 1 }
         defer { observation.cancel() }
 
-        downloads.start(connection: connection(), provider: provider, entries: [file], parentNames: [])
+        downloads.start(connection: connection(), provider: provider, entries: [file])
         try await waitForCompletion(downloads)
 
         XCTAssertTrue(downloads.failures.isEmpty)
@@ -510,7 +538,7 @@ final class ConnectionDownloadTests: XCTestCase {
         let connection = connection()
         let first = RemoteFile(id: "first", name: "Same.mp3", isDirectory: false, size: size)
         let second = RemoteFile(id: "second", name: "Same.mp3", isDirectory: false)
-        downloads.start(connection: connection, provider: provider, entries: [first, second, first, second], parentNames: [])
+        downloads.start(connection: connection, provider: provider, entries: [first, second, first, second])
         try await waitUntil("Both same-named files must start") { await provider.startedIDs.count == 2 }
         try await waitUntil("Unknown lengths keep aggregate progress indeterminate") { downloads.receivedBytes == 200 }
         XCTAssertEqual(downloads.total, 2, "Duplicate selections must be downloaded only once")
@@ -539,7 +567,7 @@ final class ConnectionDownloadTests: XCTestCase {
 
         let nextProvider = ControlledDownloadProvider(bytes: bytes)
         let next = RemoteFile(id: "next", name: "Same.mp3", isDirectory: false, size: size)
-        downloads.start(connection: connection, provider: nextProvider, entries: [next], parentNames: [])
+        downloads.start(connection: connection, provider: nextProvider, entries: [next])
         try await waitUntil("The next batch starts") { await nextProvider.startedIDs.count == 1 }
         await provider.emit("first", bytes: Int64.max, expected: Int64.max)
         await provider.emit("second", bytes: Int64.max, expected: Int64.max)
@@ -561,7 +589,7 @@ final class ConnectionDownloadTests: XCTestCase {
     func testAllConnectionKindsLimitConcurrencyAndRefillAfterOutOfOrderSuccessAndFailure() async throws {
         let bytes = try Data(contentsOf: fixture())
         XCTAssertEqual(ConnectionDownloads.maximumConcurrentDownloads, 3)
-        for kind in ConnectionKind.allCases {
+        for (index, kind) in ConnectionKind.allCases.enumerated() {
             var connection = connection()
             connection.kind = kind
             let repository = repository()
@@ -570,7 +598,7 @@ final class ConnectionDownloadTests: XCTestCase {
             let files = (0..<6).map {
                 RemoteFile(id: String($0), name: "Track\($0).mp3", isDirectory: false, size: Int64(bytes.count))
             }
-            downloads.start(connection: connection, provider: provider, entries: files, parentNames: [])
+            downloads.start(connection: connection, provider: provider, entries: files)
             try await waitUntil("\(kind) must start three overlapping downloads") { await provider.startedIDs.count == 3 }
             let initial = await provider.activeIDs
             XCTAssertEqual(initial, ["0", "1", "2"])
@@ -606,8 +634,8 @@ final class ConnectionDownloadTests: XCTestCase {
             XCTAssertEqual(downloads.failures.count, 1)
             XCTAssertTrue(downloads.failures[0].contains("Track1.mp3"))
             XCTAssertTrue(stages.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
-            let source = try await repository.sourceDirectory(connection)
-            XCTAssertEqual(try audioFiles(in: source).count, 5)
+            let manifest = try readManifest()
+            XCTAssertEqual(manifest.files.count, 5 * (index + 1))
         }
     }
 
@@ -621,7 +649,7 @@ final class ConnectionDownloadTests: XCTestCase {
         let files = (0..<5).map {
             RemoteFile(id: String($0), name: "Track\($0).mp3", isDirectory: false, size: Int64(bytes.count))
         }
-        downloads.start(connection: connection, provider: provider, entries: files, parentNames: [])
+        downloads.start(connection: connection, provider: provider, entries: files)
         try await waitUntil("First three downloads start") { await provider.startedIDs.count == 3 }
         await provider.release("0")
         try await waitUntil("The first file is saved and its slot refilled") {
@@ -663,11 +691,10 @@ final class ConnectionDownloadTests: XCTestCase {
         let connection = connection()
         let existing = RemoteFile(id: "existing", name: "Existing.mp3", isDirectory: false, size: size)
         let pending = RemoteFile(id: "pending", name: "Pending.mp3", isDirectory: false, size: size)
-        let local = try await repository.accept(stage(bytes), connection: connection, file: existing,
-                                                relativeComponents: [existing.name])
+        let local = try await repository.accept(stage(bytes), connection: connection, file: existing)
         let provider = ControlledDownloadProvider(bytes: bytes)
         let downloads = ConnectionDownloads(repository: repository)
-        downloads.start(connection: connection, provider: provider, entries: [existing, pending], parentNames: [])
+        downloads.start(connection: connection, provider: provider, entries: [existing, pending])
         try await waitUntil("Only the pending file starts") { await provider.startedIDs.count == 1 }
         XCTAssertEqual(downloads.total, 2)
         XCTAssertEqual(downloads.completed, 1)
@@ -705,7 +732,7 @@ final class ConnectionDownloadTests: XCTestCase {
         let downloads = ConnectionDownloads(repository: repository)
         let connection = connection()
         let file = RemoteFile(id: "cancelled", name: "Cancelled.mp3", isDirectory: false, size: Int64(bytes.count))
-        downloads.start(connection: connection, provider: provider, entries: [file], parentNames: [])
+        downloads.start(connection: connection, provider: provider, entries: [file])
         await fulfillment(of: [started], timeout: 5)
         downloads.cancel()
         try await waitForCompletion(downloads)
@@ -747,8 +774,7 @@ final class ConnectionDownloadTests: XCTestCase {
         let repository = repository()
         let connection = connection()
         let existing = RemoteFile(id: "/existing", name: "Existing.mp3", isDirectory: false, size: Int64(bytes.count))
-        let local = try await repository.accept(stage(bytes), connection: connection, file: existing,
-                                                relativeComponents: [existing.name])
+        let local = try await repository.accept(stage(bytes), connection: connection, file: existing)
         let store = AudioFileStore(codec: NativeMetadataCodec(), storageDirectory: state, libraryDirectory: library)
         let model = AppModel(fileStore: store)
         await model.load()
@@ -756,7 +782,7 @@ final class ConnectionDownloadTests: XCTestCase {
         let provider = ConnectionDownloadTestProvider(bytes: bytes, stall: true) { started.fulfill() }
         let downloading = RemoteFile(id: "/pending", name: "Pending.mp3", isDirectory: false, size: Int64(bytes.count))
         let downloads = ConnectionDownloads(repository: repository)
-        downloads.start(connection: connection, provider: provider, entries: [downloading], parentNames: [])
+        downloads.start(connection: connection, provider: provider, entries: [downloading])
         await fulfillment(of: [started], timeout: 5)
 
         model.prepareDeletion(urls: [local])
@@ -779,8 +805,7 @@ final class ConnectionDownloadTests: XCTestCase {
         let repository = repository()
         let connection = connection()
         let existing = RemoteFile(id: "/existing", name: "Existing.mp3", isDirectory: false, size: Int64(bytes.count))
-        let local = try await repository.accept(stage(bytes), connection: connection, file: existing,
-                                                relativeComponents: [existing.name])
+        let local = try await repository.accept(stage(bytes), connection: connection, file: existing)
         let store = AudioFileStore(codec: NativeMetadataCodec(), storageDirectory: state, libraryDirectory: library)
         let model = AppModel(fileStore: store)
         await model.load()
@@ -790,7 +815,7 @@ final class ConnectionDownloadTests: XCTestCase {
         let incoming = RemoteFile(id: "/new", name: "New.mp3", isDirectory: false, size: Int64(bytes.count))
         let downloads = ConnectionDownloads(repository: repository)
 
-        downloads.start(connection: connection, provider: provider, entries: [incoming], parentNames: [])
+        downloads.start(connection: connection, provider: provider, entries: [incoming])
 
         XCTAssertFalse(downloads.isRunning)
         XCTAssertFalse(downloads.failures.isEmpty)
@@ -805,7 +830,7 @@ final class ConnectionDownloadTests: XCTestCase {
         XCTAssertEqual(try audioFiles(in: library), [local])
 
         model.cancelDeletion()
-        downloads.start(connection: connection, provider: provider, entries: [incoming], parentNames: [])
+        downloads.start(connection: connection, provider: provider, entries: [incoming])
         try await waitForCompletion(downloads)
         XCTAssertTrue(downloads.failures.isEmpty)
         XCTAssertEqual(downloads.completed, 1)
@@ -827,6 +852,10 @@ final class ConnectionDownloadTests: XCTestCase {
 
     private func readManifest() throws -> DownloadManifest {
         try JSONDecoder().decode(DownloadManifest.self, from: Data(contentsOf: state.appendingPathComponent(DownloadManifest.filename)))
+    }
+
+    private func folder(_ name: String) -> RemoteFile {
+        RemoteFile(id: "/" + name, name: name, isDirectory: true)
     }
 
     private func connection() -> RemoteConnection {

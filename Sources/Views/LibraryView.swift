@@ -15,6 +15,7 @@ struct LibraryView: View {
 }
 
 private struct LibraryContentsView: View {
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.taskHidesBatchActions) private var taskHidesBatchActions
     @EnvironmentObject private var model: AppModel
     var folder: AudioFolder? = nil
@@ -131,6 +132,9 @@ private struct LibraryContentsView: View {
             if !taskHidesBatchActions && model.libraryLoadState == .ready && (!scopeDocuments.isEmpty || (selecting && !scopeFolderIDs.isEmpty)) {
                 batchActions
             }
+        }
+        .onChange(of: folder.map { current in model.folders.contains { $0.id == current.id } }, initial: true) { _, exists in
+            if exists == false { dismiss() }
         }
         .onChange(of: scopeIDs) { _, ids in
             selected.formIntersection(ids)

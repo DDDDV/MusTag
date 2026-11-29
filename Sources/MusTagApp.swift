@@ -12,7 +12,8 @@ struct MusTagApp: App {
                 .tint(.indigo)
                 .task { await model.load() }
                 .onChange(of: scenePhase) { _, phase in
-                    if phase != .active { Task { await model.persistNow() } }
+                    if phase == .active { model.checkForExternalRemovals() }
+                    else { Task { await model.persistNow() } }
                 }
         }
     }

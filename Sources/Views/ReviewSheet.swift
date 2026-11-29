@@ -250,8 +250,8 @@ private struct BackupInformation: ViewModifier {
 
     private let title = L10n.text("Safe local save", "安全本地保存")
     private let message = L10n.text(
-        "Changes are saved to this device’s Music folder. Before each save, MusTag keeps the original tags and covers on this device for undo. Remote and imported source files are never changed.",
-        "修改仅保存到本机 Music 文件夹。每次保存前，MusTag 都会在本机保留原标签和封面，以便撤销。远程文件和导入来源的文件不会被修改。"
+        "Changes are saved to the MusTag folder in Files. Before each save, MusTag keeps the original tags and covers on this device for undo. Remote and imported source files are never changed.",
+        "修改仅保存到本机 MusTag 文件夹。每次保存前，MusTag 都会在本机保留原标签和封面，以便撤销。远程文件和导入来源的文件不会被修改。"
     )
 
     func body(content: Content) -> some View {
@@ -407,6 +407,9 @@ struct ReviewSheet: View {
         }
         .tint(.primary)
         .presentationDragIndicator(.visible)
+        .libraryNotice()
+        .onAppear { model.isShowingReview = true }
+        .onDisappear { model.isShowingReview = false }
         .onReceive(model.$documents) { documents in
             let snapshot = ReviewSnapshot(documents: documents, targetIDs: documentIDs)
             let retained = Set(snapshot.items.map(\.id))

@@ -60,8 +60,8 @@ final class LocalFileDeletionTests: XCTestCase {
     }
 
     func testDeletesNestedConnectionTreeAndEmptyFolder() async throws {
-        let connection = music.appendingPathComponent("Connections/WebDAV", isDirectory: true)
-        let song = try file("Connections/WebDAV/files/mp3/track.mp3")
+        let connection = music.appendingPathComponent("WebDAV", isDirectory: true)
+        let song = try file("WebDAV/files/mp3/track.mp3")
         let empty = music.appendingPathComponent("Empty", isDirectory: true)
         try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
         let store = store()
@@ -84,25 +84,27 @@ final class LocalFileDeletionTests: XCTestCase {
         var second = first
         second.id = UUID()
         let track = RemoteFile(id: "song", name: "Song.mp3", isDirectory: false)
-        let base = try await repository.sourceDirectory(first)
+        let album = RemoteFile(id: "album", name: "Album", isDirectory: true)
+        let base = try await repository.accept(audio("base.mp3"), connection: first, file: track, topFolder: album)
+            .deletingLastPathComponent()
         let local = try await repository.accept(audio("first.mp3"), connection: second, file: track,
-                                                relativeComponents: [track.name])
+                                                topFolder: album)
         let numbered = local.deletingLastPathComponent()
-        XCTAssertEqual(base.lastPathComponent, "飞牛音乐")
-        XCTAssertEqual(numbered.lastPathComponent, "飞牛音乐 (2)")
+        XCTAssertEqual(base.lastPathComponent, "Album")
+        XCTAssertEqual(numbered.lastPathComponent, "Album (2)")
 
         let store = store()
         let firstPlan = try await store.prepareDeletion(urls: [base])
         let firstResult = try await store.deleteLocalFiles(firstPlan)
         XCTAssertTrue(firstResult.failures.isEmpty)
-        let kept = try await repository.sourceDirectory(second)
+        let kept = try await repository.existingFile(connection: second, file: track)?.deletingLastPathComponent()
         XCTAssertEqual(kept, numbered)
 
         let secondPlan = try await store.prepareDeletion(urls: [numbered])
         let secondResult = try await store.deleteLocalFiles(secondPlan)
         XCTAssertTrue(secondResult.failures.isEmpty)
         let redownloaded = try await repository.accept(audio("retry.mp3"), connection: second, file: track,
-                                                       relativeComponents: [track.name])
+                                                       topFolder: album)
         XCTAssertEqual(redownloaded, base.appendingPathComponent(track.name))
         XCTAssertFalse(exists(numbered))
     }
@@ -398,6 +400,8 @@ final class LocalFileDeletionTests: XCTestCase {
     func testBrowserIncludesUnindexedFilesAndEmptyFoldersButExcludesLinks() async throws {
         let song = try file("unlisted.mp3")
         let notes = try file("notes.txt")
+        _ = try file(".Trash/hidden.mp3")
+        _ = try file(".index")
         let folder = music.appendingPathComponent("Empty", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try FileManager.default.createSymbolicLink(at: music.appendingPathComponent("link"), withDestinationURL: song)

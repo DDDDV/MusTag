@@ -42,6 +42,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var missingBackupAudioIDs: Set<UUID> = []
     @Published var deletionPlan: LocalDeletionPlan?
     @Published var isShowingImportSources = false
+    @Published var isShowingReview = false
     @Published private(set) var isPreparingDeletion = false
     @Published private(set) var isImportingLocalFiles = false
     @Published private(set) var localFilesRevision = 0
@@ -84,6 +85,9 @@ final class AppModel: ObservableObject {
     private var deletionPreparationTask: Task<Void, Never>?
     private var deletionRequestID: UUID?
     private var isDeletingLocalFiles = false
+    private var pendingExternalCheck = false
+    private var externalCheckTask: Task<Void, Never>?
+    @Published private var isReconciling = false
     // Bound the entire pipeline, including decoding, metadata and artwork, per file.
     // This is an app resource limit, not a published Shazam service quota.
     private static let shazamRecognitionConcurrency = 3
@@ -195,7 +199,14 @@ final class AppModel: ObservableObject {
             // A test may reuse its isolated library across process launches.
             let libraryID = ProcessInfo.processInfo.environment["MUSTAG_UI_TEST_LIBRARY_ID"]
                 .flatMap(UUID.init(uuidString:)) ?? UUID()
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("MusTagUITests-\(libraryID.uuidString)", isDirectory: true)
+            var temporary = FileManager.default.temporaryDirectory
+            #if DEBUG && targetEnvironment(simulator)
+            // The UI test runner can edit its own isolated fixture while MusTag is backgrounded.
+            if let path = ProcessInfo.processInfo.environment["MUSTAG_UI_TEST_TEMP_DIRECTORY"] {
+                temporary = URL(fileURLWithPath: path, isDirectory: true)
+            }
+            #endif
+            let directory = temporary.appendingPathComponent("MusTagUITests-\(libraryID.uuidString)", isDirectory: true)
             self.fileStore = AudioFileStore(codec: NativeMetadataCodec(), storageDirectory: directory)
             uiTestDirectory = directory
             apiKey = ""
@@ -208,7 +219,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    var isWorking: Bool { operation != nil || isPreparingDeletion || deletionPlan != nil }
+    var isWorking: Bool { operation != nil || isPreparingDeletion || deletionPlan != nil || isReconciling }
     var localLibraryDirectory: URL { fileStore.libraryDirectory }
     var canDeleteLocalFiles: Bool { libraryLoadState == .ready && !isWorking && deletionLease == nil }
     var canCancelOperation: Bool { operation != nil && !isDeletingLocalFiles }
@@ -266,11 +277,15 @@ final class AppModel: ObservableObject {
         libraryLoadState = .loading
         defer { isLoadingLibrary = false }
         do {
-            let lease = try LocalLibraryAccess.shared.acquire(localLibraryDirectory, deleting: true)
+            let lease = await LocalLibraryAccess.shared.exclusiveLeaseWhenIdle(localLibraryDirectory)
             defer { lease.release() }
             let startup = try await fileStore.startupSnapshot()
-            if let directory = startup.directory,
-               !directory.folders.isEmpty || directory.standalone.files > 0 {
+            let loaded = try await fileStore.loadLibrary(from: startup)
+            pendingExternalCheck = false
+            let checked = try await fileStore.reconcileExternalRemovals(in: loaded)
+            var library = checked.library
+            let directory = checked.changed ? LibraryDirectory(library) : startup.directory
+            if let directory, !directory.folders.isEmpty || directory.standalone.files > 0 {
                 startupDirectory = directory
                 folders = directory.folders
                 libraryLoadState = .directory
@@ -281,7 +296,6 @@ final class AppModel: ObservableObject {
                 try await Task.sleep(for: .seconds(8))
             }
             #endif
-            var library = try await fileStore.loadLibrary(from: startup)
             var seeded = false
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--ui-testing-with-folders"),
@@ -316,7 +330,7 @@ final class AppModel: ObservableObject {
                       let directory = uiTestDirectory {
                 seeded = true
                 let fixture = try Self.makeUITestAudio(in: directory)
-                let downloaded = fileStore.libraryDirectory.appendingPathComponent("Connections/Bulk Downloads", isDirectory: true)
+                let downloaded = fileStore.libraryDirectory.appendingPathComponent("Bulk Downloads", isDirectory: true)
                 try await Task.detached {
                     try FileManager.default.createDirectory(at: downloaded, withIntermediateDirectories: true)
                     for index in 0..<600 {
@@ -369,13 +383,70 @@ final class AppModel: ObservableObject {
             persistedRevision = revision
             canPersist = true
             libraryLoadState = .ready
+            if checked.changed {
+                localFilesRevision += 1
+                notice = cleanupNotice(checked)
+            }
             lease.release()
             drainLocalImports()
             await refreshBackups()
+            startPendingExternalCheck()
         } catch {
             startupDirectory = nil
             libraryLoadState = .failed(error.localizedDescription)
         }
+    }
+
+    func checkForExternalRemovals() {
+        pendingExternalCheck = true
+        startPendingExternalCheck()
+    }
+
+    private func startPendingExternalCheck() {
+        guard pendingExternalCheck, libraryLoadState == .ready, !isWorking, externalCheckTask == nil else { return }
+        let access = LocalLibraryAccess.shared
+        guard let lease = try? access.acquire(localLibraryDirectory, deleting: true) else {
+            externalCheckTask = Task {
+                await access.waitUntilIdle(localLibraryDirectory)
+                externalCheckTask = nil
+                startPendingExternalCheck()
+            }
+            return
+        }
+        pendingExternalCheck = false
+        isReconciling = true
+        externalCheckTask = Task {
+            defer {
+                lease.release()
+                externalCheckTask = nil
+                isReconciling = false
+                if persistedRevision != revision || needsArtworkCollection { schedulePersistence() }
+                drainLocalImports()
+                startPendingExternalCheck()
+            }
+            do {
+                let checked = try await fileStore.reconcileExternalRemovals(in: AudioLibrary(documents: documents, folders: folders))
+                if checked.changed {
+                    applyDeletedLibrary(checked.library)
+                    persistedRevision = revision
+                    needsArtworkCollection = false
+                    notice = cleanupNotice(checked)
+                }
+                await refreshMissingBackupAudio()
+            } catch { notice = error.localizedDescription }
+        }
+    }
+
+    private func cleanupNotice(_ result: AudioFileStore.Reconciliation) -> String {
+        var message = L10n.text("Removed missing audio files from the library: \(result.removedFiles).",
+                                "已自动清理 \(result.removedFiles) 个被外部移除的音频文件。")
+        if result.removedFolders > 0 {
+            message += L10n.text(" Folders removed: \(result.removedFolders).", "同时移除了 \(result.removedFolders) 个文件夹条目。")
+        }
+        if result.removedDrafts > 0 {
+            message += L10n.text(" Unsaved drafts discarded: \(result.removedDrafts).", "已清除 \(result.removedDrafts) 份未保存的草稿。")
+        }
+        return message
     }
 
     func document(_ id: UUID) -> AudioDocument? {
@@ -434,6 +505,7 @@ final class AppModel: ObservableObject {
         deletionLease = nil
         schedulePersistence()
         drainLocalImports()
+        startPendingExternalCheck()
     }
 
     func confirmDeletion() {
@@ -669,6 +741,8 @@ final class AppModel: ObservableObject {
     }
 
     func importFiles(_ urls: [URL]) {
+        // The document picker can return its selection during a foreground check.
+        if isReconciling { enqueueLocalImports(urls); return }
         importFiles(PendingImport(urls: urls, batchID: nil))
     }
 
@@ -1086,6 +1160,7 @@ final class AppModel: ObservableObject {
         activityLease = nil
         if needsArtworkCollection { schedulePersistence() }
         drainLocalImports()
+        startPendingExternalCheck()
     }
 
     private func setError(_ message: String?, for id: UUID) {
@@ -1108,7 +1183,7 @@ final class AppModel: ObservableObject {
         // Recheck after earlier scene/debounce writes finish. A delayed older
         // snapshot must never replace a newer draft or race a deletion.
         while let activeWrite { await activeWrite.value }
-        guard canPersist, deletionLease == nil, !isDeletingLocalFiles else { return }
+        guard canPersist, deletionLease == nil, !isDeletingLocalFiles, !isReconciling else { return }
         let currentRevision = revision
         let collect = operation == nil
         guard currentRevision != persistedRevision || (collect && needsArtworkCollection) else { return }

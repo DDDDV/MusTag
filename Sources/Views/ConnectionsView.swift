@@ -23,7 +23,7 @@ struct ConnectionsView: View {
                         Label(L10n.text("Local music folder", "本机音乐文件夹"), systemImage: "internaldrive")
                     }.accessibilityIdentifier("connectionLocalFolderButton")
                 } header: { Text(L10n.text("Local", "本地")) }
-                footer: { Text(L10n.text("Files are copied to this device before editing. Find saved music in Files → On My iPhone/iPad → MusTag → Music.", "所有文件先复制到本机再编辑。保存后的音乐位于“文件”→“我的 iPhone/iPad”→ MusTag → Music。")) }
+                footer: { Text(L10n.text("Files are copied to this device before editing. Find saved music in Files → On My iPhone/iPad → MusTag.", "所有文件先复制到本机再编辑。保存后的音乐位于“文件”→“我的 iPhone/iPad”→ MusTag。")) }
                 if !store.connections.isEmpty {
                     Section(L10n.text("Saved connections", "已保存的连接")) {
                         ForEach(store.connections) { connection in
@@ -83,14 +83,7 @@ struct ConnectionsView: View {
             }
         }
         .localDeletionConfirmation(isEnabled: isImportSheet)
-        .alert(L10n.text("Notice", "提示"), isPresented: Binding(
-            get: { isImportSheet && model.notice != nil },
-            set: { if !$0 && isImportSheet { model.notice = nil } }
-        )) {
-            Button(L10n.text("OK", "好"), role: .cancel) { model.notice = nil }
-        } message: {
-            Text(model.notice ?? "")
-        }
+        .libraryNotice(isEnabled: isImportSheet)
     }
 
     private func importButton(_ mode: AudioPickerMode, title: String, icon: String) -> some View {
@@ -195,8 +188,7 @@ private struct RemoteBrowserView: View {
     @EnvironmentObject private var model: AppModel
     let connection: RemoteConnection
     @ObservedObject var downloads: ConnectionDownloads
-    var path = "/"
-    var parentNames: [String] = []
+    var folder: RemoteFile?
     @State var provider: (any RemoteFileProvider)?
     @State private var entries: [RemoteFile] = []
     @State private var selected: Set<String> = []
@@ -236,8 +228,7 @@ private struct RemoteBrowserView: View {
                             .disabled(!selectable(file))
                         if file.isDirectory, let provider, file.unavailableReason == nil {
                             NavigationLink {
-                                RemoteBrowserView(connection: connection, downloads: downloads, path: file.id,
-                                                  parentNames: parentNames + [file.name], provider: provider)
+                                RemoteBrowserView(connection: connection, downloads: downloads, folder: file, provider: provider)
                             } label: { entryLabel(file) }
                         } else {
                             Button { toggle(file) } label: { entryLabel(file) }
@@ -248,7 +239,7 @@ private struct RemoteBrowserView: View {
                 }
             }
         }
-        .navigationTitle(parentNames.last ?? connection.name).navigationBarTitleDisplayMode(.inline)
+        .navigationTitle(folder?.name ?? connection.name).navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button(L10n.text("Select all", "全选")) { selected = Set(entries.filter(selectable).map(\.id)) }
@@ -261,7 +252,7 @@ private struct RemoteBrowserView: View {
                 Button {
                     guard let provider else { return }
                     activeBatchID = downloads.start(connection: connection, provider: provider,
-                                                    entries: entries.filter { selected.contains($0.id) }, parentNames: parentNames)
+                                                    entries: entries.filter { selected.contains($0.id) }, parent: folder)
                 } label: {
                     Text(L10n.text("Download selected (\(selected.count))", "下载所选（\(selected.count)）"))
                 }
@@ -306,7 +297,7 @@ private struct RemoteBrowserView: View {
         do {
             if provider == nil { provider = try ConnectionProviderFactory.make(connection, password: ConnectionPasswordStore.password(for: connection.id)) }
             guard let provider else { return }
-            let result = try await provider.listDirectory(path: path)
+            let result = try await provider.listDirectory(path: folder?.id ?? "/")
             try Task.checkCancellation()
             entries = result.sorted {
                 if $0.isDirectory != $1.isDirectory { return $0.isDirectory }

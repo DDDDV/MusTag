@@ -28,7 +28,7 @@ struct WiFiImportView: View {
                 }
                 if let error = service.error { Text(error).foregroundStyle(.red) }
             } footer: {
-                Text(L10n.text("Uploads use HTTP on your local network. Stopping or leaving this page closes the service. Files already received stay in Files → MusTag → Music → WiFi.", "上传通过本地网络 HTTP 进行。停止服务或离开页面会关闭连接，已接收的文件保留在“文件”→ MusTag → Music → WiFi。"))
+                Text(L10n.text("Uploads use HTTP on your local network. Stopping or leaving this page closes the service. Files already received stay in Files → MusTag → WiFi Transfer.", "上传通过本地网络 HTTP 进行。停止服务或离开页面会关闭连接，已接收的文件保留在“文件”→ MusTag → WiFi Transfer。"))
             }
             if !service.imported.isEmpty {
                 Section(L10n.text("Received", "已接收")) {

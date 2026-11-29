@@ -19,7 +19,9 @@ final class AudioFileStoreTests: XCTestCase {
     func testStartupUsesLexicalPathsAndOperationsRevalidateOwnership() async throws {
         let state = root.appendingPathComponent("State")
         let store = makeStore()
-        let song = try fixture()
+        let album = store.libraryDirectory.appendingPathComponent("Album", isDirectory: true)
+        try FileManager.default.createDirectory(at: album, withIntermediateDirectories: true)
+        let song = try fixture(directory: album)
         var doc = try await firstDocument(song, store: store)
         let owned = doc.url
         doc.url = URL(fileURLWithPath: "/old-container/Music/song.mp3")
@@ -108,9 +110,25 @@ final class AudioFileStoreTests: XCTestCase {
         XCTAssertEqual(result.documents[0].original.title, "Original")
         XCTAssertFalse(result.documents[0].sourceHash.isEmpty)
         XCTAssertEqual(result.folders.first?.sourceURL, album.standardizedFileURL)
-        XCTAssertNotEqual(result.folders.first?.url, album.standardizedFileURL)
+        XCTAssertEqual(result.folders.first?.url, store.libraryDirectory.appendingPathComponent("Album", isDirectory: true))
         XCTAssertEqual(result.documents[0].url.deletingLastPathComponent(), result.folders[0].url)
         XCTAssertEqual(result.documents[0].importFolderIDs, Set([result.folders[0].id]))
+    }
+
+    func testExplicitLocalRootRefreshKeepsTopLevelGroupsAndIgnoresHiddenEntries() async throws {
+        let store = makeStore()
+        let album = store.libraryDirectory.appendingPathComponent("Album", isDirectory: true)
+        let trash = store.libraryDirectory.appendingPathComponent(".Trash", isDirectory: true)
+        for folder in [album, trash] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            _ = try fixture(directory: folder)
+        }
+        _ = try fixture("Loose.mp3", directory: store.libraryDirectory)
+        let result = try await store.importFiles(from: [store.libraryDirectory])
+        XCTAssertTrue(result.failures.isEmpty)
+        XCTAssertEqual(result.folders.map(\.name), ["Album"])
+        XCTAssertEqual(Set(result.documents.compactMap(\.libraryRelativePath)), ["Loose.mp3", "Album/song.mp3"])
+        XCTAssertNil(result.documents.first { $0.fileName == "Loose.mp3" }?.importFolderIDs)
     }
 
     func testIndividualFileImportDoesNotInferParentFolder() async throws {
@@ -121,13 +139,14 @@ final class AudioFileStoreTests: XCTestCase {
         XCTAssertEqual(result.documents.count, 1)
         XCTAssertTrue(result.folders.isEmpty)
         XCTAssertNil(result.documents[0].importFolderIDs)
+        XCTAssertEqual(result.documents[0].libraryRelativePath, song.lastPathComponent)
     }
 
     func testReimporting600DownloadedFilesKeepsPersistedIdentitiesAndOrigins() async throws {
         let libraryDirectory = root.appendingPathComponent("Music", isDirectory: true)
-        let downloadedFolder = libraryDirectory.appendingPathComponent("Connections/Server", isDirectory: true)
+        let downloadedFolder = libraryDirectory.appendingPathComponent("Album", isDirectory: true)
         try FileManager.default.createDirectory(at: downloadedFolder, withIntermediateDirectories: true)
-        let folder = AudioFolder(url: downloadedFolder, libraryRelativePath: "Connections/Server",
+        let folder = AudioFolder(url: downloadedFolder, libraryRelativePath: "Album",
                                  persistentID: "downloaded-server")
         var documents: [AudioDocument] = []
         for index in 0..<600 {
@@ -137,7 +156,7 @@ final class AudioFileStoreTests: XCTestCase {
                 url: url, bookmark: nil, original: snapshot.tags, draft: snapshot.tags,
                 duration: snapshot.duration, error: nil, sourceHash: try AudioFileStore.fileHash(url),
                 importFolderIDs: [folder.id], sourceURL: root.appendingPathComponent("Source/track-\(index).mp3"),
-                libraryRelativePath: "Connections/Server/track-\(index).mp3"
+                libraryRelativePath: "Album/track-\(index).mp3"
             ))
         }
         let store = makeStore(libraryDirectory: libraryDirectory)
@@ -202,7 +221,7 @@ final class AudioFileStoreTests: XCTestCase {
 
         XCTAssertTrue(result.failures.isEmpty)
         XCTAssertEqual(result.documents.count, 4)
-        XCTAssertEqual(result.folders.count, 3)
+        XCTAssertEqual(Set(result.folders.compactMap(\.libraryRelativePath)), ["Album", "Album/Disc 1", "Album (2)"])
         let firstID = AudioFolder(url: firstAlbum).id
         let discID = AudioFolder(url: disc).id
         let otherID = AudioFolder(url: otherAlbum).id
@@ -212,6 +231,21 @@ final class AudioFileStoreTests: XCTestCase {
         XCTAssertEqual(imported[nestedSong.standardizedFileURL]?.importFolderIDs, Set([firstID, discID]))
         XCTAssertEqual(imported[otherSong.standardizedFileURL]?.importFolderIDs, Set([otherID]))
         XCTAssertNil(imported[looseSong.standardizedFileURL]?.importFolderIDs)
+    }
+
+    func testStandaloneImportsNumberNamesAndKeepEachEditedCopyAcrossRelaunch() async throws {
+        let store = makeStore()
+        let album = root.appendingPathComponent("Album")
+        try FileManager.default.createDirectory(at: album, withIntermediateDirectories: true)
+        let first = try fixture()
+        let second = try fixture(directory: album)
+        let originals = try await store.importFiles(from: [first, second])
+        XCTAssertEqual(originals.documents.compactMap(\.libraryRelativePath), ["song.mp3", "song (2).mp3"])
+        let reopened = makeStore()
+        let repeated = try await reopened.importFiles(from: [second, first])
+        XCTAssertEqual(repeated.documents.map(\.url), originals.documents.reversed().map(\.url))
+        XCTAssertTrue(repeated.folders.isEmpty)
+        XCTAssertEqual(AudioFileStore.defaultLibraryDirectory, FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0])
     }
 
     func testEmptyFolderImportPersistsWithoutAudioDocuments() async throws {
@@ -811,7 +845,7 @@ final class AudioFileStoreTests: XCTestCase {
         let (saved, _) = try await store.save(document)
         XCTAssertEqual(saved.url, song)
         XCTAssertEqual(try FixtureCodec().read(from: song).tags.title, "Local download edit")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: store.libraryDirectory.appendingPathComponent("Imported Files").path))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: store.libraryDirectory.path), ["Downloads"])
     }
 
     func testLegacyExternalLibraryMigratesIDsDraftsAndFolderTreeBeforeSaving() async throws {
@@ -1314,8 +1348,7 @@ final class AudioFileStoreTests: XCTestCase {
         let (_, record) = try await store.save(doc)
         var pending = record
         let claimed = doc.url.deletingLastPathComponent().appendingPathComponent("Planned.mp3")
-        pending.writtenLibraryRelativePath = ((try XCTUnwrap(doc.libraryRelativePath)) as NSString)
-            .deletingLastPathComponent + "/Planned.mp3"
+        pending.writtenLibraryRelativePath = "Planned.mp3"
         pending.renamePending = true
         try JSONEncoder().encode([pending]).write(to: root.appendingPathComponent("State/backups.json"))
         try Data("Other file".utf8).write(to: claimed)

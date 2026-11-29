@@ -55,14 +55,7 @@ struct MainTabView: View {
                 model.enqueueLocalImports(urls)
             }
         }
-        .alert(L10n.text("Notice", "提示"), isPresented: Binding(
-            get: { model.notice != nil && !model.isShowingImportSources },
-            set: { if !$0 { model.notice = nil } }
-        )) {
-            Button(L10n.text("OK", "好"), role: .cancel) { model.notice = nil }
-        } message: {
-            Text(model.notice ?? "")
-        }
+        .libraryNotice(isEnabled: !model.isShowingImportSources && !model.isShowingReview)
         .localDeletionConfirmation(isEnabled: !model.isShowingImportSources)
     }
 
@@ -133,5 +126,27 @@ struct MainTabView: View {
         }
         // Keep navigation at the bottom on iPad, while preserving each page's layout traits.
         .environment(\.horizontalSizeClass, .compact)
+    }
+}
+
+extension View {
+    func libraryNotice(isEnabled: Bool = true) -> some View {
+        modifier(LibraryNotice(isEnabled: isEnabled))
+    }
+}
+
+private struct LibraryNotice: ViewModifier {
+    @EnvironmentObject private var model: AppModel
+    let isEnabled: Bool
+
+    func body(content: Content) -> some View {
+        content.alert(L10n.text("Notice", "提示"), isPresented: Binding(
+            get: { isEnabled && model.notice != nil },
+            set: { if !$0 && isEnabled { model.notice = nil } }
+        )) {
+            Button(L10n.text("OK", "好"), role: .cancel) { model.notice = nil }
+        } message: {
+            Text(model.notice ?? "")
+        }
     }
 }

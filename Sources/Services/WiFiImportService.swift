@@ -23,7 +23,7 @@ final class WiFiImportService: ObservableObject {
                     if case .imported(let url) = event {
                         if self?.generation == generation { self?.imported.append(url.lastPathComponent) }
                         NotificationCenter.default.post(name: .musTagLocalFilesAdded, object: nil,
-                            userInfo: ["urls": [AudioFileStore.defaultLibraryDirectory.appendingPathComponent("WiFi", isDirectory: true)]])
+                            userInfo: ["urls": [AudioFileStore.defaultLibraryDirectory.appendingPathComponent(LocalLibraryNames.wifiFolder, isDirectory: true)]])
                         return
                     }
                     guard let self else { return }
@@ -331,7 +331,7 @@ private final class WiFiUploadConnection: @unchecked Sendable {
     private static let page = """
     <!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
     <title>MusTag · WiFi</title><style>body{font:17px system-ui;max-width:640px;margin:60px auto;padding:24px;background:#f5f5fa;color:#202030}main{background:white;border-radius:22px;padding:28px}h1{color:#5147ba}label{display:block;margin:24px 0}input{display:block;margin-top:10px;max-width:100%}progress{width:100%}pre{white-space:pre-wrap;font:14px system-ui}small{color:#64647a}</style>
-    <main><h1>MusTag</h1><p>WiFi 传歌 / Transfer music</p><small>\(AudioFormats.names.joined(separator: " · "))<br>文件将保存在本机 MusTag/Music，可通过“文件”App 查看。<br>Files are saved locally. Existing files are kept.</small>
+    <main><h1>MusTag</h1><p>WiFi 传歌 / Transfer music</p><small>\(AudioFormats.names.joined(separator: " · "))<br>文件将保存在本机 MusTag/WiFi Transfer，可通过“文件”App 查看。<br>Files are saved in MusTag/WiFi Transfer. Existing files are kept.</small>
     <label>选择文件 / Choose files<input id="files" type="file" multiple accept="\(AudioFormats.accept)"></label>
     <label>选择文件夹 / Choose folder<input id="folder" type="file" webkitdirectory multiple></label>
     <progress id="progress" value="0" max="1"></progress><p id="summary" aria-live="polite"></p><pre id="status"></pre></main>
