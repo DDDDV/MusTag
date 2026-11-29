@@ -611,7 +611,7 @@ final class ShazamFlowTests: XCTestCase {
         let snapshot = try NativeMetadataCodec().read(from: saved.url)
         XCTAssertEqual(snapshot.tags.title, match.title)
         XCTAssertEqual(snapshot.tags.album, "Catalog album")
-        XCTAssertEqual(snapshot.tags.year, "1998", "The Shazam item's creation date must not become the release year")
+        XCTAssertEqual(snapshot.tags.year, "1998-04-05", "The Shazam item's creation date must not become the release year")
         XCTAssertEqual(snapshot.tags.trackNumber, "7")
         XCTAssertEqual(snapshot.tags.discNumber, "2")
         XCTAssertEqual(snapshot.artwork, downloaded)
@@ -715,7 +715,7 @@ final class ShazamFlowTests: XCTestCase {
         XCTAssertEqual(document.draft.genre, L10n.text("Pop", "流行"))
         XCTAssertEqual(document.draft.album, "Catalog album")
         XCTAssertEqual(document.draft.albumArtist, "Album artist")
-        XCTAssertEqual(document.draft.year, "1998")
+        XCTAssertEqual(document.draft.year, "1998-04-05")
         XCTAssertEqual(document.draft.trackNumber, "7")
         XCTAssertEqual(document.draft.discNumber, "2")
         XCTAssertEqual(document.draftArtwork, ArtworkReference(downloaded))
@@ -1080,7 +1080,7 @@ final class ShazamFlowTests: XCTestCase {
         var song = AppleMusicSongMetadata(id: id, title: "Catalog title", artist: "Catalog artist")
         song.albumTitle = "Catalog album"
         song.albumArtist = "Album artist"
-        song.releaseDate = ISO8601DateFormatter().date(from: "1998-04-05T00:00:00Z")!
+        song.releaseDateText = "1998-04-05"
         song.trackNumber = 7
         song.discNumber = 2
         song.isrc = "USAAA2600001"

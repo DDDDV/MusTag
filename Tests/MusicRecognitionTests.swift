@@ -519,6 +519,17 @@ final class MusicRecognitionTests: XCTestCase {
         XCTAssertEqual(matches.first { $0.appleMusicMetadata != nil }?.tags.year, "1999")
     }
 
+    func testLegacyCatalogSnapshotOnlySuppliesYearAndInvalidTextNeverFallsBack() throws {
+        let bytes = Data(#"{"id":"456","title":"Song","artist":"Artist","genres":[],"releaseDate":0}"#.utf8)
+        var song = try JSONDecoder().decode(AppleMusicSongMetadata.self, from: bytes)
+        XCTAssertNil(song.releaseDateText)
+        XCTAssertEqual(MusicRecognitionService.appleMusicTags(song).year, "2001")
+        song.releaseDateText = "2024-02-30"
+        XCTAssertEqual(MusicRecognitionService.appleMusicTags(song).year, "")
+        song.releaseDateText = "0007"
+        XCTAssertEqual(MusicRecognitionService.appleMusicTags(song).year, "0007")
+    }
+
     func testAppleMusicCanSupplyMissingArtistGenreAndCover() async throws {
         var song = appleSong()
         song.genres = ["Jazz"]

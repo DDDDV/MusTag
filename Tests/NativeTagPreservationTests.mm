@@ -73,6 +73,35 @@
     }
 }
 
+- (void)testFullDateUpdatesOnlyExistingID3v1Trailers {
+    for(NSString *ext in @[@"mp3", @"wv", @"ape"]) {
+        NSURL *source = [[NSBundle bundleForClass:self.class] URLForResource:@"sample" withExtension:ext subdirectory:@"Fixtures"];
+        for(NSNumber *seedTrailer in @[@NO, @YES]) {
+            NSURL *url = [[NSURL fileURLWithPath:NSTemporaryDirectory()] URLByAppendingPathComponent:
+                [NSUUID.UUID.UUIDString stringByAppendingPathExtension:ext]];
+            NSMutableData *bytes = [NSMutableData dataWithContentsOfURL:source];
+            if(seedTrailer.boolValue) {
+                char trailer[128] = "TAGOriginal";
+                memcpy(trailer + 93, "1999", 4);
+                [bytes appendBytes:trailer length:sizeof(trailer)];
+            }
+            XCTAssertTrue([bytes writeToURL:url atomically:YES]);
+            @try {
+                for(NSString *date in @[@"2014-09-25", @"0007-01-02"]) {
+                    XCTAssertTrue([MTTagBridge writeTags:@{@"year": date} toURL:url error:nullptr], @"%@", ext);
+                    XCTAssertTrue([MTTagBridge writeArtwork:[self image:UIColor.redColor] mimeType:@"image/png" toURL:url error:nullptr]);
+                    XCTAssertTrue([MTTagBridge writeTags:@{@"title": @"Title edit"} toURL:url error:nullptr]);
+                    XCTAssertEqualObjects([MTTagBridge readURL:url error:nullptr][@"tags"][@"year"], date, @"%@", ext);
+                    NSData *saved = [NSData dataWithContentsOfURL:url];
+                    const char *tail = static_cast<const char *>(saved.bytes) + saved.length - 128;
+                    XCTAssertEqual(memcmp(tail, "TAG", 3) == 0, seedTrailer.boolValue, @"%@", ext);
+                    if(seedTrailer.boolValue) XCTAssertEqual(memcmp(tail + 93, date.UTF8String, 4), 0, @"%@", ext);
+                }
+            } @finally { [NSFileManager.defaultManager removeItemAtURL:url error:nullptr]; }
+        }
+    }
+}
+
 - (void)testLegacyRIFFInfoAndID3v1FallbackAfterUnicodeWriteAndClear {
     NSString *title = [@"长标题 🎵 " stringByPaddingToLength:2048 withString:@"长标题 🎵 " startingAtIndex:0];
     for(NSString *ext in @[@"wav", @"wv", @"ape"]) {

@@ -254,7 +254,7 @@ targets:
         NSBonjourServices: ["_http._tcp"]
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
-        NSAppleMusicUsageDescription: Use Apple Music to look up album, release year, track and disc details for songs recognized by Shazam. 使用 Apple Music 补全 Shazam 识别歌曲的专辑、年份、曲序和碟号。
+        NSAppleMusicUsageDescription: Use Apple Music to look up album, release date, track and disc details for songs recognized by Shazam. 使用 Apple Music 补全 Shazam 识别歌曲的专辑、发行日期、曲序和碟号。
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         "UISupportedInterfaceOrientations~ipad": [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
     dependencies:

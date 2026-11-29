@@ -311,9 +311,7 @@ private struct RecognitionMetadataDetailsView: View {
                         metadataRow("catalogID", L10n.text("Song ID", "歌曲标识"), metadata.id)
                         metadataRow("album", L10n.text("Album", "专辑"), metadata.albumTitle)
                         metadataRow("albumArtist", L10n.text("Album artist", "专辑艺术家"), metadata.albumArtist)
-                        metadataRow("releaseDate", L10n.text("Release date", "发行日期"), metadata.releaseDate.map {
-                            String(ISO8601DateFormatter().string(from: $0).prefix(10))
-                        })
+                        metadataRow("releaseDate", L10n.text("Release date", "发行日期"), metadata.tagReleaseDate)
                         metadataRow("trackNumber", L10n.text("Track", "曲序"), metadata.trackNumber.map(String.init))
                         metadataRow("discNumber", L10n.text("Disc", "碟号"), metadata.discNumber.map(String.init))
                     } header: {
@@ -360,7 +358,9 @@ private struct MetadataCandidateRow: View {
     private var editionDetails: String {
         var parts: [String] = []
         if !candidate.tags.year.isEmpty {
-            parts.append(L10n.text("Year \(candidate.tags.year)", "年份 \(candidate.tags.year)"))
+            parts.append(candidate.tags.year.count == 4
+                ? L10n.text("Year \(candidate.tags.year)", "年份 \(candidate.tags.year)")
+                : L10n.text("Released \(candidate.tags.year)", "发行于 \(candidate.tags.year)"))
         }
         if !candidate.tags.discNumber.isEmpty {
             parts.append(L10n.text("Disc \(candidate.tags.discNumber)", "碟号 \(candidate.tags.discNumber)"))

@@ -10,6 +10,7 @@ struct AppleMusicSongMetadata: Codable, Equatable, Sendable {
     var albumTitle: String? = nil
     var albumArtist: String? = nil
     var releaseDate: Date? = nil
+    var releaseDateText: String? = nil
     var trackNumber: Int? = nil
     var discNumber: Int? = nil
     var isrc: String? = nil
@@ -17,28 +18,48 @@ struct AppleMusicSongMetadata: Codable, Equatable, Sendable {
     var url: URL? = nil
     var artworkURL: URL? = nil
     var genres: [String] = []
+
+    /// Old snapshots only retained a Date. The catalog may have supplied just its year.
+    var tagReleaseDate: String? {
+        if let releaseDateText { return Self.normalizedReleaseDate(releaseDateText) }
+        guard let releaseDate, releaseDate.timeIntervalSinceReferenceDate.isFinite else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let parts = calendar.dateComponents([.era, .year], from: releaseDate)
+        guard parts.era == 1, let year = parts.year, (1...9999).contains(year) else { return nil }
+        return String(format: "%04d", year)
+    }
+
+    static func normalizedReleaseDate(_ text: String?) -> String? {
+        guard let text else { return nil }
+        let parts = text.split(separator: "-", omittingEmptySubsequences: false)
+        func number(_ part: Substring, digits: Int) -> Int? {
+            guard part.utf8.count == digits, part.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
+            return Int(part)
+        }
+        guard let first = parts.first, let year = number(first, digits: 4), year > 0 else { return nil }
+        if parts.count == 1 { return text }
+        guard parts.count <= 3, let month = number(parts[1], digits: 2), (1...12).contains(month) else { return nil }
+        if parts.count == 2 { return String(first) }
+        let leap = year.isMultiple(of: 4) && (!year.isMultiple(of: 100) || year.isMultiple(of: 400))
+        let days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+        guard let day = number(parts[2], digits: 2), (1...days[month - 1]).contains(day) else { return nil }
+        return text
+    }
 }
 
 enum AppleMusicMetadataService {
     typealias AuthorizationStatus = @Sendable () -> MusicAuthorization.Status
     typealias AuthorizationRequest = @Sendable () async -> MusicAuthorization.Status
-    typealias SongLoader = @Sendable (String) async throws -> Song?
-    typealias AlbumLoader = @Sendable (Song) async throws -> MusicItemCollection<Album>?
+    typealias Storefront = @Sendable () async throws -> String
+    typealias CatalogRequest = @Sendable (URLRequest) async throws -> Data
 
-    /// Injected operations let tests cover permission, cancellation, and relationship failures offline.
     static func song(
         id: String,
         authorizationStatus: AuthorizationStatus = { MusicAuthorization.currentStatus },
         requestAuthorization: AuthorizationRequest = { await MusicAuthorization.request() },
-        loadSong: SongLoader = { id in
-            let request = MusicCatalogResourceRequest<Song>(matching: \.id, equalTo: MusicItemID(id))
-            let response = try await request.response()
-            return response.items.first { $0.id.rawValue == id }
-        },
-        loadAlbums: AlbumLoader = { song in
-            if let albums = song.albums { return albums }
-            return try await song.with([.albums], preferredSource: .catalog).albums
-        }
+        storefront: Storefront = { try await MusicDataRequest.currentCountryCode },
+        request: CatalogRequest = { try await MusicDataRequest(urlRequest: $0).response().data }
     ) async throws -> AppleMusicSongMetadata? {
         try Task.checkCancellation()
         guard let id = normalizedID(id) else {
@@ -52,33 +73,25 @@ enum AppleMusicMetadataService {
         try Task.checkCancellation()
         guard status == .authorized else {
             throw MusTagError.message(L10n.text(
-                "Allow Music access in Settings to complete album, year, track and disc information. Shazam recognition remains available.",
-                "请在系统设置中允许访问音乐，以补全专辑、年份、曲序和碟号。Shazam 识别仍然可用。"))
+                "Allow Music access in Settings to complete album, release date, track and disc information. Shazam recognition remains available.",
+                "请在系统设置中允许访问音乐，以补全专辑、发行日期、曲序和碟号。Shazam 识别仍然可用。"))
         }
 
         do {
-            guard let song = try await loadSong(id) else {
-                try Task.checkCancellation()
-                return nil
-            }
+            let country = try await storefront().lowercased()
             try Task.checkCancellation()
-            // Do not silently accept an equivalent song from another storefront or release.
-            guard song.id.rawValue == id else { return nil }
-            var result = metadata(from: song)
-            do {
-                if let albums = try await loadAlbums(song), albums.count == 1, !albums.hasNextBatch,
-                   let album = albums.first {
-                    result.albumArtist = nonempty(album.artistName)
-                }
-            } catch {
-                try propagateCancellation(error)
-                // Album artists are optional. A failed relationship request must keep song fields.
+            guard country.utf8.count == 2, country.utf8.allSatisfy({ (97...122).contains($0) }),
+                  let url = URL(string: "https://api.music.apple.com/v1/catalog/\(country)/songs/\(id)?include=albums") else {
+                throw MusTagError.message(L10n.text("The Apple Music storefront is invalid.", "Apple Music 商店地区无效。"))
             }
+            let data = try await request(URLRequest(url: url))
+            try Task.checkCancellation()
+            let result = try metadata(from: data, id: id)
             try Task.checkCancellation()
             return result
         } catch {
             try propagateCancellation(error)
-            throw error
+            throw MusTagError.message(diagnosticMessage(for: error))
         }
     }
 
@@ -88,20 +101,73 @@ enum AppleMusicMetadataService {
         return id
     }
 
-    static func metadata(from song: Song) -> AppleMusicSongMetadata {
-        AppleMusicSongMetadata(
-            id: song.id.rawValue,
-            title: nonempty(song.title) ?? "",
-            artist: nonempty(song.artistName) ?? "",
-            albumTitle: nonempty(song.albumTitle),
-            releaseDate: song.releaseDate.flatMap { $0.timeIntervalSinceReferenceDate.isFinite ? $0 : nil },
-            trackNumber: song.trackNumber.flatMap { $0 > 0 ? $0 : nil },
-            discNumber: song.discNumber.flatMap { $0 > 0 ? $0 : nil },
-            isrc: nonempty(song.isrc),
-            duration: song.duration.flatMap { $0.isFinite && $0 > 0 ? $0 : nil },
-            url: secureURL(song.url),
-            artworkURL: secureURL(song.artwork?.url(width: 1_200, height: 1_200)),
-            genres: song.genreNames.compactMap(nonempty)
+    private struct CatalogResponse: Decodable {
+        let data: [CatalogSong]
+    }
+
+    private struct CatalogSong: Decodable {
+        let id, type: String
+        let attributes: SongAttributes?
+        let relationships: AlbumRelationship?
+    }
+
+    private struct SongAttributes: Decodable {
+        let name, artistName, albumName, isrc, url: String?
+        let releaseDate: CatalogDate?
+        let trackNumber, discNumber: Int?
+        let durationInMillis: Double?
+        let artwork: MusicKit.Artwork?
+        let genreNames: [String]?
+    }
+
+    private struct CatalogDate: Decodable {
+        let text: String?
+
+        init(from decoder: Decoder) throws {
+            let value = try decoder.singleValueContainer()
+            text = AppleMusicSongMetadata.normalizedReleaseDate(try? value.decode(String.self))
+        }
+    }
+
+    private struct AlbumRelationship: Decodable {
+        struct Page: Decodable {
+            struct Album: Decodable {
+                struct Attributes: Decodable { let artistName: String? }
+                let type: String
+                let attributes: Attributes?
+            }
+            let data: [Album]?
+            let next: String?
+        }
+        private enum CodingKeys: String, CodingKey { case albums }
+        let albums: Page?
+
+        init(from decoder: Decoder) throws {
+            // Optional relationship data must never cost us the matched song.
+            albums = try? decoder.container(keyedBy: CodingKeys.self).decode(Page.self, forKey: .albums)
+        }
+    }
+
+    static func metadata(from data: Data, id: String) throws -> AppleMusicSongMetadata? {
+        let response = try JSONDecoder().decode(CatalogResponse.self, from: data)
+        guard let song = response.data.first(where: { $0.type == "songs" && $0.id == id }),
+              let attributes = song.attributes else { return nil }
+        var albumArtist: String?
+        if let albums = song.relationships?.albums, albums.next == nil,
+           albums.data?.count == 1, let album = albums.data?.first, album.type == "albums" {
+            albumArtist = nonempty(album.attributes?.artistName)
+        }
+        return AppleMusicSongMetadata(
+            id: id, title: nonempty(attributes.name) ?? "", artist: nonempty(attributes.artistName) ?? "",
+            albumTitle: nonempty(attributes.albumName), albumArtist: albumArtist,
+            releaseDateText: attributes.releaseDate?.text,
+            trackNumber: attributes.trackNumber.flatMap { $0 > 0 ? $0 : nil },
+            discNumber: attributes.discNumber.flatMap { $0 > 0 ? $0 : nil },
+            isrc: nonempty(attributes.isrc),
+            duration: attributes.durationInMillis.flatMap { $0.isFinite && $0 > 0 ? $0 / 1000 : nil },
+            url: secureURL(attributes.url.flatMap(URL.init(string:))),
+            artworkURL: secureURL(attributes.artwork?.url(width: 1_200, height: 1_200)),
+            genres: attributes.genreNames?.compactMap(nonempty) ?? []
         )
     }
 

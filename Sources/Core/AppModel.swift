@@ -1049,7 +1049,7 @@ enum TagField: String, CaseIterable, Identifiable {
         case .artist: return L10n.text("Artist", "艺术家")
         case .album: return L10n.text("Album", "专辑")
         case .albumArtist: return L10n.text("Album artist", "专辑艺术家")
-        case .year: return L10n.text("Year", "年份")
+        case .year: return L10n.text("Release date", "发行日期")
         case .trackNumber: return L10n.text("Track", "曲序")
         case .discNumber: return L10n.text("Disc", "碟号")
         case .genre: return L10n.text("Genre", "流派")

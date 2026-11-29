@@ -640,6 +640,12 @@ private struct ReviewTrackRows: View {
                         .accessibilityLabel(L10n.text("Revert ", "恢复") + diff.field.label)
                         .accessibilityIdentifier("reviewRevertField_\(item.id)_\(diff.field.rawValue)")
                 }
+                if diff.reducesDateToYear {
+                    Text(L10n.text("Saving only the year removes the month, day and any time. Tap Revert to keep the original date.",
+                                   "仅保存年份会移除原有的月日和时间。点此行的“撤销”可保留原日期。"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
             if let record = item.draftShazamAttribution {
                 ShazamAttributionView(attribution: record, context: L10n.text("Draft · Shazam recognition record", "草稿 · Shazam 识别记录"),

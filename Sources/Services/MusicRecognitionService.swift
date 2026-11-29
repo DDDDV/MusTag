@@ -169,15 +169,8 @@ actor MusicRecognitionService {
     static func appleMusicTags(_ song: AppleMusicSongMetadata) -> AudioTags {
         func clean(_ value: String?) -> String { value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }
         func position(_ value: Int?) -> String { value.flatMap { $0 > 0 ? String($0) : nil } ?? "" }
-        var year = ""
-        if let date = song.releaseDate, date.timeIntervalSinceReferenceDate.isFinite {
-            var calendar = Calendar(identifier: .gregorian)
-            calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-            let value = calendar.component(.year, from: date)
-            if (1...9999).contains(value) { year = String(format: "%04d", value) }
-        }
         return AudioTags(title: clean(song.title), artist: clean(song.artist), album: clean(song.albumTitle),
-            albumArtist: clean(song.albumArtist), year: year, trackNumber: position(song.trackNumber),
+            albumArtist: clean(song.albumArtist), year: song.tagReleaseDate ?? "", trackNumber: position(song.trackNumber),
             discNumber: position(song.discNumber), genre: GenreLocalization.localized(song.genres))
     }
 

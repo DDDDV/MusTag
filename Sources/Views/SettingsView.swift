@@ -35,7 +35,7 @@ struct SettingsView: View {
                     Text(L10n.text("Music recognition", "歌曲识别"))
                 } footer: {
                     if model.recognitionProvider == .shazamKit {
-                        Text(L10n.text("ShazamKit identifies selected files without using the microphone. Audio signatures are sent to Apple; the original audio is not uploaded. Apple Music can complete album, year, track and disc details after you grant music access. Review matched tags and covers before saving.", "ShazamKit 直接识别所选文件，无需使用麦克风。音频签名会发送至 Apple，原音频不会上传。授予音乐访问权限后，可通过 Apple Music 补全专辑、年份、曲序和碟号。匹配的标签和封面需预览确认后保存。"))
+                        Text(L10n.text("ShazamKit identifies selected files without using the microphone. Audio signatures are sent to Apple; the original audio is not uploaded. Apple Music can complete album, release date, track and disc details after you grant music access. Review matched tags and covers before saving.", "ShazamKit 直接识别所选文件，无需使用麦克风。音频签名会发送至 Apple，原音频不会上传。授予音乐访问权限后，可通过 Apple Music 补全专辑、发行日期、曲序和碟号。匹配的标签和封面需预览确认后保存。"))
                     }
                 }
 
@@ -162,8 +162,8 @@ private struct MatchingRulesView: View {
                 } header: {
                     Text(L10n.text("Keep original on conflict", "发生冲突时保留"))
                 } footer: {
-                    Text(L10n.text("If any protected release detail conflicts, the album, album artist, year, track and disc stay together, including empty values.",
-                                   "保护专辑与发行信息时，只要其中一项冲突，就整组保留原专辑、专辑艺术家、年份、曲序和碟号，包括空值。"))
+                    Text(L10n.text("If any protected release detail conflicts, the album, album artist, release date, track and disc stay together, including empty values.",
+                                   "保护专辑与发行信息时，只要其中一项冲突，就整组保留原专辑、专辑艺术家、发行日期、曲序和碟号，包括空值。"))
                 }
             }
         }

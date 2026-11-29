@@ -31,6 +31,11 @@ struct TagFieldDiff: Identifiable, Equatable, Sendable {
 
     var id: TagField { field }
 
+    var reducesDateToYear: Bool {
+        field == .year && after.wholeMatch(of: #/[0-9]{4}/#) != nil &&
+            before.prefixMatch(of: #/[0-9]{4}-[0-9]{2}/#) != nil
+    }
+
     static func changes(from before: AudioTags, to after: AudioTags) -> [Self] {
         TagField.allCases.compactMap { field in
             let old = field.value(in: before)

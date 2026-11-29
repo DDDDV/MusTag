@@ -30,7 +30,7 @@
 		<true/>
 	</dict>
 	<key>NSAppleMusicUsageDescription</key>
-	<string>Use Apple Music to look up album, release year, track and disc details for songs recognized by Shazam. 使用 Apple Music 补全 Shazam 识别歌曲的专辑、年份、曲序和碟号。</string>
+	<string>Use Apple Music to look up album, release date, track and disc details for songs recognized by Shazam. 使用 Apple Music 补全 Shazam 识别歌曲的专辑、发行日期、曲序和碟号。</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_http._tcp</string>

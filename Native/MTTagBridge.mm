@@ -7,6 +7,10 @@
 #include "id3v2tag.h"
 #include "id3v1tag.h"
 #include "id3v2header.h"
+#include "id3v2framefactory.h"
+#include "textidentificationframe.h"
+#include "unknownframe.h"
+#include "tutils.h"
 #include "attachedpictureframe.h"
 #include "flacfile.h"
 #include "flacpicture.h"
@@ -21,6 +25,8 @@
 #include "apetag.h"
 #include "wavpackfile.h"
 #include "xiphcomment.h"
+#include <algorithm>
+#include <array>
 #include <vector>
 
 static void MTError(NSError **error, NSString *english, NSString *chinese) {
@@ -143,16 +149,134 @@ static NSDictionary *MTReadArtwork(TagLib::File *file) {
     return fallback;
 }
 
-static bool MTCanEdit(TagLib::FileRef &file, NSError **error) {
+// A v2.3 downgrade re-encodes all date parts using TYER's encoding. Replay the
+// original unflagged fields on unrelated edits, including BOMs and terminators.
+class MTOriginalDateFrame final : public TagLib::ID3v2::Frame {
+public:
+    MTOriginalDateFrame(const TagLib::ByteVector &raw) : Frame(new Header(raw, 3)), fields(raw.mid(10)) {}
+    TagLib::String toString() const override { return {}; }
+private:
+    void parseFields(const TagLib::ByteVector &data) override { fields = data; }
+    TagLib::ByteVector renderFields() const override { return fields; }
+    TagLib::ByteVector fields;
+};
+
+class MTDateFrameFactory final : public TagLib::ID3v2::FrameFactory {
+public:
+    TagLib::ID3v2::Frame *createFrame(const TagLib::ByteVector &raw,
+                                      const TagLib::ID3v2::Header *header) const override {
+        auto *frame = FrameFactory::createFrame(raw, header);
+        if(header->majorVersion() != 3) return frame;
+        auto id = raw.mid(0, 4);
+        if(id == "TSIZ" || id == "TRDA" || id == "EQUA" || id == "RVAD") {
+            if(invalidID.isEmpty()) invalidID = id;
+            return frame;
+        }
+        if(id != "TYER" && id != "TDRC" && id != "TDAT" && id != "TIME") return frame;
+        auto &part = id == "TDAT" ? date : id == "TIME" ? time : year;
+        if(!part.isEmpty() || !frame || raw.size() < 10 || raw[8] || raw[9] ||
+           frame->size() == 0 || frame->size() > raw.size() - 10) {
+            if(invalidID.isEmpty()) invalidID = id;
+        } else {
+            part = raw.mid(0, 10 + frame->size());
+            // For globally unsynchronised tags TagLib has already removed escapes.
+            // A date containing FF can no longer be proven byte-identical on disk.
+            if(header->unsynchronisation() && part.find('\xff') >= 0)
+                invalidID = id;
+            if(&part == &year) originalYear = frame->toString();
+        }
+        return frame;
+    }
+
+    TagLib::ByteVector validate(const TagLib::ID3v2::Tag *tag) const {
+        if(!invalidID.isEmpty()) return invalidID;
+        if(date.isEmpty() && time.isEmpty()) return {};
+        if(date.isEmpty()) return "TIME";
+        const auto &dates = tag->frameList("TDRC");
+        auto *text = dates.size() == 1 ?
+            dynamic_cast<TagLib::ID3v2::TextIdentificationFrame *>(dates.front()) : nullptr;
+        if(!text || text->fieldList().size() != 1 || originalYear.size() != 4) return "TDAT";
+        // downgradeFrames would rename a literal v2.4 TDRC mixed into v2.3.
+        if(year.mid(0, 4) == "TDRC") return "TDRC";
+        auto dayMonth = legacyText(tag, "TDAT");
+        if(dayMonth.size() != 4) return "TDAT";
+        auto expected = originalYear + "-" + dayMonth.substr(2, 2) + "-" + dayMonth.substr(0, 2);
+        if(!time.isEmpty()) {
+            auto hourMinute = legacyText(tag, "TIME");
+            if(hourMinute.size() != 4) return "TIME";
+            expected += "T" + hourMinute.substr(0, 2) + ":" + hourMinute.substr(2, 2);
+        }
+        if(text->toString() != expected) return time.isEmpty() ? "TDAT" : "TIME";
+        return {};
+    }
+
+    bool hasRawPart(const TagLib::ByteVector &id) const {
+        return (id == "TDAT" && !date.isEmpty()) || (id == "TIME" && !time.isEmpty());
+    }
+
+    void preserveUneditedDate(TagLib::ID3v2::Tag *tag) const {
+        if(!tag || year.isEmpty() || year.mid(0, 4) != "TYER") return;
+        for(auto id : {"TDRC", "TDAT", "TIME"}) tag->removeFrames(id);
+        for(const auto *part : {&year, &date, &time})
+            if(!part->isEmpty()) tag->addFrame(new MTOriginalDateFrame(*part));
+    }
+
+private:
+    static TagLib::String legacyText(const TagLib::ID3v2::Tag *tag, const char *id) {
+        const auto &frames = tag->frameList(id);
+        auto *frame = frames.size() == 1 ?
+            dynamic_cast<TagLib::ID3v2::UnknownFrame *>(frames.front()) : nullptr;
+        if(!frame || frame->data().size() < 5) return {};
+        const auto data = frame->data();
+        return TagLib::String(data.mid(1), TagLib::Utils::textEncodingFromByte(data[0]));
+    }
+    mutable TagLib::ByteVector year, date, time, invalidID;
+    mutable TagLib::String originalYear;
+};
+
+// Use the same parser for validation and writing. Both callers construct the
+// factory first so it remains alive until after the owning FileRef is destroyed.
+static TagLib::FileRef MTOpenForEdit(NSURL *url, MTDateFrameFactory &factory) {
+    auto path = url.fileSystemRepresentation;
+    NSString *ext = url.pathExtension.lowercaseString;
+    auto style = TagLib::AudioProperties::Average;
+    if([ext isEqual:@"mp3"]) return TagLib::FileRef(new TagLib::MPEG::File(path, false, style, &factory));
+    if([ext isEqual:@"wav"]) return TagLib::FileRef(new TagLib::RIFF::WAV::File(path, false, style, &factory));
+    if([ext isEqual:@"aiff"] || [ext isEqual:@"aif"] || [ext isEqual:@"aifc"])
+        return TagLib::FileRef(new TagLib::RIFF::AIFF::File(path, false, style, &factory));
+    if([ext isEqual:@"dsf"]) return TagLib::FileRef(new TagLib::DSF::File(path, false, style, &factory));
+    return TagLib::FileRef(path, true);
+}
+
+static bool MTRejectFrame(const TagLib::ByteVector &id, NSError **error) {
+    NSString *name = [[NSString alloc] initWithBytes:id.data() length:id.size() encoding:NSISOLatin1StringEncoding];
+    MTError(error, [NSString stringWithFormat:@"Cannot safely preserve tag frame (%@). The original was not changed.", name],
+            [NSString stringWithFormat:@"无法安全保留标签帧（%@）。原文件未修改。", name]);
+    return false;
+}
+
+static bool MTCanEdit(TagLib::FileRef &file, const MTDateFrameFactory &factory, NSError **error) {
     if(file.isNull() || !file.file()->isValid() || file.file()->readOnly()) {
         MTError(error, @"This audio file cannot be modified.", @"无法修改此音频文件。"); return false;
     }
     if(auto *tag = MTID3(file.file())) {
+        bool v3 = tag->header()->majorVersion() == 3;
+        if(v3) {
+            auto invalid = factory.validate(tag);
+            if(!invalid.isEmpty()) return MTRejectFrame(invalid, error);
+        }
+        static constexpr std::array discardedInV3 = {
+            "ASPI", "EQU2", "RVA2", "SEEK", "SIGN", "TDRL", "TDTG", "TMOO", "TPRO", "TSST"
+        };
         for(const auto *frame : tag->frameList()) {
-            if(frame->frameID().size() != 4 || frame->header()->tagAlterPreservation()) {
-                MTError(error, @"This file contains a legacy or discard-on-edit tag that cannot be preserved safely. The original was not changed.", @"文件含有旧版标签或标记为编辑时丢弃的标签，无法安全保留。原文件未修改。");
-                return false;
+            auto id = frame->frameID();
+            if(v3 && (id == "TDAT" || id == "TIME")) {
+                if(factory.hasRawPart(id)) continue;
+                return MTRejectFrame(id, error);
             }
+            if(id.size() != 4 || frame->header()->tagAlterPreservation() ||
+               (v3 && std::any_of(discardedInV3.begin(), discardedInV3.end(), [&id](auto name) { return id == name; })))
+                return MTRejectFrame(id, error);
         }
     }
     return true;
@@ -170,6 +294,24 @@ static bool MTSave(TagLib::FileRef &file, bool saveSecondary = false) {
         return mpeg->save(TagLib::MPEG::File::AllTags, TagLib::File::StripNone, version, TagLib::File::DoNotDuplicate);
     }
     return file.save();
+}
+
+// ID3v1's public setter takes an integer, so setYear(7) renders "7" plus
+// padding. Keep a leading-zero year as four digits in an existing trailer.
+static constexpr unsigned int MTID3v1YearOffset = 93;
+static bool MTPreserveID3v1Year(TagLib::File *file, const TagLib::ID3v1::Tag *tag,
+                                 const TagLib::ByteVector &year) {
+    if(year.isEmpty() || year[0] != '0') return true;
+    const auto trailer = tag->render();
+    if(trailer.mid(MTID3v1YearOffset, 4) == year) return true;
+    auto start = file->length() - static_cast<TagLib::offset_t>(trailer.size());
+    if(start < 0) return false;
+    file->seek(start);
+    if(file->readBlock(trailer.size()) != trailer) return false;
+    file->seek(start + MTID3v1YearOffset);
+    file->writeBlock(year);
+    file->seek(start + MTID3v1YearOffset);
+    return file->readBlock(4) == year;
 }
 
 @implementation MTTagBridge
@@ -193,12 +335,18 @@ static bool MTSave(TagLib::FileRef &file, bool saveSecondary = false) {
 
 + (BOOL)writeTags:(NSDictionary<NSString *,NSString *> *)tags toURL:(NSURL *)url error:(NSError **)error {
     try {
-        TagLib::FileRef file(url.fileSystemRepresentation, true);
-        if(!MTCanEdit(file, error)) return NO;
+        MTDateFrameFactory factory;
+        auto file = MTOpenForEdit(url, factory);
+        if(!MTCanEdit(file, factory, error)) return NO;
         auto properties = MTProperties(file.file());
-        auto *wav = dynamic_cast<TagLib::RIFF::WAV::File *>(file.file());
+        auto *mpeg = dynamic_cast<TagLib::MPEG::File *>(file.file());
         auto *secondary = MTSecondaryTag(file.file());
+        // MPEG::File always has an in-memory ID3v1Tag(), even without a trailer.
+        if(mpeg && mpeg->hasID3v1Tag()) secondary = mpeg->ID3v1Tag();
+        auto *id3v1 = dynamic_cast<TagLib::ID3v1::Tag *>(secondary);
+        auto trailerYear = id3v1 ? id3v1->render().mid(MTID3v1YearOffset, 4) : TagLib::ByteVector();
         auto secondaryProperties = secondary ? secondary->properties() : TagLib::PropertyMap();
+        bool dateChanged = false;
         bool secondaryChanged = false;
         // Start from the full map; changing one field must not erase other tags.
         for(NSString *key in MTKeys()) {
@@ -209,6 +357,7 @@ static bool MTSave(TagLib::FileRef &file, bool saveSecondary = false) {
             // then serializes empty TRACKNUMBER/DISCNUMBER lists as numeric zero.
             // Reading without insertion preserves absent fields during other edits.
             if([MTString(properties.value(property)) isEqualToString:value]) continue;
+            if(property == "DATE") dateChanged = true;
             if(secondaryProperties.contains(property)) {
                 secondaryChanged = true;
                 if(value.length == 0) secondaryProperties.erase(property);
@@ -217,15 +366,42 @@ static bool MTSave(TagLib::FileRef &file, bool saveSecondary = false) {
             if(value.length == 0) properties.erase(property);
             else properties.replace(property, TagLib::StringList(TagLib::String(value.UTF8String, TagLib::String::UTF8)));
         }
+        // Preserve MPEG's existing mirroring policy, projecting DATE into the
+        // trailer's four-byte year before ID3v1::Tag::setProperties parses it.
+        if(mpeg && secondary) {
+            auto originalDate = secondaryProperties.value("DATE");
+            secondaryProperties = properties;
+            if(!dateChanged) {
+                if(originalDate.isEmpty()) secondaryProperties.erase("DATE");
+                else secondaryProperties.replace("DATE", originalDate);
+            }
+            secondaryChanged = true;
+        }
+        if(dateChanged && id3v1) {
+            trailerYear.clear();
+            NSString *date = MTString(properties.value("DATE"));
+            if(date.length == 10 && [date rangeOfString:@"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+                                                options:NSRegularExpressionSearch].location == 0) {
+                NSString *year = [date substringToIndex:4];
+                if(year.integerValue > 0) {
+                    trailerYear = TagLib::ByteVector::fromCString(year.UTF8String);
+                    secondaryProperties.replace("DATE", TagLib::StringList(year.UTF8String));
+                    secondaryChanged = true;
+                }
+            }
+        }
         if(secondaryChanged) secondary->setProperties(secondaryProperties);
-        TagLib::Tag *primary = wav ? static_cast<TagLib::Tag *>(wav->ID3v2Tag()) : MTAPE(file.file(), true);
+        TagLib::Tag *primary = MTID3(file.file(), true);
+        if(!primary) primary = MTAPE(file.file(), true);
         auto unsupported = primary ? primary->setProperties(properties) : file.file()->setProperties(properties);
         for(NSString *key in MTKeys()) {
             if(unsupported.contains(TagLib::String([MTKeys()[key] UTF8String], TagLib::String::UTF8))) {
                 MTError(error, @"A requested field cannot be stored in this format.", @"此格式无法保存所选字段。"); return NO;
             }
         }
+        if(!dateChanged) factory.preserveUneditedDate(MTID3(file.file()));
         bool saved = MTSave(file, secondaryChanged);
+        if(saved && id3v1) saved = MTPreserveID3v1Year(file.file(), id3v1, trailerYear);
         if(!saved) MTError(error, @"Could not save the audio metadata.", @"无法保存音频标签。");
         return saved;
     } catch(...) { MTError(error, @"The audio metadata could not be written.", @"无法写入音频标签。"); }
@@ -238,8 +414,9 @@ static bool MTSave(TagLib::FileRef &file, bool saveSecondary = false) {
         MTError(error, @"The cover must be a valid JPEG or PNG image no larger than 8 MB.", @"封面须为有效的 JPEG 或 PNG 图片，且不超过 8 MiB。"); return NO;
     }
     try {
-        TagLib::FileRef file(url.fileSystemRepresentation, true);
-        if(!MTCanEdit(file, error)) return NO;
+        MTDateFrameFactory factory;
+        auto file = MTOpenForEdit(url, factory);
+        if(!MTCanEdit(file, factory, error)) return NO;
         TagLib::ByteVector bytes(static_cast<const char *>(data.bytes), static_cast<unsigned int>(data.length));
         if(auto *tag = MTID3(file.file(), true)) {
             const auto frames = tag->frameList("APIC");
@@ -292,6 +469,7 @@ static bool MTSave(TagLib::FileRef &file, bool saveSecondary = false) {
         } else {
             MTError(error, @"This container cannot store a cover.", @"此音频容器无法保存封面。"); return NO;
         }
+        factory.preserveUneditedDate(MTID3(file.file()));
         bool saved = MTSave(file);
         if(!saved) MTError(error, @"Could not save the cover image.", @"无法保存封面图片。");
         return saved;

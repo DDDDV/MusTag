@@ -35,8 +35,8 @@ struct WelcomeView: View {
                             .accessibilityAddTraits(.isHeader)
 
                         Text(L10n.text(
-                            "Batch-identify music in \(AudioFormats.summary) to fill in titles, artists, albums, years, genres and covers, or edit tags manually. All files are copied to this device. Review and confirm before saving to the Music folder.",
-                            "支持 \(AudioFormats.summary)，批量识别并补全歌名、艺术家、专辑、年份、流派与封面，也可手动编辑标签。所有文件先复制到本机，预览确认后保存到 Music 文件夹。"))
+                            "Batch-identify music in \(AudioFormats.summary) to fill in titles, artists, albums, release dates, genres and covers, or edit tags manually. All files are copied to this device. Review and confirm before saving to the Music folder.",
+                            "支持 \(AudioFormats.summary)，批量识别并补全歌名、艺术家、专辑、发行日期、流派与封面，也可手动编辑标签。所有文件先复制到本机，预览确认后保存到 Music 文件夹。"))
                             .font(.subheadline)
                             .lineSpacing(5)
                             .foregroundStyle(.secondary)

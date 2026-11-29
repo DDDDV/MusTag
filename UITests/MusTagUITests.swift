@@ -1246,7 +1246,8 @@ final class MusTagUITests: XCTestCase {
         let detailsDone = app.buttons["shazamMetadataDetailsDoneButton"]
         XCTAssertTrue(detailsDone.waitForExistence(timeout: 5))
         for (field, value) in [("subtitle", "Shazam supplementary details"),
-                               ("isrc", "USAAA2600001"), ("appleMusicID", "456")] {
+                               ("isrc", "USAAA2600001"), ("appleMusicID", "456"),
+                               ("releaseDate", "1998")] {
             let row = app.descendants(matching: .any).matching(identifier: "shazamMetadata_\(field)").firstMatch
             for _ in 0..<4 where !row.isHittable { app.swipeUp() }
             XCTAssertTrue(row.isHittable, field)

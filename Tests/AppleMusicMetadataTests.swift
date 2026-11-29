@@ -10,8 +10,8 @@ final class AppleMusicMetadataTests: XCTestCase {
                 _ = try await AppleMusicMetadataService.song(id: id,
                     authorizationStatus: { XCTFail("Invalid IDs must not check authorization"); return .authorized },
                     requestAuthorization: { XCTFail("Invalid IDs must not request authorization"); return .denied },
-                    loadSong: { _ in XCTFail("Invalid IDs must not reach the catalog"); return nil },
-                    loadAlbums: { _ in XCTFail("Invalid IDs must not load albums"); return nil })
+                    storefront: { XCTFail("Invalid IDs must not look up the storefront"); return "us" },
+                    request: { _ in XCTFail("Invalid IDs must not reach the catalog"); return Data() })
                 XCTFail("Expected invalid ID: \(id)")
             } catch { XCTAssertTrue(error is MusTagError) }
         }
@@ -21,7 +21,7 @@ final class AppleMusicMetadataTests: XCTestCase {
         for status in [MusicAuthorization.Status.denied, .restricted] {
             do {
                 _ = try await lookup(status: status,
-                    loadSong: { _ in XCTFail("Denied access must not query the catalog"); return nil })
+                    request: { _ in XCTFail("Denied access must not query the catalog"); return Data() })
                 XCTFail("Expected permission error")
             } catch {
                 XCTAssertTrue(error is MusTagError)
@@ -35,7 +35,10 @@ final class AppleMusicMetadataTests: XCTestCase {
         let authorization = expectation(description: "Music permission requested")
         let result = try await lookup(id: " 123 ", status: .notDetermined,
             requestAuthorization: { authorization.fulfill(); return .authorized },
-            loadSong: { id in XCTAssertEqual(id, "123"); return song })
+            request: { request in
+                XCTAssertEqual(request.url?.absoluteString, "https://api.music.apple.com/v1/catalog/us/songs/123?include=albums")
+                return song
+            })
         await fulfillment(of: [authorization], timeout: 1)
         XCTAssertEqual(result?.id, "123")
         XCTAssertEqual(result?.title, "Song")
@@ -44,29 +47,22 @@ final class AppleMusicMetadataTests: XCTestCase {
     func testDecliningFirstPermissionRequestKeepsCatalogUnused() async {
         do {
             _ = try await lookup(status: .notDetermined, requestAuthorization: { .denied },
-                loadSong: { _ in XCTFail("Declined access must not query the catalog"); return nil })
+                request: { _ in XCTFail("Declined access must not query the catalog"); return Data() })
             XCTFail("Expected permission error")
         } catch { XCTAssertTrue(error is MusTagError) }
     }
 
     func testExactCatalogSongSuppliesReleaseFieldsAndPersists() async throws {
-        let song = try fixtureSong()
-        let album = try fixtureAlbum(id: "456", artist: "Various Artists")
-        let optional = try await lookup(loadSong: { _ in song }, loadAlbums: { item in
-            XCTAssertEqual(item.id.rawValue, "123")
-            return [album]
-        })
+        let song = try fixtureSong(albums: ["data": [fixtureAlbum("Various Artists")]])
+        let optional = try await lookup(request: { _ in song })
         let result = try XCTUnwrap(optional)
         XCTAssertEqual(result.artist, "Artist")
         XCTAssertEqual(result.albumTitle, "Album")
         XCTAssertEqual(result.albumArtist, "Various Artists")
         XCTAssertEqual(result.trackNumber, 7)
         XCTAssertEqual(result.discNumber, 2)
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        let release = try XCTUnwrap(result.releaseDate)
-        XCTAssertEqual(calendar.dateComponents([.year, .month, .day], from: release),
-                       DateComponents(year: 2001, month: 12, day: 31))
+        XCTAssertEqual(result.releaseDateText, "2001-12-31")
+        XCTAssertEqual(MusicRecognitionService.appleMusicTags(result).year, "2001-12-31")
         XCTAssertEqual(result.isrc, "USAAA0000001")
         XCTAssertEqual(result.duration, 210)
         XCTAssertEqual(result.genres, ["Pop"])
@@ -76,39 +72,59 @@ final class AppleMusicMetadataTests: XCTestCase {
                                                 from: JSONEncoder().encode(result)), result)
     }
 
-    func testUnavailableOrDifferentCatalogIDNeverLoadsRelationships() async throws {
-        let unrelated = try fixtureSong(id: "999")
-        for song in [nil, unrelated] {
-            let result = try await lookup(loadSong: { _ in song }, loadAlbums: { _ in
-                XCTFail("Missing or unrelated songs must not load albums")
-                return nil
-            })
+    func testUnavailableOrDifferentCatalogID() async throws {
+        for response in [Data(#"{"data":[]}"#.utf8), try fixtureSong(id: "999"), try fixtureSong(type: "albums")] {
+            let result = try await lookup(request: { _ in response })
             XCTAssertNil(result)
         }
     }
 
-    func testOptionalAlbumFailurePreservesKnownSongFields() async throws {
-        let song = try fixtureSong()
-        let result = try await lookup(loadSong: { _ in song }, loadAlbums: { _ in throw URLError(.timedOut) })
-        XCTAssertEqual(result?.albumTitle, "Album")
-        XCTAssertEqual(result?.trackNumber, 7)
-        XCTAssertEqual(result?.discNumber, 2)
-        XCTAssertNotNil(result?.releaseDate)
-        XCTAssertNil(result?.albumArtist, "Song artist must not be guessed as album artist")
+    func testCatalogRequestFailureOnlyExposesFixedDiagnosisAndCode() async {
+        let error = NSError(domain: NSURLErrorDomain, code: NSURLErrorTimedOut,
+                            userInfo: [NSLocalizedDescriptionKey: "private-token"])
+        do {
+            _ = try await lookup(request: { _ in throw error })
+            XCTFail("Expected catalog failure")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("NSURLErrorDomain -1001"))
+            XCTAssertFalse(error.localizedDescription.contains("private-token"))
+        }
     }
 
-    func testAmbiguousAlbumsDoNotChooseAnAlbumArtist() async throws {
-        let song = try fixtureSong()
-        let first = try fixtureAlbum(id: "456", artist: "Artist")
-        let second = try fixtureAlbum(id: "789", artist: "Various Artists")
-        let result = try await lookup(loadSong: { _ in song }, loadAlbums: { _ in [first, second] })
-        XCTAssertNil(result?.albumArtist)
-        XCTAssertEqual(result?.trackNumber, 7)
+    func testAlbumArtistRequiresASingleFullyIncludedAlbum() async throws {
+        let album = fixtureAlbum("Various Artists")
+        let cases: [[String: Any]?] = [nil, ["data": []], ["data": [album, album]], ["data": "invalid"],
+                                       ["next": "/page2", "data": [album]], ["data": [["id": "456", "type": "albums"]]]]
+        for albums in cases {
+            let song = try fixtureSong(albums: albums)
+            let result = try await lookup(request: { _ in song })
+            XCTAssertEqual(result?.albumTitle, "Album")
+            XCTAssertEqual(result?.trackNumber, 7)
+            XCTAssertEqual(result?.discNumber, 2)
+            XCTAssertEqual(result?.releaseDateText, "2001-12-31")
+            XCTAssertNil(result?.albumArtist)
+        }
+    }
+
+    func testRawReleaseDatePrecisionAndGregorianValidity() throws {
+        let cases: [(Any, String?)] = [
+            ("2001-12-31", "2001-12-31"), ("1998", "1998"), ("1998-04", "1998"),
+            ("0001-01-01", "0001-01-01"), ("9999-12-31", "9999-12-31"),
+            ("2000-02-29", "2000-02-29"), ("1900-02-29", nil), ("2024-02-30", nil),
+            ("0000", nil), ("1998-00", nil), ("1998-13", nil), ("1998-12-00", nil),
+            (1998, nil), (NSNull(), nil), ("1998-4", nil), ("1998-04-01T00:00:00Z", nil), ("1998\n", nil), ("１９９８", nil)
+        ]
+        for (raw, expected) in cases {
+            let data = try fixtureSong(attributes: ["releaseDate": raw])
+            let song = try XCTUnwrap(AppleMusicMetadataService.metadata(from: data, id: "123"))
+            XCTAssertEqual(song.releaseDateText, expected, String(describing: raw))
+            XCTAssertEqual(MusicRecognitionService.appleMusicTags(song).year, expected ?? "", String(describing: raw))
+        }
     }
 
     func testMissingReleaseFieldsRemainUnknown() throws {
         let song = try fixtureSong(attributes: ["name": "Song", "artistName": "Artist", "genreNames": []])
-        let result = AppleMusicMetadataService.metadata(from: song)
+        let result = try XCTUnwrap(AppleMusicMetadataService.metadata(from: song, id: "123"))
         XCTAssertNil(result.albumTitle)
         XCTAssertNil(result.albumArtist)
         XCTAssertNil(result.releaseDate)
@@ -126,7 +142,7 @@ final class AppleMusicMetadataTests: XCTestCase {
             "url": "https://user:secret@music.apple.com/song/123",
             "artwork": ["width": 10, "height": 10, "url": "http://is1-ssl.mzstatic.com/{w}x{h}.jpg"]
         ])
-        let result = AppleMusicMetadataService.metadata(from: song)
+        let result = try XCTUnwrap(AppleMusicMetadataService.metadata(from: song, id: "123"))
         XCTAssertEqual(result.title, "Song")
         XCTAssertEqual(result.artist, "Artist")
         XCTAssertEqual(result.genres, ["Pop"])
@@ -137,16 +153,15 @@ final class AppleMusicMetadataTests: XCTestCase {
         XCTAssertNil(result.artworkURL)
     }
 
-    func testCatalogAndRelationshipCancellationAlwaysPropagate() async throws {
-        let song = try fixtureSong()
+    func testCatalogAndStorefrontCancellationAlwaysPropagate() async {
         for error in [CancellationError() as Error, URLError(.cancelled) as Error] {
             do {
-                _ = try await lookup(loadSong: { _ in throw error })
+                _ = try await lookup(request: { _ in throw error })
                 XCTFail("Catalog cancellation must propagate")
             } catch { XCTAssertTrue(error is CancellationError) }
             do {
-                _ = try await lookup(loadSong: { _ in song }, loadAlbums: { _ in throw error })
-                XCTFail("Optional album cancellation must propagate")
+                _ = try await lookup(storefront: { throw error }, request: { _ in XCTFail(); return Data() })
+                XCTFail("Storefront cancellation must propagate")
             } catch { XCTAssertTrue(error is CancellationError) }
         }
     }
@@ -154,11 +169,11 @@ final class AppleMusicMetadataTests: XCTestCase {
     func testCancellingInFlightCatalogLookupStopsSupplementation() async {
         let started = expectation(description: "Catalog lookup started")
         let task = Task {
-            try await lookup(loadSong: { _ in
+            try await lookup(request: { _ in
                 started.fulfill()
                 try await Task.sleep(nanoseconds: 30_000_000_000)
-                return nil
-            }, loadAlbums: { _ in XCTFail("Cancelled lookups must not load albums"); return nil })
+                return Data()
+            })
         }
         await fulfillment(of: [started], timeout: 1)
         task.cancel()
@@ -239,14 +254,15 @@ final class AppleMusicMetadataTests: XCTestCase {
         requestAuthorization: AppleMusicMetadataService.AuthorizationRequest = {
             XCTFail("Determined authorization must not prompt again"); return .denied
         },
-        loadSong: AppleMusicMetadataService.SongLoader = { _ in nil },
-        loadAlbums: AppleMusicMetadataService.AlbumLoader = { _ in nil }
+        storefront: AppleMusicMetadataService.Storefront = { "US" },
+        request: AppleMusicMetadataService.CatalogRequest
     ) async throws -> AppleMusicSongMetadata? {
         try await AppleMusicMetadataService.song(id: id, authorizationStatus: { status },
-            requestAuthorization: requestAuthorization, loadSong: loadSong, loadAlbums: loadAlbums)
+            requestAuthorization: requestAuthorization, storefront: storefront, request: request)
     }
 
-    private func fixtureSong(id: String = "123", attributes: [String: Any]? = nil) throws -> Song {
+    private func fixtureSong(id: String = "123", type: String = "songs",
+                             attributes: [String: Any]? = nil, albums: [String: Any]? = nil) throws -> Data {
         let attributes = attributes ?? [
             "name": "Song", "artistName": "Artist", "albumName": "Album", "genreNames": ["Pop"],
             "releaseDate": "2001-12-31", "trackNumber": 7, "discNumber": 2,
@@ -255,15 +271,12 @@ final class AppleMusicMetadataTests: XCTestCase {
             "artwork": ["width": 1200, "height": 1200,
                         "url": "https://is1-ssl.mzstatic.com/artwork/{w}x{h}.jpg"]
         ]
-        let data = try JSONSerialization.data(withJSONObject: ["id": id, "type": "songs", "attributes": attributes])
-        return try JSONDecoder().decode(Song.self, from: data)
+        var song: [String: Any] = ["id": id, "type": type, "attributes": attributes]
+        if let albums { song["relationships"] = ["albums": albums] }
+        return try JSONSerialization.data(withJSONObject: ["data": [song]])
     }
 
-    private func fixtureAlbum(id: String, artist: String) throws -> Album {
-        let data = try JSONSerialization.data(withJSONObject: [
-            "id": id, "type": "albums",
-            "attributes": ["name": "Album", "artistName": artist, "genreNames": ["Pop"], "trackCount": 10]
-        ])
-        return try JSONDecoder().decode(Album.self, from: data)
+    private func fixtureAlbum(_ artist: String) -> [String: Any] {
+        ["id": "456", "type": "albums", "attributes": ["artistName": artist]]
     }
 }

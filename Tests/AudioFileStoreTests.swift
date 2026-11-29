@@ -1,3 +1,4 @@
+import UIKit
 import UniformTypeIdentifiers
 import Foundation
 import XCTest
@@ -1191,4 +1192,235 @@ private struct FixtureCodec: AudioMetadataCodec {
         let range = try XCTUnwrap(data.range(of: marker + encoded))
         return [(offset: UInt64(range.lowerBound + marker.count + 1), length: UInt64(encoded.count - 2))]
     }
+}
+
+// Assemble and inspect the disk representation independently of TagLib.
+private enum RawID3 {
+    static func integer(_ n: Int, width: Int, littleEndian: Bool = false) -> Data {
+        let bytes = (0..<width).map { UInt8(truncatingIfNeeded: n >> (8 * $0)) }
+        return Data(littleEndian ? bytes : bytes.reversed())
+    }
+
+    static func frame(_ id: String, _ value: String, flags: [UInt8] = [0, 0], utf16: Bool = false) -> Data {
+        let body = utf16 ? Data([1, 0xfe, 0xff]) + value.data(using: .utf16BigEndian)! : Data([0]) + Data(value.utf8)
+        let header = id.count == 3 ? integer(body.count, width: 3) : integer(body.count, width: 4) + Data(flags)
+        return Data(id.utf8) + header + body
+    }
+
+    static func seed(_ url: URL, frames: [Data], version: UInt8 = 3) throws {
+        let body = frames.reduce(into: Data()) { $0.append($1) } + Data(repeating: 0, count: 16)
+        let size = [21, 14, 7, 0].map { UInt8((body.count >> $0) & 0x7f) }
+        let tag = Data([73, 68, 51, version, 0, 0] + size) + body
+        var bytes = try Data(contentsOf: url)
+        switch url.pathExtension {
+        case "mp3":
+            bytes.insert(contentsOf: tag, at: 0)
+        case "dsf":
+            bytes.replaceSubrange(20..<28, with: integer(bytes.count, width: 8, littleEndian: true))
+            bytes.append(tag)
+            bytes.replaceSubrange(12..<20, with: integer(bytes.count, width: 8, littleEndian: true))
+        case "wav", "aiff":
+            let little = url.pathExtension == "wav"
+            bytes.append(Data("ID3 ".utf8) + integer(tag.count, width: 4, littleEndian: little) + tag)
+            if !tag.count.isMultiple(of: 2) { bytes.append(0) }
+            bytes.replaceSubrange(4..<8, with: integer(bytes.count - 8, width: 4, littleEndian: little))
+        default: throw CocoaError(.fileReadUnsupportedScheme)
+        }
+        try bytes.write(to: url)
+    }
+
+    static func dateFrames(at url: URL) throws -> [String: [Data]] {
+        let data = try Data(contentsOf: url, options: .mappedIfSafe)
+        let start: Int
+        switch url.pathExtension {
+        case "mp3": start = 0
+        case "dsf": start = data[20..<28].reversed().reduce(0) { $0 << 8 | Int($1) }
+        default:
+            let marker = Data("ID3".utf8) + Data([3, 0, 0])
+            start = try XCTUnwrap(data.range(of: marker)?.lowerBound)
+        }
+        XCTAssertEqual(data[start..<(start + 6)], Data([73, 68, 51, 3, 0, 0]))
+        let end = start + 10 + data[(start + 6)..<(start + 10)].reduce(0) { $0 << 7 | Int($1) }
+        guard end <= data.count else { throw CocoaError(.fileReadCorruptFile) }
+        var offset = start + 10
+        var frames: [String: [Data]] = [:]
+        while offset + 10 <= end, data[offset] != 0 {
+            let id = String(decoding: data[offset..<(offset + 4)], as: UTF8.self)
+            let length = data[(offset + 4)..<(offset + 8)].reduce(0) { $0 << 8 | Int($1) }
+            let next = offset + 10 + length
+            guard next <= end else { throw CocoaError(.fileReadCorruptFile) }
+            if ["TYER", "TDAT", "TIME", "TDRC"].contains(id) {
+                frames[id, default: []].append(data.subdata(in: offset..<next))
+            }
+            offset = next
+        }
+        return frames
+    }
+
+    static func assertDate(_ year: String, dayMonth: String?, at url: URL) throws {
+        let frames = try dateFrames(at: url)
+        var expected = ["TYER": year]
+        expected["TDAT"] = dayMonth
+        XCTAssertEqual(Set(frames.keys), Set(expected.keys))
+        for (id, value) in expected {
+            XCTAssertEqual(frames[id]?.count, 1)
+            let raw = try XCTUnwrap(frames[id]?.first)
+            XCTAssertEqual(raw[8..<10], Data([0, 0]))
+            let encoding: String.Encoding = raw[10] == 1 ? .utf16 : .isoLatin1
+            XCTAssertEqual(String(data: raw.dropFirst(11), encoding: encoding), value, id)
+        }
+    }
+}
+
+extension AudioFileStoreTests {
+    private func sample(_ ext: String) throws -> URL {
+        try XCTUnwrap(Bundle(for: Self.self).url(forResource: "sample", withExtension: ext, subdirectory: "Fixtures"))
+    }
+
+    private func dateTestCover() throws -> AudioArtwork {
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).image { context in
+            UIColor.purple.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+        }
+        return AudioArtwork(data: try XCTUnwrap(image.pngData()), mimeType: "image/png")
+    }
+
+    func testFullDateAndCoverSaveAndUndoInEveryFormat() async throws {
+        for format in AudioFormats.allCases {
+            let source = try sample(format.rawValue)
+            let copy = root.appendingPathComponent(source.lastPathComponent)
+            try FileManager.default.copyItem(at: source, to: copy)
+            if format == .dsf {
+                try RawID3.seed(copy, frames: [RawID3.frame("TYER", "2014"), RawID3.frame("TDAT", "0925")])
+            }
+            try await checkDateSaveAndUndo(copy, in: root)
+        }
+    }
+
+    private func checkDateSaveAndUndo(_ source: URL, in directory: URL) async throws {
+        let codec = NativeMetadataCodec()
+        let originalHash = try AudioFileStore.fileHash(source)
+        let payload = try NativeAudio.payloadHash(url: source)
+        let state = directory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: state) }
+        let store = AudioFileStore(codec: codec, storageDirectory: state)
+        var document = try await firstDocument(source, store: store)
+        let cover = try dateTestCover()
+        let edition = AppleMusicSongMetadata(id: "123", title: "", artist: "", releaseDateText: "2014-09-25")
+        document.draft.year = MusicRecognitionService.appleMusicTags(edition).year
+        document.draftArtwork = try await store.storeArtwork(cover)
+        let (saved, backup) = try await store.save(document)
+        let snapshot = try codec.read(from: saved.url)
+        XCTAssertEqual(snapshot.tags.year, "2014-09-25", source.lastPathComponent)
+        XCTAssertEqual(snapshot.artwork, cover)
+        XCTAssertEqual(try NativeAudio.payloadHash(url: saved.url), payload)
+        if source.pathExtension == "dsf" { try RawID3.assertDate("2014", dayMonth: "2509", at: saved.url) }
+        let restored = try await store.restore(backup)
+        XCTAssertEqual(try AudioFileStore.fileHash(restored.url), originalHash)
+    }
+
+    func testRawV23DatesSurviveUnrelatedEditsAndExplicitReplacements() throws {
+        for ext in ["mp3", "dsf", "wav", "aiff"] {
+            for dayMonth in ["1709", "0925", "0903", "0825", "0919"] {
+                let source = root.appendingPathComponent("\(dayMonth).\(ext)")
+                try FileManager.default.copyItem(at: sample(ext), to: source)
+                var frames = [RawID3.frame("TYER", "2014"),
+                              RawID3.frame("TDAT", dayMonth, utf16: dayMonth == "1709")]
+                if dayMonth == "1709" { frames.append(RawID3.frame("TIME", "1205")) }
+                try RawID3.seed(source, frames: frames)
+                // TagLib exposes the TDRC time separator as a space in its DATE property.
+                let expected = "2014-" + dayMonth.suffix(2) + "-" + dayMonth.prefix(2) + (dayMonth == "1709" ? " 12:05" : "")
+                XCTAssertEqual(try NativeMetadataCodec().read(from: source).tags.year, expected)
+                try checkDateEdits(source, in: root, edits: [.title, .cover, .titleAndCover, .fullDate, .year])
+            }
+        }
+    }
+
+    private enum Edit { case title, cover, titleAndCover, fullDate, year }
+
+    private func checkDateEdits(_ source: URL, in directory: URL, edits: [Edit]) throws {
+        let codec = NativeMetadataCodec()
+        let payload = try NativeAudio.payloadHash(url: source)
+        let originalFrames = try RawID3.dateFrames(at: source)
+        XCTAssertEqual(originalFrames["TYER"]?.count, 1)
+        XCTAssertEqual(originalFrames["TDAT"]?.count, 1)
+        let cover = try dateTestCover()
+        for edit in edits {
+            let url = directory.appendingPathComponent(UUID().uuidString).appendingPathExtension(source.pathExtension)
+            try FileManager.default.copyItem(at: source, to: url)
+            defer { try? FileManager.default.removeItem(at: url) }
+            var tags = try codec.read(from: url).tags
+            switch edit {
+            case .title, .titleAndCover: tags.title = "Edited title"
+            case .year: tags.year = "2001"
+            case .fullDate: tags.year = "2014-09-25"
+            case .cover: break
+            }
+            if edit != .cover { try codec.write(tags, to: url) }
+            if edit == .cover || edit == .titleAndCover { try codec.writeArtwork(cover, to: url) }
+            let snapshot = try codec.read(from: url)
+            XCTAssertEqual(snapshot.tags, tags)
+            if edit == .cover || edit == .titleAndCover { XCTAssertEqual(snapshot.artwork, cover) }
+            switch edit {
+            case .year: try RawID3.assertDate("2001", dayMonth: nil, at: url)
+            case .fullDate: try RawID3.assertDate("2014", dayMonth: "2509", at: url)
+            default: XCTAssertEqual(try RawID3.dateFrames(at: url), originalFrames)
+            }
+            XCTAssertEqual(try NativeAudio.payloadHash(url: url), payload)
+        }
+    }
+
+    func testUnsafeRawFramesBlockBothWritersWithoutChangingAnyBytes() throws {
+        let year = RawID3.frame("TYER", "2014"), date = RawID3.frame("TDAT", "1709"), time = RawID3.frame("TIME", "1205")
+        var cases: [(String, [Data])] = [
+            ("TDAT", [date]), ("TIME", [year, time]), ("TDAT", [year, date, date]),
+            ("TYER", [year, year, date]), ("TIME", [year, date, time, time]),
+            ("TDAT", [year, RawID3.frame("TDAT", "17")]), ("TIME", [year, date, RawID3.frame("TIME", "12")]),
+            ("TDAT", [RawID3.frame("TDRC", "2014-09-17"), date]),
+            ("TDRC", [RawID3.frame("TDRC", "2014"), date]),
+            ("ZZZZ", [RawID3.frame("ZZZZ", "private", flags: [0x80, 0])])
+        ]
+        for flags: [UInt8] in [[0x80, 0], [0x20, 0], [0, 1]] {
+            cases.append(("TDAT", [year, RawID3.frame("TDAT", "1709", flags: flags)]))
+            cases.append(("TIME", [year, date, RawID3.frame("TIME", "1205", flags: flags)]))
+        }
+        for id in ["TSIZ", "TRDA", "EQUA", "RVAD", "ASPI", "EQU2", "RVA2", "SEEK", "SIGN",
+                   "TDRL", "TDTG", "TMOO", "TPRO", "TSST", "XYZ", "TDA", "TIM"] {
+            cases.append((id, [RawID3.frame(id, "abcd")]))
+        }
+        let cover = try dateTestCover()
+        for (id, frames) in cases {
+            let url = root.appendingPathComponent(UUID().uuidString + ".mp3")
+            try FileManager.default.copyItem(at: sample("mp3"), to: url)
+            try RawID3.seed(url, frames: frames, version: id.count == 3 ? 2 : 3)
+            let original = try AudioFileStore.fileHash(url)
+            let codec = NativeMetadataCodec()
+            XCTAssertThrowsError(try codec.write(AudioTags(title: "New title"), to: url), id) {
+                XCTAssertTrue($0.localizedDescription.contains(id), $0.localizedDescription)
+            }
+            XCTAssertEqual(try AudioFileStore.fileHash(url), original, id)
+            XCTAssertThrowsError(try codec.writeArtwork(cover, to: url), id) {
+                XCTAssertTrue($0.localizedDescription.contains(id), $0.localizedDescription)
+            }
+            XCTAssertEqual(try AudioFileStore.fileHash(url), original, id)
+        }
+    }
+
+    func testExternalDSFSamplesPreserveRawDatesAndUndoExactly() async throws {
+        guard let path = ProcessInfo.processInfo.environment["MUSTAG_DSF_SAMPLES"] else {
+            throw XCTSkip("Set TEST_RUNNER_MUSTAG_DSF_SAMPLES to the extracted DSF sample directory.")
+        }
+        let directory = URL(fileURLWithPath: path, isDirectory: true)
+        let sources = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension.lowercased() == "dsf" }
+        XCTAssertEqual(sources.count, 4)
+        let work = directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: work) }
+        for source in sources {
+            try checkDateEdits(source, in: work, edits: [.title, .cover])
+            try await checkDateSaveAndUndo(source, in: work)
+        }
+    }
+
 }

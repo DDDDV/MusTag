@@ -3,6 +3,17 @@ import XCTest
 @testable import MusTag
 
 final class ReviewFlowTests: XCTestCase {
+    func testReviewWarnsOnlyWhenReducingReleaseDateToYear() {
+        for before in ["2014-09", "2014-09-25", "2014-25-09", "2014-09-25T12:05", "2014-09-25 12:05"] {
+            XCTAssertTrue(TagFieldDiff(field: .year, before: before, after: "2015").reducesDateToYear)
+            XCTAssertFalse(TagFieldDiff(field: .title, before: before, after: "2015").reducesDateToYear)
+        }
+        for (before, after) in [("2014", "2015"), ("", "2015"), ("2014-09-25", ""),
+                                ("2014-09-25", "20ab"), ("2014-09-25", "2015-01-01")] {
+            XCTAssertFalse(TagFieldDiff(field: .year, before: before, after: after).reducesDateToYear)
+        }
+    }
+
     private var root: URL!
 
     override func setUpWithError() throws {
