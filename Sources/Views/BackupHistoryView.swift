@@ -100,6 +100,11 @@ private struct BackupHistoryRow: View, Equatable {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(backup.originalURL.lastPathComponent).font(.body.weight(.medium))
+            if let name = backup.renamedFilename {
+                Text("→ " + name).font(.subheadline)
+                    .accessibilityLabel(L10n.text("Saved as ", "保存后文件名为") + name)
+                    .accessibilityIdentifier("backupWrittenName_\(backup.id)")
+            }
             Text(backup.createdAt, format: .dateTime.year().month().day().hour().minute())
                 .font(.caption).foregroundStyle(.secondary)
             if missing {

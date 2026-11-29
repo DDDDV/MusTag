@@ -1,7 +1,7 @@
 import Foundation
 
 enum RestoreState {
-    case ready, alreadyOriginal, newerSave, externallyChanged
+    case ready, alreadyOriginal, newerSave, externallyChanged, destinationOccupied
 
     var canRestore: Bool { self == .ready || self == .alreadyOriginal }
 
@@ -14,11 +14,20 @@ enum RestoreState {
         case .newerSave:
             L10n.text("Undo newer saves first, starting with the most recent.",
                       "存在更新的未撤销修改，请从最近一次保存开始倒序撤销。")
+        case .destinationOccupied:
+            L10n.text("Another item is using the original filename. Move it or rename it before undoing this save.",
+                      "原文件名已被其他项目占用。请先移走该项目或为其改名，再撤销此次保存。")
         case .externallyChanged:
             L10n.text("The file changed outside MusTag. Restoration has stopped to protect it.",
                       "文件已被其他 App 或外部更改，恢复已停止以保护文件。")
         }
     }
+}
+
+struct FilenameDiff: Equatable, Sendable {
+    let before: String
+    let after: String
+    static var label: String { L10n.text("Filename", "文件名") }
 }
 
 struct RestorePreview: Sendable {
@@ -28,10 +37,12 @@ struct RestorePreview: Sendable {
     let restoredCover: AudioArtwork?
     let coverChanged: Bool
     let hasTagComparison: Bool
-    var onlyByteChanges: Bool { state == .ready && fields.isEmpty && !coverChanged }
+    let filename: FilenameDiff?
+    var onlyByteChanges: Bool { state == .ready && fields.isEmpty && !coverChanged && filename == nil }
 
     init(state: RestoreState, before: AudioTags?, after: AudioTags?,
-         currentCover: AudioArtwork? = nil, restoredCover: AudioArtwork? = nil) {
+         currentCover: AudioArtwork? = nil, restoredCover: AudioArtwork? = nil, filename: FilenameDiff? = nil) {
+        self.filename = filename
         self.state = state
         hasTagComparison = before != nil && after != nil
         fields = if let before, let after { TagFieldDiff.changes(from: before, to: after) } else { [] }

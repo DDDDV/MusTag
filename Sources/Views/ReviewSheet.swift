@@ -24,6 +24,7 @@ enum ReviewFilter: String, CaseIterable, Identifiable, Sendable {
 
 struct ReviewItem: Identifiable, Equatable, Sendable {
     let id: UUID
+    let renameInput: FilenameRenameInput?
     let fileName: String
     let metadataPreview: String
     let displayTitle: String
@@ -119,6 +120,7 @@ struct ReviewItem: Identifiable, Equatable, Sendable {
             .joined(separator: "\n")
             .lowercased()
 
+        self.renameInput = FilenameRenameInput(document)
         self.id = document.id
         self.fileName = document.fileName
         self.displayTitle = title
@@ -179,7 +181,7 @@ struct ReviewSnapshot: Equatable, Sendable {
         self.summary = summary
     }
 
-    func filteredItems(filter: ReviewFilter, query: String, excludedIDs: Set<UUID>) -> [ReviewItem] {
+    func filteredItems(filter: ReviewFilter, query: String, excludedIDs: Set<UUID>, filenames: [UUID: PlannedFilename] = [:]) -> [ReviewItem] {
         let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let hasQuery = !trimmedQuery.isEmpty
         return items.filter { item in
@@ -191,7 +193,7 @@ struct ReviewSnapshot: Equatable, Sendable {
             case .excluded: if !excludedIDs.contains(item.id) { return false }
             }
             if hasQuery {
-                return item.searchIndex.contains(trimmedQuery)
+                return item.searchIndex.contains(trimmedQuery) || filenames[item.id]?.name.lowercased().contains(trimmedQuery) == true
             }
             return true
         }
@@ -285,6 +287,15 @@ struct ReviewSheet: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
+    private struct FilenameRequest: Equatable {
+        let inputs: [FilenameRenameInput]
+        let policy: SaveFilenamePolicy
+    }
+    @State private var overridePolicy: SaveFilenamePolicy?
+    @State private var keptNames: Set<UUID> = []
+    @State private var plannedNames: [UUID: PlannedFilename] = [:]
+    @State private var plannedRequest: FilenameRequest?
+    @State private var planningError: String?
     @State private var cachedSnapshot: ReviewSnapshot?
     @State private var excludedIDs: Set<UUID> = []
     @State private var expandedIDs: Set<UUID>
@@ -303,9 +314,16 @@ struct ReviewSheet: View {
 
     var body: some View {
         let snapshot = cachedSnapshot ?? ReviewSnapshot(documents: model.documents, targetIDs: documentIDs)
+        let policy = overridePolicy ?? model.saveFilenamePolicy
+        let inputs = policy == .keepOriginal ? [] : snapshot.items.compactMap { item in
+            excludedIDs.contains(item.id) || keptNames.contains(item.id) ? nil : item.renameInput
+        }
+        let request = FilenameRequest(inputs: inputs, policy: policy)
+        let ready = inputs.isEmpty || (plannedRequest == request && planningError == nil)
+        let names = inputs.isEmpty || plannedRequest != request ? [:] : plannedNames
         let filters = snapshot.availableFilters(excludedIDs: excludedIDs)
         let filter = filters.contains(activeFilter) ? activeFilter : .all
-        let items = snapshot.filteredItems(filter: filter, query: searchText, excludedIDs: excludedIDs)
+        let items = snapshot.filteredItems(filter: filter, query: searchText, excludedIDs: excludedIDs, filenames: names)
         let selection = snapshot.selectionSummary(excludedIDs: excludedIDs)
         NavigationStack {
             Group {
@@ -316,7 +334,7 @@ struct ReviewSheet: View {
                         Button(L10n.text("Done", "完成")) { dismiss() }
                     }
                 } else {
-                    reviewList(items, filters: isBatch ? filters : [], filter: filter)
+                    reviewList(items, filters: isBatch ? filters : [], filter: filter, policy: policy, filenames: names)
                 }
             }
             .navigationTitle(L10n.text("Review changes", "预览修改"))
@@ -336,6 +354,16 @@ struct ReviewSheet: View {
                     VStack(spacing: 0) {
                         if !searchFocused {
                             PreviewActionBar {
+                                if policy != .keepOriginal || overridePolicy != nil {
+                                    Text(L10n.text("This save", "本次保存") + " · " + policy.label + " · " +
+                                         L10n.text("\(names.count) to rename", "将重命名 \(names.count) 个文件"))
+                                        .accessibilityIdentifier("reviewFilenameSummary")
+                                }
+                                if !ready {
+                                    if plannedRequest == request, let planningError {
+                                        Text(planningError)
+                                    } else { ProgressView(L10n.text("Checking filenames…", "正在核对文件名…")) }
+                                }
                                 if isBatch {
                                     Text(selection.summary(total: snapshot.items.count))
                                         .accessibilityIdentifier("reviewSelectionSummary")
@@ -344,10 +372,10 @@ struct ReviewSheet: View {
                                 Button(L10n.text("Save changes", "保存修改")) {
                                     let ids = snapshot.selectedIDs(excludedIDs: excludedIDs)
                                     guard !ids.isEmpty, !model.isWorking else { return }
-                                    model.save(ids)
+                                    model.save(ids, policy: policy, keepNames: keptNames, confirmedNames: names)
                                     dismiss()
                                 }
-                                .disabled(selection.fileCount == 0 || model.isWorking)
+                                .disabled(selection.fileCount == 0 || model.isWorking || !ready)
                                 .accessibilityIdentifier("confirmSaveButton")
                             }
                         }
@@ -361,11 +389,28 @@ struct ReviewSheet: View {
                 if !filters.contains(activeFilter) { activeFilter = .all }
             }
         }
+        .task(id: request) {
+            // Returning to an earlier selection still needs a fresh directory listing.
+            plannedRequest = nil
+            guard !inputs.isEmpty else { return }
+            do {
+                let result = try await model.plannedFilenames(inputs, policy: policy)
+                try Task.checkCancellation()
+                plannedNames = result
+                planningError = nil
+            } catch {
+                guard !Task.isCancelled else { return }
+                plannedNames = [:]
+                planningError = error.localizedDescription
+            }
+            plannedRequest = request
+        }
         .tint(.primary)
         .presentationDragIndicator(.visible)
         .onReceive(model.$documents) { documents in
             let snapshot = ReviewSnapshot(documents: documents, targetIDs: documentIDs)
             let retained = Set(snapshot.items.map(\.id))
+            keptNames.formIntersection(snapshot.items.compactMap { $0.renameInput?.id })
             excludedIDs.formIntersection(retained)
             expandedIDs.formIntersection(retained)
             cachedSnapshot = snapshot
@@ -411,7 +456,8 @@ struct ReviewSheet: View {
         .padding(.vertical, 6)
     }
 
-    private func reviewList(_ items: [ReviewItem], filters: [ReviewFilter], filter: ReviewFilter) -> some View {
+    private func reviewList(_ items: [ReviewItem], filters: [ReviewFilter], filter: ReviewFilter,
+                            policy: SaveFilenamePolicy, filenames: [UUID: PlannedFilename]) -> some View {
         List {
             if filters.count > 1 {
                 Menu {
@@ -456,7 +502,11 @@ struct ReviewSheet: View {
                 let expanded = expandedIDs.contains(item.id)
                 ReviewTrackRows(item: item, isBatch: isBatch, selected: selected, expanded: expanded,
                                    showsSeparator: item.id != items.last?.id, isWorking: model.isWorking,
-                                   toggleSelection: {
+                                   filename: filenames[item.id],
+                                   keepingName: selected && policy != .keepOriginal && keptNames.contains(item.id),
+                                   toggleName: {
+                    if keptNames.contains(item.id) { keptNames.remove(item.id) } else { keptNames.insert(item.id) }
+                }, toggleSelection: {
                     if selected { excludedIDs.insert(item.id) } else { excludedIDs.remove(item.id) }
                 }, toggleExpansion: {
                     withAnimation(.snappy(duration: 0.2)) {
@@ -508,6 +558,21 @@ struct ReviewSheet: View {
                 }
                 Divider()
             }
+            Menu {
+                ForEach(SaveFilenamePolicy.allCases, id: \.self) { policy in
+                    Button {
+                        overridePolicy = policy
+                    } label: {
+                        if policy == (overridePolicy ?? model.saveFilenamePolicy) {
+                            Label(policy.label, systemImage: "checkmark")
+                        } else { Text(policy.label) }
+                    }
+                    .accessibilityIdentifier("reviewFilenamePolicy_\(policy.rawValue)")
+                }
+            } label: {
+                Text(L10n.text("Filename for this save", "本次保存的文件名") + " · " + (overridePolicy ?? model.saveFilenamePolicy).label)
+            }
+            .accessibilityIdentifier("reviewFilenameMenu")
             Button(L10n.text("About saving and undo", "关于保存与撤销")) {
                 if typeSize.isAccessibilitySize { showsBackupSheet = true } else { showsBackupAlert = true }
             }
@@ -542,6 +607,9 @@ private struct ReviewTrackRows: View {
     let expanded: Bool
     let showsSeparator: Bool
     let isWorking: Bool
+    let filename: PlannedFilename?
+    let keepingName: Bool
+    let toggleName: () -> Void
     let toggleSelection: () -> Void
     let toggleExpansion: () -> Void
     let revertField: (TagField) -> Void
@@ -619,6 +687,20 @@ private struct ReviewTrackRows: View {
 
     private var details: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if let filename {
+                TagFieldDiffRow(filename: FilenameDiff(before: item.fileName, after: filename.name)) {
+                    nameButton(L10n.text("Keep name", "保留原名"))
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("reviewFilenameDiff_\(item.id)")
+                if filename.number > 1 {
+                    Text(L10n.text("A number was added because the name is taken in this folder.", "此文件夹内已有同名项目，已自动添加编号。"))
+                        .font(.caption).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("reviewFilenameConflict_\(item.id)")
+                }
+            } else if keepingName {
+                nameButton(L10n.text("Use rename rule", "恢复按规则命名"))
+            }
             if item.hasArtworkChange {
                 let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
                     : AnyLayout(HStackLayout(alignment: .top, spacing: 24))
@@ -658,6 +740,13 @@ private struct ReviewTrackRows: View {
         }
         .padding(.leading, isBatch ? 12 : 0)
         .padding(.bottom, 14)
+    }
+
+    private func nameButton(_ label: String) -> some View {
+        Button(label, action: toggleName)
+            .font(.caption).frame(minHeight: 44).buttonStyle(.borderless).disabled(isWorking)
+            .accessibilityLabel(label + " · " + item.fileName)
+            .accessibilityIdentifier("reviewToggleName_\(item.id)")
     }
 
     private var thumbnail: some View {

@@ -65,6 +65,36 @@ final class ConnectionDownloadTests: XCTestCase {
         XCTAssertFalse(manifest.contains(file.id))
     }
 
+    func testRenamedDownloadKeepsIdentityAcrossConcurrentAcceptAndUndo() async throws {
+        let original = try Data(contentsOf: fixture())
+        let repository = repository()
+        let connection = connection()
+        let file = RemoteFile(id: "/song", name: "Song.mp3", isDirectory: false)
+        let other = RemoteFile(id: "/other", name: "Other.mp3", isDirectory: false)
+        let local = try await repository.accept(stage(original), connection: connection, file: file, relativeComponents: [file.name])
+        let store = AudioFileStore(codec: NativeMetadataCodec(), storageDirectory: state, libraryDirectory: library)
+        let imported = try await store.importFiles(from: [local])
+        var doc = try XCTUnwrap(imported.documents.first)
+        let payload = try NativeAudio.payloadHash(url: local)
+        doc.draft.title = "Renamed download"
+        let staged = try stage(original)
+        async let concurrent = repository.accept(staged, connection: connection, file: other, relativeComponents: [other.name])
+        let (saved, backup) = try await store.save(doc, policy: .title)
+        let otherURL = try await concurrent
+        XCTAssertEqual(saved.fileName, "Renamed download.mp3")
+        XCTAssertEqual(try NativeAudio.payloadHash(url: saved.url), payload)
+        XCTAssertEqual(try NativeMetadataCodec().read(from: saved.url).tags.title, doc.draft.title)
+        let reuse = try await repository.accept(stage(original), connection: connection, file: file, relativeComponents: [file.name])
+        XCTAssertEqual(reuse, saved.url)
+        let restored = try await store.restore(backup)
+        let after = try await repository.existingFile(connection: connection, file: file)
+        XCTAssertEqual(after, local)
+        XCTAssertEqual(restored.url, local)
+        XCTAssertEqual(try Data(contentsOf: local), original)
+        XCTAssertEqual(Set(try audioFiles(in: library)), [otherURL, local])
+        XCTAssertEqual(try readManifest().files.count, 2)
+    }
+
     func testDeletingDownloadedFileInvalidatesExistingRepositoryAndAllowsRedownload() async throws {
         let original = try Data(contentsOf: fixture())
         let repository = repository()

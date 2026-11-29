@@ -1090,6 +1090,77 @@ final class MusTagUITests: XCTestCase {
         }
     }
 
+    func testFilenameSettingPersistsAndUndoRestoresOriginalName() throws {
+        app.launchEnvironment["MUSTAG_UI_TEST_LIBRARY_ID"] = UUID().uuidString
+        launchWithAudio()
+        app.tabBars.buttons["Settings"].tap()
+        app.buttons["renameOnSaveButton"].tap()
+        let example = app.staticTexts["filenamePolicyExample"]
+        XCTAssertEqual(example.label, "Track01.flac → Track01.flac")
+        app.buttons["filenamePolicy_artistTitle"].tap()
+        XCTAssertEqual(example.label, "Track01.flac → Jay Chou - Sunny Day.flac")
+        app.terminate()
+        app.launchArguments.removeAll { $0 == "--ui-testing-with-audio" }
+        app.launch()
+        let original = app.buttons["audioRow_UI Test.m4a"]
+        XCTAssertTrue(original.waitForExistence(timeout: 10))
+        original.tap()
+        let title = app.descendants(matching: .any)["tag_title"].firstMatch
+        title.tap()
+        title.typeText("Concert")
+        let name = "Test artist - " + (try XCTUnwrap(title.value as? String)) + ".m4a"
+        dismissFormKeyboard()
+        app.buttons["trackReviewButton"].tap()
+        XCTAssertTrue(app.staticTexts[name].waitForExistence(timeout: 5))
+        app.buttons["confirmSaveButton"].tap()
+        XCTAssertTrue(app.staticTexts[name].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Edit tags"].waitForExistence(timeout: 5))
+        app.navigationBars["Edit tags"].buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.buttons["audioRow_" + name].waitForExistence(timeout: 5))
+        app.tabBars.buttons["Settings"].tap()
+        app.buttons["backupHistoryButton"].tap()
+        app.buttons["Restore original"].firstMatch.tap()
+        let diff = app.descendants(matching: .any)["restoreFilenameDiff"].firstMatch
+        XCTAssertTrue(diff.waitForExistence(timeout: 5))
+        XCTAssertTrue(diff.label.contains(name + " → UI Test.m4a"))
+        app.buttons["confirmRestoreButton"].tap()
+        XCTAssertTrue(app.staticTexts["Restored"].waitForExistence(timeout: 10))
+        app.tabBars.buttons["Home"].tap()
+        XCTAssertTrue(original.waitForExistence(timeout: 5))
+    }
+
+    func testReviewFilenameOverrideKeepNameAndRevertTitle() throws {
+        launchWithAudio()
+        let song = app.buttons["audioRow_UI Test.m4a"]
+        XCTAssertTrue(song.waitForExistence(timeout: 10))
+        song.tap()
+        let title = app.descendants(matching: .any)["tag_title"].firstMatch
+        title.tap()
+        title.typeText("Edited")
+        let name = (try XCTUnwrap(title.value as? String)) + ".m4a"
+        dismissFormKeyboard()
+        app.buttons["trackReviewButton"].tap()
+        let toggle = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'reviewToggleName_'")).firstMatch
+        XCTAssertFalse(toggle.exists)
+        app.buttons["reviewMoreOptionsButton"].tap()
+        app.buttons["reviewFilenameMenu"].tap()
+        app.buttons["reviewFilenamePolicy_title"].tap()
+        XCTAssertTrue(app.staticTexts[name].waitForExistence(timeout: 5))
+        toggle.tap()
+        XCTAssertFalse(app.staticTexts[name].exists)
+        XCTAssertTrue(toggle.label.contains("Use rename rule"))
+        toggle.tap()
+        XCTAssertTrue(app.staticTexts[name].waitForExistence(timeout: 5))
+        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'reviewRevertField_' AND identifier ENDSWITH '_title'")).firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["No pending changes"].waitForExistence(timeout: 3))
+        XCTAssertFalse(toggle.exists)
+        XCTAssertFalse(app.staticTexts[name].exists)
+        app.buttons["Done"].tap()
+        app.tabBars.buttons["Settings"].tap()
+        app.buttons["renameOnSaveButton"].tap()
+        XCTAssertEqual(app.staticTexts["filenamePolicyExample"].label, "Track01.flac → Track01.flac")
+    }
+
     func testManualEditReviewSaveAndRestoreRealAudio() throws {
         launchWithAudio()
         let audio = app.buttons["audioRow_UI Test.m4a"]

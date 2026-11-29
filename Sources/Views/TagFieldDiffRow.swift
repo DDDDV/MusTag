@@ -1,7 +1,27 @@
 import SwiftUI
 
 struct TagFieldDiffRow<Accessory: View>: View {
-    let diff: TagFieldDiff
+    private let label: String
+    private let oldValue: String
+    private let newValue: String
+    private let strikeOriginal: Bool
+
+    init(diff: TagFieldDiff, @ViewBuilder accessory: @escaping () -> Accessory) {
+        label = diff.field.label
+        oldValue = displayTag(diff.before)
+        newValue = displayTag(diff.after)
+        strikeOriginal = diff.kind != .added
+        self.accessory = accessory
+    }
+
+    init(filename: FilenameDiff, @ViewBuilder accessory: @escaping () -> Accessory) {
+        label = FilenameDiff.label
+        oldValue = filename.before
+        newValue = filename.after
+        strikeOriginal = true
+        self.accessory = accessory
+    }
+
     @ViewBuilder var accessory: () -> Accessory
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -34,7 +54,7 @@ struct TagFieldDiffRow<Accessory: View>: View {
     }
 
     private var field: some View {
-        Text(diff.field.label).font(.caption).foregroundStyle(.secondary)
+        Text(label).font(.caption).foregroundStyle(.secondary)
     }
 
     private var stackedValues: some View {
@@ -49,15 +69,15 @@ struct TagFieldDiffRow<Accessory: View>: View {
     }
 
     private var before: some View {
-        Text(displayTag(diff.before))
+        Text(oldValue)
             .font(.subheadline)
             .foregroundStyle(.secondary)
-            .strikethrough(diff.kind != .added)
+            .strikethrough(strikeOriginal)
             .textSelection(.enabled)
     }
 
     private var after: some View {
-        Text(displayTag(diff.after))
+        Text(newValue)
             .font(.subheadline.weight(.medium))
             .foregroundStyle(.primary)
             .textSelection(.enabled)

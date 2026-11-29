@@ -192,7 +192,28 @@ actor AudioFileStore {
         return ImportResult(documents: documents, failures: failures, folders: folders)
     }
 
-    func save(_ document: AudioDocument) throws -> (AudioDocument, BackupRecord) {
+    private func filenameDirectory(at parent: URL) throws -> FilenameDirectory {
+        let directory = try validatedLibraryURL(parent)
+        let sensitive = try directory.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]).volumeSupportsCaseSensitiveNames
+        return FilenameDirectory(names: try manager.contentsOfDirectory(atPath: directory.path), caseSensitive: sensitive == true)
+    }
+
+    func plannedFilenames(_ inputs: [FilenameRenameInput], policy: SaveFilenamePolicy) throws -> [UUID: PlannedFilename] {
+        var directories: [URL: FilenameDirectory] = [:]
+        var result: [UUID: PlannedFilename] = [:]
+        for input in inputs {
+            try Task.checkCancellation()
+            guard let stem = policy.stem(for: input.tags) else { continue }
+            let source = try validatedLibraryURL(input.url, requireRegularFile: true)
+            let parent = source.deletingLastPathComponent()
+            if directories[parent] == nil { directories[parent] = try filenameDirectory(at: parent) }
+            result[input.id] = directories[parent]?.plan(source: source, stem: stem)
+        }
+        return result
+    }
+
+    func save(_ document: AudioDocument, policy: SaveFilenamePolicy = .keepOriginal,
+              confirmedName: PlannedFilename? = nil) throws -> (AudioDocument, BackupRecord) {
         try prepareStorage()
         try Task.checkCancellation()
         guard document.hasChanges else {
@@ -272,12 +293,26 @@ actor AudioFileStore {
                               "元数据备份无法准确恢复原文件，未修改任何文件。")
             }
         }
-        let backup = BackupRecord(
+        var target = source
+        if let input = FilenameRenameInput(document), let stem = policy.stem(for: input.tags) {
+            let parent = source.deletingLastPathComponent()
+            var directory = try filenameDirectory(at: parent)
+            if let planned = directory.plan(source: source, stem: stem, preferredNumber: confirmedName?.number ?? 1) {
+                let candidate = parent.appendingPathComponent(planned.name, isDirectory: false)
+                if try !destinationOccupied(candidate, byOtherThan: source) {
+                    target = try validatedLibraryURL(candidate)
+                }
+            }
+        }
+        let renaming = !Self.sameFileLocation(target, source)
+        var backup = BackupRecord(
             id: backupID, documentID: document.id, originalURL: source, backupURL: backupURL,
             originalHash: originalHash, writtenHash: writtenHash,
             originalShazamAttribution: document.originalShazamAttribution,
             originalScrapeStatus: document.effectiveOriginalScrapeStatus, backupHash: backupHash,
             libraryRelativePath: try relativeLibraryPath(source),
+            writtenLibraryRelativePath: renaming ? try relativeLibraryPath(target) : nil,
+            renamePending: renaming ? true : nil,
             originalTags: originalSnapshot.tags, writtenTags: verified.tags
         )
         try writeJournalRecord(backup)
@@ -287,9 +322,29 @@ actor AudioFileStore {
         try Task.checkCancellation()
         try coordinatedReplace(source, with: staged, expectedHash: originalHash, resultHash: writtenHash)
 
+        var renameWarning: String?
+        if let writtenPath = backup.writtenLibraryRelativePath, let oldPath = backup.libraryRelativePath {
+            do {
+                renameWarning = try moveAndRemap(source, to: target, expectedHash: writtenHash,
+                                                 fromPath: oldPath, toPath: writtenPath)
+            } catch {
+                // The verified tag write succeeded. Keep the original name if a
+                // competing writer claimed the target between planning and moving.
+                target = source
+                backup.writtenLibraryRelativePath = nil
+                renameWarning = L10n.text("Tags saved. The file kept its original name.", "标签已保存，文件保留了原名。")
+            }
+            backup.renamePending = nil
+            do { try writeJournalRecord(backup, replacing: true) }
+            catch {
+                // The pending record remains usable at either verified path.
+                renameWarning = L10n.text("Tags saved. The undo record could not be finalized.",
+                                          "标签已保存，撤销记录未能完成更新。")
+            }
+        }
         var updated = document
-        updated.url = source
-        updated.libraryRelativePath = backup.libraryRelativePath
+        updated.url = target
+        updated.libraryRelativePath = backup.writtenPath
         updated.bookmark = nil
         updated.original = verified.tags
         updated.draft = verified.tags
@@ -301,7 +356,7 @@ actor AudioFileStore {
         updated.artworkVersion = 1
         updated.duration = verified.duration
         updated.sourceHash = writtenHash
-        updated.error = nil
+        updated.error = renameWarning
         // A failed library-index write must not conceal a successful audio-file write.
         do { try updatePersistedDocument(updated) } catch {
             updated.error = L10n.text(
@@ -316,11 +371,75 @@ actor AudioFileStore {
         try readJournal().sorted { $0.createdAt > $1.createdAt }
     }
 
+    /// Walking the journal backwards resolves a whole batch of chains in one pass.
+    /// A restored row is history, and cannot be a successor for a pending undo.
+    private func latestSaves(_ journal: [BackupRecord]) -> [UUID: BackupRecord] {
+        var next: [UUID: [String: BackupRecord]] = [:]
+        var latest: [UUID: BackupRecord] = [:]
+        let ordered = journal.sorted { $0.createdAt > $1.createdAt }
+        for row in ordered {
+            guard let before = row.libraryRelativePath, let after = row.writtenPath else { continue }
+            let end = next[row.documentID]?[row.restored ? before : after] ?? row
+            latest[row.id] = end
+            if !row.restored { next[row.documentID, default: [:]][before] = end }
+        }
+        // Undoing A → B after B → C also moves the audio for the already
+        // restored second record. Walk restored links back to that earlier owner.
+        var previous: [UUID: [String: BackupRecord]] = [:]
+        for row in ordered.reversed() {
+            guard let before = row.libraryRelativePath, let after = row.writtenPath else { continue }
+            if row.restored, latest[row.id]?.id == row.id, let earlier = previous[row.documentID]?[before] {
+                latest[row.id] = earlier
+            }
+            previous[row.documentID, default: [:]][after] = latest[row.id]
+        }
+        return latest
+    }
+
+    private func restorePaths(_ backup: BackupRecord) throws -> (before: URL, after: URL) {
+        guard let before = backup.libraryRelativePath, let after = backup.writtenPath else { throw invalidUndoRecord() }
+        let original = try lexicalURL(before)
+        let written = try lexicalURL(after)
+        guard Self.sameFileLocation(original.deletingLastPathComponent(), written.deletingLastPathComponent()),
+              original.pathExtension == written.pathExtension else { throw invalidUndoRecord() }
+        return (original, written)
+    }
+
     private func restoreSource(_ backup: BackupRecord) throws -> URL {
-        guard let path = backup.libraryRelativePath else { throw invalidUndoRecord() }
+        let paths = try restorePaths(backup)
+        let preferred = backup.restored ? paths.before : paths.after
+        if backup.renamePending == true, !Self.sameFileLocation(paths.before, preferred),
+           let original = try? validatedLibraryURL(paths.before, requireRegularFile: true),
+           let names = try? manager.contentsOfDirectory(atPath: original.deletingLastPathComponent().path),
+           names.contains(original.lastPathComponent) {
+            let hash = try Self.fileHash(original)
+            if hash == backup.originalHash || hash == backup.writtenHash {
+                // An interrupted save may never have claimed the destination. A
+                // different file or a link can now legitimately occupy that name.
+                let written = try? validatedLibraryURL(preferred, requireRegularFile: true)
+                if try !names.contains(preferred.lastPathComponent) || written.map({ try Self.fileHash($0) }) != backup.writtenHash {
+                    return original
+                }
+            }
+        }
         do {
-            return try validatedLibraryURL(lexicalURL(path), requireRegularFile: true)
+            let source = try validatedLibraryURL(preferred, requireRegularFile: true)
+            // A case-only move may still be pending. Use the spelling actually on disk.
+            if !Self.sameFileLocation(paths.before, paths.after),
+               paths.before.lastPathComponent.caseInsensitiveCompare(paths.after.lastPathComponent) == .orderedSame {
+                let names = try manager.contentsOfDirectory(atPath: source.deletingLastPathComponent().path)
+                if !names.contains(source.lastPathComponent), names.contains(paths.before.lastPathComponent) {
+                    return try validatedLibraryURL(paths.before, requireRegularFile: true)
+                }
+            }
+            return source
         } catch let error as CocoaError where [.fileNoSuchFile, .fileReadNoSuchFile].contains(error.code) {
+            // Both a journaled save and an interrupted undo can leave the file at
+            // its original name. Accept that fallback only after verifying its bytes.
+            if !Self.sameFileLocation(paths.before, preferred), let source = try? validatedLibraryURL(paths.before, requireRegularFile: true) {
+                let hash = try Self.fileHash(source)
+                if hash == backup.writtenHash || hash == backup.originalHash { return source }
+            }
             throw message("The local audio file is missing.", "本地音频文件已缺失。")
         }
     }
@@ -373,7 +492,9 @@ actor AudioFileStore {
     private func withRestoreCopies<T>(_ backup: BackupRecord, journal: [BackupRecord],
                                       read: (URL, URL, URL, RestoreState) throws -> T) throws -> T {
         try Task.checkCancellation()
-        let source = try restoreSource(backup)
+        let paths = try restorePaths(backup)
+        let latest = latestSaves(journal)[backup.id] ?? backup
+        let source = try restoreSource(latest)
         let accessing = source.startAccessingSecurityScopedResource()
         defer { if accessing { source.stopAccessingSecurityScopedResource() } }
         let workspace = try makeWorkspace()
@@ -389,8 +510,10 @@ actor AudioFileStore {
                  ($0.libraryRelativePath != nil && $0.libraryRelativePath == backup.libraryRelativePath))
         }
         let state: RestoreState
-        if newerSave {
+        if newerSave || (latest.id != backup.id && latest.writtenPath != backup.writtenPath) {
             state = .newerSave
+        } else if !Self.sameFileLocation(source, paths.before), try destinationOccupied(paths.before, byOtherThan: source) {
+            state = .destinationOccupied
         } else if hash == backup.originalHash {
             state = .alreadyOriginal
         } else if hash == backup.writtenHash {
@@ -406,14 +529,17 @@ actor AudioFileStore {
         try Task.checkCancellation()
         let journal = try readJournal()
         let (backup, archive) = try verifiedBackup(requested.id, in: journal)
-        return try withRestoreCopies(backup, journal: journal) { _, current, original, state in
+        return try withRestoreCopies(backup, journal: journal) { source, current, original, state in
+            let originalName = backup.originalURL.lastPathComponent
+            let change = backup.renamedFilename == nil || source.lastPathComponent == originalName ? nil :
+                FilenameDiff(before: source.lastPathComponent, after: originalName)
             guard state.canRestore else {
-                return RestorePreview(state: state, before: backup.writtenTags, after: backup.originalTags)
+                return RestorePreview(state: state, before: backup.writtenTags, after: backup.originalTags, filename: change)
             }
             let before = try codec.read(from: current)
             let after = try stageOriginal(backup, archive: archive, current: current, original: original)
             return RestorePreview(state: state, before: before.tags, after: after.tags,
-                                  currentCover: before.artwork, restoredCover: after.artwork)
+                                  currentCover: before.artwork, restoredCover: after.artwork, filename: change)
         }
     }
 
@@ -422,27 +548,43 @@ actor AudioFileStore {
         try Task.checkCancellation()
         let journal = try readJournal()
         let (backup, archive) = try verifiedBackup(requestedBackup.id, in: journal)
-        let (source, snapshot, restoredCover) = try withRestoreCopies(backup, journal: journal) {
+        let paths = try restorePaths(backup)
+        let destination = paths.before
+        let (snapshot, restoredCover, mappingWarning, pendingAtOriginal) = try withRestoreCopies(backup, journal: journal) {
             source, current, original, state in
             guard state.canRestore else { throw MusTagError.message(state.message) }
             let snapshot = try stageOriginal(backup, archive: archive, current: current, original: original)
             let cover = try snapshot.artwork.map(storeArtwork)
-            if state == .ready {
-                try coordinatedReplace(source, with: original, expectedHash: backup.writtenHash, resultHash: backup.originalHash)
+            let atOriginal = Self.sameFileLocation(source, destination)
+            var warning: String?
+            if let from = backup.writtenLibraryRelativePath, let to = backup.libraryRelativePath,
+               try !atOriginal || !destinationOccupied(paths.after, byOtherThan: source) {
+                // Claim the old name exclusively before changing any bytes. If
+                // interrupted here, restoreSource can resume at the original path.
+                warning = try moveAndRemap(source, to: destination,
+                                           expectedHash: state == .ready ? backup.writtenHash : backup.originalHash,
+                                           fromPath: from, toPath: to)
             }
-            return (source, snapshot, cover)
+            if state == .ready {
+                try coordinatedReplace(destination, with: original, expectedHash: backup.writtenHash, resultHash: backup.originalHash,
+                                       checkingCancellation: atOriginal)
+            }
+            return (snapshot, cover, warning, backup.renamePending == true && atOriginal)
         }
+        let source = destination
         // Equal-to-original also covers a save cancelled before replacement, or a
         // successful restore interrupted before the journal update.
         var restored = backup
         restored.originalURL = source
         restored.restored = true
+        restored.renamePending = nil
+        if pendingAtOriginal { restored.writtenLibraryRelativePath = nil }
         try writeJournalRecord(restored, replacing: true)
         var document = AudioDocument(
             id: backup.documentID, url: source,
             bookmark: nil,
             original: snapshot.tags, draft: snapshot.tags, duration: snapshot.duration,
-            error: nil, sourceHash: backup.originalHash,
+            error: mappingWarning, sourceHash: backup.originalHash,
             originalArtwork: restoredCover, draftArtwork: restoredCover
         )
         document.originalShazamAttribution = backup.originalShazamAttribution
@@ -630,14 +772,23 @@ actor AudioFileStore {
     }
 
     func missingBackupAudio(in records: [BackupRecord]) -> Set<UUID> {
-        var availablePaths: [String: Bool] = [:]
+        let latest = latestSaves(records)
+        var available: [UUID: Bool] = [:]
+        var simplePaths: [String: Bool] = [:]
         var missing = Set<UUID>()
         for backup in records {
-            guard let path = backup.libraryRelativePath else { continue }
-            // Validate each owned path only once, even across many saves of the same file.
-            let available = availablePaths[path] ?? ((try? validatedLibraryURL(lexicalURL(path), requireRegularFile: true)) != nil)
-            availablePaths[path] = available
-            if !available { missing.insert(backup.id) }
+            guard let end = latest[backup.id], let path = end.writtenPath else { continue }
+            if available[end.id] == nil {
+                if end.renamedFilename == nil {
+                    if simplePaths[path] == nil {
+                        simplePaths[path] = (try? validatedLibraryURL(lexicalURL(path), requireRegularFile: true)) != nil
+                    }
+                    available[end.id] = simplePaths[path]
+                } else {
+                    available[end.id] = (try? restoreSource(end)) != nil
+                }
+            }
+            if available[end.id] == false { missing.insert(backup.id) }
         }
         return missing
     }
@@ -690,7 +841,7 @@ actor AudioFileStore {
         // Decode all affected indexes before deleting bytes. Corrupt metadata
         // must not turn an otherwise harmless request into an untracked delete.
         _ = try readLibrary()
-        _ = try readDeletionImportLocations()
+        _ = try readStoredImportLocations()
         _ = try readDownloadLocations()
         try writeJSON(plan, to: deletionURL)
         return try executeDeletion(plan)
@@ -721,7 +872,7 @@ actor AudioFileStore {
     private func executeDeletion(_ plan: LocalDeletionPlan) throws -> LocalDeletionResult {
         try validateDeletionPlan(plan)
         var library = try readLibrary()
-        var locations = try readDeletionImportLocations()
+        var locations = try readStoredImportLocations()
         var downloads = try readDownloadLocations()
         var deleted = Set<String>()
         var deletedDirectories = Set<String>()
@@ -776,7 +927,7 @@ actor AudioFileStore {
                                    failures: failures)
     }
 
-    private func readDeletionImportLocations() throws -> ImportLocations {
+    private func readStoredImportLocations() throws -> ImportLocations {
         guard manager.fileExists(atPath: importsURL.path) else { return ImportLocations() }
         _ = try validatedOwnedURL(importsURL, root: storageDirectory, requireRegularFile: true)
         return try JSONDecoder().decode(ImportLocations.self, from: Data(contentsOf: importsURL))
@@ -1163,7 +1314,87 @@ actor AudioFileStore {
         guard accessed else { throw message("The file provider did not return this file.", "文件提供器未返回此文件。") }
     }
 
-    private func coordinatedReplace(_ destination: URL, with staged: URL, expectedHash: String, resultHash: String) throws {
+    private func destinationOccupied(_ destination: URL, byOtherThan source: URL) throws -> Bool {
+        let parent = try validatedLibraryURL(destination.deletingLastPathComponent())
+        var info = stat()
+        guard lstat(destination.path, &info) == 0 else {
+            if errno == ENOENT { return false }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        // Two hard links can have the same inode and still be distinct entries.
+        return try manager.contentsOfDirectory(atPath: parent.path).contains(destination.lastPathComponent)
+            || source.lastPathComponent.caseInsensitiveCompare(destination.lastPathComponent) != .orderedSame
+    }
+
+    private func moveAndRemap(_ source: URL, to target: URL, expectedHash: String,
+                              fromPath: String, toPath: String) throws -> String? {
+        try DownloadManifest.lock.withLock {
+            // Resolve every affected identity before moving its file. Download
+            // acceptance shares this lock through its own lookup, move and commit.
+            var imports = try readStoredImportLocations()
+            var downloads = try readDownloadLocations()
+            if !Self.sameFileLocation(source, target) { try coordinatedRename(source, to: target, expectedHash: expectedHash) }
+            var failed = false
+            if imports.files.values.contains(fromPath) {
+                imports.files = imports.files.mapValues { $0 == fromPath ? toPath : $0 }
+                do { try writeJSON(imports, to: importsURL) } catch { failed = true }
+            }
+            if downloads.files.values.contains(fromPath) {
+                downloads.files = downloads.files.mapValues { $0 == fromPath ? toPath : $0 }
+                do { try writeJSON(downloads, to: downloadsURL) } catch { failed = true }
+            }
+            return failed ? L10n.text("The file was renamed, but its import or download location could not be updated.",
+                                      "文件已重命名，但导入或下载位置记录更新失败。") : nil
+        }
+    }
+
+    private func coordinatedRename(_ source: URL, to target: URL, expectedHash: String) throws {
+        let parent = source.deletingLastPathComponent()
+        guard Self.sameFileLocation(parent, target.deletingLastPathComponent()) else { throw localImportRequired() }
+        let coordinator = NSFileCoordinator()
+        var coordinationError: NSError?
+        var result: Result<Void, Error>?
+        coordinator.coordinate(writingItemAt: source, options: .forMoving,
+                               writingItemAt: target, options: .forReplacing, error: &coordinationError) { from, to in
+            result = Result {
+                // A coordinator can return the existing spelling of a case-only target.
+                let caseOnly = source.lastPathComponent.caseInsensitiveCompare(target.lastPathComponent) == .orderedSame
+                guard Self.sameFileLocation(from, source),
+                      Self.sameFileLocation(to, target) || (caseOnly && Self.sameFileLocation(to, source)) else {
+                    throw sourceChanged()
+                }
+                _ = try validatedLibraryURL(source, requireRegularFile: true)
+                guard try !destinationOccupied(target, byOtherThan: source) else {
+                    throw MusTagError.message(RestoreState.destinationOccupied.message)
+                }
+                _ = try validatedLibraryURL(target)
+                let physicalParent = parent.resolvingSymlinksInPath()
+                guard Self.sameFileLocation(physicalParent, parent) else { throw localImportRequired() }
+                let fd = open(physicalParent.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY)
+                guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+                defer { close(fd) }
+                var before = stat(), after = stat()
+                guard fstatat(fd, source.lastPathComponent, &before, AT_SYMLINK_NOFOLLOW) == 0,
+                      before.st_mode & S_IFMT == S_IFREG,
+                      try Self.fileHash(source, checkingCancellation: false) == expectedHash,
+                      fstatat(fd, source.lastPathComponent, &after, AT_SYMLINK_NOFOLLOW) == 0,
+                      LocalFileIdentity(before) == LocalFileIdentity(after) else { throw sourceChanged() }
+                coordinator.item(at: source, willMoveTo: target)
+                // APFS supports case-only changes with RENAME_EXCL in a single
+                // syscall. No temporary filename or overwrite window is needed.
+                guard renameatx_np(fd, source.lastPathComponent, fd, target.lastPathComponent, UInt32(RENAME_EXCL)) == 0 else {
+                    if errno == EEXIST { throw MusTagError.message(RestoreState.destinationOccupied.message) }
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
+                coordinator.item(at: source, didMoveTo: target)
+            }
+        }
+        if let result { return try result.get() }
+        throw coordinationError ?? NSError(domain: NSCocoaErrorDomain, code: NSFileWriteUnknownError)
+    }
+
+    private func coordinatedReplace(_ destination: URL, with staged: URL, expectedHash: String, resultHash: String,
+                                    checkingCancellation: Bool = true) throws {
         _ = try validatedLibraryURL(destination, requireRegularFile: true)
         var coordinationError: NSError?
         var operationError: Error?
@@ -1172,8 +1403,8 @@ actor AudioFileStore {
             accessed = true
             do {
                 _ = try validatedLibraryURL(coordinated, requireRegularFile: true)
-                try Task.checkCancellation()
-                guard try Self.fileHash(coordinated) == expectedHash else { throw sourceChanged() }
+                if checkingCancellation { try Task.checkCancellation() }
+                guard try Self.fileHash(coordinated, checkingCancellation: checkingCancellation) == expectedHash else { throw sourceChanged() }
                 // Ask Foundation for a safe-save location on the destination's
                 // volume. A grant for one document need not authorize arbitrary
                 // sibling files in its parent directory (especially providers).
@@ -1190,14 +1421,14 @@ actor AudioFileStore {
                 }
                 let replacement = replacementDirectory.appendingPathComponent(coordinated.lastPathComponent)
                 try manager.copyItem(at: staged, to: replacement)
-                guard try Self.fileHash(replacement) == resultHash else {
+                guard try Self.fileHash(replacement, checkingCancellation: checkingCancellation) == resultHash else {
                     throw message("The temporary write failed verification. The original was not changed.",
                                   "临时写入校验失败，原文件未修改。")
                 }
                 try synchronizeFile(replacement)
                 // Check again after copying: a network provider may take minutes.
-                guard try Self.fileHash(coordinated) == expectedHash else { throw sourceChanged() }
-                try Task.checkCancellation()
+                guard try Self.fileHash(coordinated, checkingCancellation: checkingCancellation) == expectedHash else { throw sourceChanged() }
+                if checkingCancellation { try Task.checkCancellation() }
                 _ = try validatedLibraryURL(coordinated, requireRegularFile: true)
                 _ = try manager.replaceItemAt(coordinated, withItemAt: replacement, backupItemName: nil, options: [])
                 // Once replacement starts, finish verification even when the user
@@ -1292,6 +1523,7 @@ actor AudioFileStore {
         }
         try JSONSerialization.data(withJSONObject: rows, options: .sortedKeys).write(to: journalURL, options: .atomic)
         try synchronizeFile(journalURL)
+        try synchronizeDirectory(storageDirectory)
     }
 
     private func indexData() throws -> Data? {

@@ -654,6 +654,34 @@ final class LibraryFlowTests: XCTestCase {
     }
 
     @MainActor
+    func testReviewSavesConfirmedNamesAndKeepsSkippedFilename() async throws {
+        let model = await loadedModel()
+        let urls = try ["First", "Second"].map { try audio($0, in: root) }
+        model.importFiles(urls)
+        try await waitUntilIdle(model)
+        for doc in model.documents {
+            var draft = doc.draft
+            draft.title = "Concert"
+            model.updateDraft(draft, for: doc.id)
+        }
+        let docs = model.documents
+        let selected = try XCTUnwrap(docs.first)
+        let skipped = try XCTUnwrap(docs.last)
+        let plan = try await model.plannedFilenames([selected].compactMap(FilenameRenameInput.init), policy: .title)
+        let target = try XCTUnwrap(plan[selected.id])
+        let snapshot = ReviewSnapshot(documents: docs, targetIDs: docs.map(\.id))
+        XCTAssertEqual(snapshot.filteredItems(filter: .all, query: target.name, excludedIDs: [], filenames: plan).map(\.id), [selected.id])
+        XCTAssertEqual(snapshot.filteredItems(filter: .all, query: skipped.fileName, excludedIDs: [], filenames: plan).map(\.id), [skipped.id])
+        let revision = model.localFilesRevision
+        model.save(Set(docs.map(\.id)), policy: .title, keepNames: [skipped.id], confirmedNames: plan)
+        try await waitUntilIdle(model)
+        XCTAssertGreaterThan(model.localFilesRevision, revision)
+        XCTAssertEqual(model.document(selected.id)?.fileName, target.name)
+        XCTAssertEqual(model.document(skipped.id)?.fileName, skipped.fileName)
+        XCTAssertEqual(model.document(skipped.id)?.original.title, "Concert")
+    }
+
+    @MainActor
     func testImmediateRestoreAfterRemovingFolderReturnsVisibleStandaloneFile() async throws {
         let album = try directory("Album")
         let song = try audio("Song", in: album)

@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 
 struct DownloadManifest: Codable {
+    static let lock = NSLock()
     static let filename = "connection-downloads.json"
     var directories: [String: String] = [:]   // Connection UUID → directory name under Connections.
     var files: [String: String] = [:]         // Remote identity hash → library-relative file path.
@@ -11,8 +12,6 @@ struct DownloadManifest: Codable {
 actor LocalDownloadRepository {
     nonisolated let libraryDirectory: URL
     private let stateURL: URL
-    // Multiple repositories can hold read leases and write to the same index.
-    private static let manifestLock = NSLock()
     private let manager = FileManager.default
     private let readMetadata: @Sendable (URL) throws -> AudioSnapshot
 
@@ -28,7 +27,7 @@ actor LocalDownloadRepository {
     func sourceDirectory(_ connection: RemoteConnection) throws -> URL {
         let lease = try LocalLibraryAccess.shared.acquire(libraryDirectory)
         defer { lease.release() }
-        return try Self.manifestLock.withLock {
+        return try DownloadManifest.lock.withLock {
             var manifest = try loadManifest()
             return try sourceDirectory(connection, manifest: &manifest)
         }
@@ -57,7 +56,9 @@ actor LocalDownloadRepository {
     }
 
     func existingFile(connection: RemoteConnection, file: RemoteFile) throws -> URL? {
-        try existingFile(in: loadManifest(), key: key(connection, file))
+        try DownloadManifest.lock.withLock {
+            try existingFile(in: loadManifest(), key: key(connection, file))
+        }
     }
 
     private func existingFile(in manifest: DownloadManifest, key: String) throws -> URL? {
@@ -117,8 +118,8 @@ actor LocalDownloadRepository {
 
     private func commit(_ staged: StagedFile, connection: RemoteConnection, file: RemoteFile,
                         name: String, folders: ArraySlice<String>) throws -> URL {
-        Self.manifestLock.lock()
-        defer { Self.manifestLock.unlock() }
+        DownloadManifest.lock.lock()
+        defer { DownloadManifest.lock.unlock() }
         try Task.checkCancellation()
         var manifest = try loadManifest()
         let fileKey = key(connection, file)

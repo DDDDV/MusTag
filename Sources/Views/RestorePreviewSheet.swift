@@ -97,6 +97,12 @@ struct RestorePreviewSheet: View {
                            "当前文件已偏离。以下仅展示保存时记录的标签，从当时写入值对比至原值。"))
                 .font(.callout)
         }
+        if let change = preview.filename {
+            TagFieldDiffRow(filename: change) { EmptyView() }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(FilenameDiff.label + " · " + change.before + " → " + change.after)
+                .accessibilityIdentifier("restoreFilenameDiff")
+        }
         if !preview.fields.isEmpty {
             comparisonHeading(preview.state.canRestore ? beforeLabel + " → " + afterLabel
                               : L10n.text("Recorded values → Original values", "当时写入值 → 原值"))

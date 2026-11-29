@@ -280,6 +280,14 @@ struct BackupRecord: Identifiable, Codable, Equatable, Sendable {
     var originalScrapeStatus: ScrapeStatus? = nil
     var backupHash: String
     var libraryRelativePath: String? = nil
+    var writtenLibraryRelativePath: String? = nil
+    // Only present while the journaled content write and directory rename are in flight.
+    var renamePending: Bool? = nil
+    var writtenPath: String? { writtenLibraryRelativePath ?? libraryRelativePath }
+    var renamedFilename: String? {
+        guard let path = writtenLibraryRelativePath, path != libraryRelativePath else { return nil }
+        return (path as NSString).lastPathComponent
+    }
     var originalTags: AudioTags? = nil
     var writtenTags: AudioTags? = nil
 }

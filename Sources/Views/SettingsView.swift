@@ -1,7 +1,7 @@
 import SwiftUI
 
 private enum SettingsDestination: Hashable {
-    case matchingRules, backups, licenses
+    case matchingRules, filename, backups, licenses
     case license(String)
 }
 
@@ -44,6 +44,11 @@ struct SettingsView: View {
                         Label(L10n.text("Match write rules", "匹配写入规则"), systemImage: "slider.horizontal.3")
                     }
                     .accessibilityIdentifier("matchingRulesButton")
+                    NavigationLink(value: SettingsDestination.filename) {
+                        Label(SaveFilenamePolicy.settingLabel, systemImage: "character.cursor.ibeam")
+                    }
+                    .accessibilityValue(model.saveFilenamePolicy.label)
+                    .accessibilityIdentifier("renameOnSaveButton")
                 }
 
                 if model.recognitionProvider == .acoustID {
@@ -121,6 +126,7 @@ struct SettingsView: View {
             }
             .navigationDestination(for: SettingsDestination.self) { destination in
                 switch destination {
+                case .filename: FilenameSettingsView()
                 case .matchingRules: MatchingRulesView()
                 case .backups: BackupHistoryView()
                 case .licenses: LicenseView()
@@ -128,6 +134,34 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+}
+
+private struct FilenameSettingsView: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        Form {
+            Section {
+                Picker(SaveFilenamePolicy.settingLabel, selection: $model.saveFilenamePolicy) {
+                    ForEach(SaveFilenamePolicy.allCases, id: \.self) { policy in
+                        Text(policy.label).tag(policy).accessibilityIdentifier("filenamePolicy_\(policy.rawValue)")
+                    }
+                }
+                .pickerStyle(.inline)
+            } footer: {
+                Text(L10n.text("Applies when you save a changed title. If a name is taken in the same folder, MusTag adds a number and keeps both files. Undo also restores the original filename.",
+                               "仅在保存修改过的歌名时生效。同一文件夹内遇到重名会自动编号，保留已有文件。撤销保存时也会恢复原文件名。"))
+            }
+            Section(L10n.text("Example", "示例")) {
+                let tags = AudioTags(title: L10n.text("Sunny Day", "晴天"), artist: L10n.text("Jay Chou", "周杰伦"), trackNumber: "1")
+                let stem = model.saveFilenamePolicy.stem(for: tags)
+                Text("Track01.flac → " + (stem.map { $0 + ".flac" } ?? "Track01.flac"))
+                    .accessibilityIdentifier("filenamePolicyExample")
+            }
+        }
+        .navigationTitle(SaveFilenamePolicy.settingLabel)
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

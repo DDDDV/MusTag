@@ -47,7 +47,7 @@ struct BackupDocuments {
     }
 
     func document(for record: BackupRecord) -> AudioDocument? {
-        let index = byID[record.documentID] ?? record.libraryRelativePath.flatMap { byRelativePath[pathKey($0)] }
+        let index = byID[record.documentID] ?? record.writtenPath.flatMap { byRelativePath[pathKey($0)] }
             ?? byPath[pathKey(record.originalURL.path)]
         return index.map { documents[$0] }
     }
@@ -101,6 +101,7 @@ actor BackupHistoryIndex {
     private struct Content: Equatable {
         let url: URL
         let relativePath: String?
+        let writtenPath: String?
         let before: AudioTags?
         let after: AudioTags?
     }
@@ -127,12 +128,18 @@ actor BackupHistoryIndex {
                 doc = library?.document(for: record)
             }
             let content = Content(url: record.originalURL, relativePath: record.libraryRelativePath ?? doc?.libraryRelativePath,
+                                  writtenPath: record.writtenLibraryRelativePath,
                                   before: record.originalTags ?? doc?.original, after: record.writtenTags ?? doc?.draft)
             let entry: Cached
             if let existing = cache[record.id], existing.content == content {
                 entry = existing
             } else {
                 var fields = [content.url.lastPathComponent, content.relativePath ?? content.url.path]
+                if let path = content.writtenPath {
+                    let filename = (path as NSString).lastPathComponent
+                    fields += [path, filename, content.url.path,
+                               content.url.deletingLastPathComponent().appendingPathComponent(filename, isDirectory: false).path]
+                }
                 for tags in [content.before, content.after].compactMap({ $0 }) {
                     fields += TagField.allCases.map { $0.value(in: tags) }
                 }

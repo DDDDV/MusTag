@@ -1105,6 +1105,11 @@ final class AudioFileStoreTests: XCTestCase {
         XCTAssertTrue(preview.fields.isEmpty)
         _ = try await store.restore(record)
         XCTAssertEqual(try Data(contentsOf: saved.url), padded)
+        let (_, renamedRecord) = try await store.save(doc, policy: .title)
+        let renamedPreview = try await store.previewRestore(renamedRecord)
+        XCTAssertTrue(renamedPreview.fields.isEmpty)
+        XCTAssertFalse(renamedPreview.onlyByteChanges)
+        XCTAssertEqual(renamedPreview.filename, FilenameDiff(before: "Original.mp3", after: doc.fileName))
         try assertNoTemporaryFiles()
     }
 
@@ -1120,6 +1125,213 @@ final class AudioFileStoreTests: XCTestCase {
         let data = try Data(contentsOf: backup.backupURL)
         XCTAssertNil(data.range(of: Data("audio samples remain identical".utf8)), file: file, line: line)
         _ = try AudioMetadataBackup(data: data)
+    }
+
+    func testFilenameRulesSanitizeComponentsAndBudgetWholeCharacters() throws {
+        var tags = AudioTags(title: "  ...Mr. Brightside?/  \n Live: \\ * \" < > | ... ", artist: "  周杰伦 ", trackNumber: "3/12")
+        XCTAssertNil(SaveFilenamePolicy.keepOriginal.stem(for: tags))
+        XCTAssertEqual(SaveFilenamePolicy.title.stem(for: tags), "Mr. Brightside Live")
+        XCTAssertEqual(SaveFilenamePolicy.artistTitle.stem(for: tags), "周杰伦 - Mr. Brightside Live")
+        XCTAssertEqual(SaveFilenamePolicy.trackTitle.stem(for: tags), "03 - Mr. Brightside Live")
+        tags.artist = "\n "
+        XCTAssertEqual(SaveFilenamePolicy.artistTitle.stem(for: tags), "Mr. Brightside Live")
+        for invalid in ["", "0", "-1", "/12", "3x/12"] {
+            tags.trackNumber = invalid
+            XCTAssertEqual(SaveFilenamePolicy.trackTitle.stem(for: tags), "Mr. Brightside Live")
+        }
+        tags.title = "...?*/\u{0000}.."
+        XCTAssertNil(SaveFilenamePolicy.title.stem(for: tags))
+        tags.title = "Mr. Brightside"
+        XCTAssertEqual(PlannedFilename.build(stem: tags.title, ext: "FLAC", number: 1)?.name, "Mr. Brightside.FLAC")
+        let cluster = "👩🏽‍🎤"
+        tags.title = String(repeating: cluster, count: 100)
+        let stem = try XCTUnwrap(SaveFilenamePolicy.title.stem(for: tags))
+        XCTAssertEqual(stem, tags.title)
+        let name = try XCTUnwrap(PlannedFilename.build(stem: stem, ext: "flac", number: 99)).name
+        XCTAssertEqual(name, String(repeating: cluster, count: (255 - " (99).flac".utf8.count) / cluster.utf8.count) + " (99).flac")
+        XCTAssertLessThanOrEqual(name.utf8.count, 255)
+    }
+
+    func testOnlyAChangedUsableTitleCanRename() async throws {
+        let store = makeStore()
+        var doc = try await firstDocument(fixture(), store: store)
+        XCTAssertNil(FilenameRenameInput(doc))
+        doc.draftArtwork = try await store.storeArtwork(AudioArtwork(data: Data([1]), mimeType: "image/png"))
+        XCTAssertNil(FilenameRenameInput(doc))
+        doc.draft.album = "Updated"
+        XCTAssertNil(FilenameRenameInput(doc))
+        doc.draft.title = " \n"
+        XCTAssertNil(FilenameRenameInput(doc))
+        doc.draft.title = "???"
+        let (saved, record) = try await store.save(doc, policy: .artistTitle)
+        XCTAssertNil(record.renamedFilename)
+        XCTAssertEqual(saved.url, doc.url)
+        XCTAssertEqual(saved.original.title, "???")
+    }
+
+    func testBatchPreviewAndSaveRespectDirectoryOccupantsAndReleasedNames() async throws {
+        let store = makeStore()
+        var first = try await firstDocument(fixture("First.mp3"), store: store)
+        var second = try await firstDocument(fixture("Second.mp3"), store: store)
+        var third = try await firstDocument(fixture("Third.mp3"), store: store)
+        first.draft.title = "Song"
+        second.draft.title = "Song"
+        third.draft.title = "First"
+        let occupied = first.url.deletingLastPathComponent().appendingPathComponent("Song.mp3")
+        try Data("occupied".utf8).write(to: occupied)
+        let docs = [first, second, third]
+        let plan = try await store.plannedFilenames(docs.compactMap(FilenameRenameInput.init), policy: .title)
+        XCTAssertEqual(docs.map { plan[$0.id]?.name }, ["Song (2).mp3", "Song (3).mp3", "First.mp3"])
+        let withoutFirst = try await store.plannedFilenames([second, third].compactMap(FilenameRenameInput.init), policy: .title)
+        XCTAssertEqual(withoutFirst[second.id]?.name, "Song (2).mp3")
+        XCTAssertEqual(withoutFirst[third.id]?.name, "First (2).mp3")
+        for doc in docs {
+            let (saved, _) = try await store.save(doc, policy: .title, confirmedName: plan[doc.id])
+            XCTAssertEqual(saved.fileName, plan[doc.id]?.name)
+        }
+        XCTAssertEqual(try Data(contentsOf: occupied), Data("occupied".utf8))
+    }
+
+    func testSaveRechecksANameClaimedAfterPreview() async throws {
+        let store = makeStore()
+        let external = try fixture()
+        var doc = try await firstDocument(external, store: store)
+        doc.draft.title = "Concert"
+        let input = try XCTUnwrap(FilenameRenameInput(doc))
+        let plan = try await store.plannedFilenames([input], policy: .title)
+        let name = try XCTUnwrap(plan[doc.id])
+        let occupied = doc.url.deletingLastPathComponent().appendingPathComponent(name.name)
+        let bytes = try Data(contentsOf: external)
+        try FileManager.default.createSymbolicLink(at: occupied, withDestinationURL: external)
+
+        let (saved, record) = try await store.save(doc, policy: .title, confirmedName: name)
+        XCTAssertEqual(saved.fileName, "Concert (2).mp3")
+        XCTAssertEqual(record.writtenPath, saved.libraryRelativePath)
+        let persisted = try await store.loadDocuments()
+        XCTAssertEqual(persisted.first?.url, saved.url)
+        XCTAssertTrue(try occupied.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == true)
+        XCTAssertEqual(try Data(contentsOf: external), bytes)
+    }
+
+    func testCaseOnlyRenameAndUndoUseExactDirectorySpelling() async throws {
+        let store = makeStore()
+        var doc = try await firstDocument(fixture("hello.mp3"), store: store)
+        doc.draft.title = "Hello"
+        let (saved, backup) = try await store.save(doc, policy: .title)
+        let parent = saved.url.deletingLastPathComponent()
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: parent.path), ["Hello.mp3"])
+        let restored = try await store.restore(backup)
+        XCTAssertEqual(restored.url, doc.url)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: parent.path), ["hello.mp3"])
+    }
+
+    func testRenameChainRestoresNamesBytesAndImportIdentity() async throws {
+        let store = makeStore()
+        let external = try fixture("Track01.mp3")
+        var doc = try await firstDocument(external, store: store)
+        let bytes = try Data(contentsOf: external)
+        let mapURL = root.appendingPathComponent("State/imports.json")
+        func mappedPath() throws -> String? {
+            let maps = try JSONDecoder().decode([String: [String: String]].self, from: Data(contentsOf: mapURL))
+            return maps["files"]?[external.standardizedFileURL.absoluteString]
+        }
+        doc.draft.title = "SongA"
+        let (first, a) = try await store.save(doc, policy: .title)
+        var edit = first
+        edit.draft.title = "SongB"
+        let (second, b) = try await store.save(edit, policy: .title)
+        XCTAssertEqual([first.fileName, second.fileName], ["SongA.mp3", "SongB.mp3"])
+        XCTAssertEqual(try mappedPath(), second.libraryRelativePath)
+        let reimported = try await firstDocument(external, store: store)
+        XCTAssertEqual(reimported.id, doc.id)
+        XCTAssertEqual(reimported.url, second.url)
+        let records = try await store.backups()
+        let missing = await store.missingBackupAudio(in: records)
+        XCTAssertTrue(missing.isEmpty)
+        let blocked = try await store.previewRestore(a)
+        XCTAssertEqual(blocked.state, .newerSave)
+        let preview = try await store.previewRestore(b)
+        XCTAssertEqual(preview.filename, FilenameDiff(before: "SongB.mp3", after: "SongA.mp3"))
+        let step = try await store.restore(b)
+        XCTAssertEqual(step.url, first.url)
+        XCTAssertEqual(try AudioFileStore.fileHash(step.url), a.writtenHash)
+        let restored = try await store.restore(a)
+        XCTAssertEqual(restored.url, doc.url)
+        XCTAssertEqual(try Data(contentsOf: restored.url), bytes)
+        XCTAssertEqual(try Data(contentsOf: external), bytes)
+        XCTAssertEqual(try mappedPath(), doc.libraryRelativePath)
+        let history = try await store.backups()
+        let missingAfterUndo = await store.missingBackupAudio(in: history)
+        XCTAssertTrue(missingAfterUndo.isEmpty)
+        let again = try await firstDocument(external, store: store)
+        XCTAssertEqual(again.id, doc.id)
+        XCTAssertEqual(again.url, doc.url)
+        let library = try await store.loadDocuments()
+        XCTAssertEqual(library.map(\.url), [doc.url])
+    }
+
+    func testJournaledRenameInterruptedBeforeClaimingAnOccupiedTarget() async throws {
+        let store = makeStore()
+        var doc = try await firstDocument(fixture(), store: store)
+        doc.draft.title = "Planned"
+        // The verified write happened at the old name; synthesize the pending intent.
+        let (_, record) = try await store.save(doc)
+        var pending = record
+        let claimed = doc.url.deletingLastPathComponent().appendingPathComponent("Planned.mp3")
+        pending.writtenLibraryRelativePath = ((try XCTUnwrap(doc.libraryRelativePath)) as NSString)
+            .deletingLastPathComponent + "/Planned.mp3"
+        pending.renamePending = true
+        try JSONEncoder().encode([pending]).write(to: root.appendingPathComponent("State/backups.json"))
+        try Data("Other file".utf8).write(to: claimed)
+        let preview = try await store.previewRestore(pending)
+        XCTAssertEqual(preview.state, .ready)
+        XCTAssertNil(preview.filename)
+        let restored = try await store.restore(pending)
+        XCTAssertEqual(restored.url, doc.url)
+        XCTAssertEqual(try AudioFileStore.fileHash(restored.url), record.originalHash)
+        XCTAssertEqual(try Data(contentsOf: claimed), Data("Other file".utf8))
+        let history = try await store.backups()
+        XCTAssertNil(history.first?.renamedFilename)
+    }
+
+    func testOccupiedOriginalNameBlocksUndoAndPreservesBothFiles() async throws {
+        let store = makeStore()
+        var doc = try await firstDocument(fixture(), store: store)
+        doc.draft.title = "New name"
+        let (saved, backup) = try await store.save(doc, policy: .title)
+        let other = Data("Another file".utf8)
+        try other.write(to: doc.url)
+        let preview = try await store.previewRestore(backup)
+        XCTAssertEqual(preview.state, .destinationOccupied)
+        do { _ = try await store.restore(backup); XCTFail("Occupied destination") }
+        catch { XCTAssertEqual(error.localizedDescription, RestoreState.destinationOccupied.message) }
+        XCTAssertEqual(try Data(contentsOf: doc.url), other)
+        XCTAssertEqual(try AudioFileStore.fileHash(saved.url), backup.writtenHash)
+    }
+
+    func testUndoResumesBetweenReplaceAndRenameAndAcceptsLegacyJournal() async throws {
+        let store = makeStore()
+        var doc = try await firstDocument(fixture(), store: store)
+        doc.draft.title = "Moved"
+        let (saved, backup) = try await store.save(doc, policy: .title)
+        try FileManager.default.moveItem(at: saved.url, to: doc.url)
+        let relaunched = makeStore()
+        let preview = try await relaunched.previewRestore(backup)
+        XCTAssertEqual(preview.state, .ready)
+        XCTAssertNil(preview.filename)
+        let missing = await relaunched.missingBackupAudio(in: [backup])
+        XCTAssertTrue(missing.isEmpty)
+        var restored = try await relaunched.restore(backup)
+        XCTAssertEqual(try AudioFileStore.fileHash(restored.url), backup.originalHash)
+        restored.draft.album = "Legacy"
+        let (_, legacy) = try await relaunched.save(restored)
+        let journal = root.appendingPathComponent("State/backups.json")
+        var rows = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: journal)) as? [[String: Any]])
+        rows[1].removeValue(forKey: "writtenLibraryRelativePath")
+        try JSONSerialization.data(withJSONObject: rows).write(to: journal)
+        let old = try await store.restore(legacy)
+        XCTAssertEqual(old.url, doc.url)
+        XCTAssertEqual(try AudioFileStore.fileHash(old.url), backup.originalHash)
     }
 
     private func makeStore(codec: FixtureCodec = FixtureCodec(), libraryDirectory: URL? = nil) -> AudioFileStore {

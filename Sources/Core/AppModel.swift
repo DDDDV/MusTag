@@ -53,6 +53,10 @@ final class AppModel: ObservableObject {
             }
         }
     }
+    private let filenamePreferences: UserDefaults?
+    @Published var saveFilenamePolicy: SaveFilenamePolicy {
+        didSet { filenamePreferences?.set(saveFilenamePolicy.rawValue, forKey: "saveFilenamePolicy") }
+    }
     @Published var metadataApplicationPolicy: MetadataApplicationPolicy {
         didSet {
             if !Self.isUITesting, let data = try? JSONEncoder().encode(metadataApplicationPolicy) {
@@ -125,6 +129,15 @@ final class AppModel: ObservableObject {
          recognitionProvider: RecognitionProvider? = nil,
          preferences: UserDefaults = .standard) {
         self.preferences = preferences
+        if !Self.isUITesting {
+            filenamePreferences = preferences
+        } else {
+            // Relaunch tests opt in to their own per-library suite.
+            filenamePreferences = ProcessInfo.processInfo.environment["MUSTAG_UI_TEST_LIBRARY_ID"]
+                .flatMap(UUID.init(uuidString:)).flatMap { UserDefaults(suiteName: "MusTagUITests-" + $0.uuidString) }
+        }
+        saveFilenamePolicy = filenamePreferences?.string(forKey: "saveFilenamePolicy")
+            .flatMap(SaveFilenamePolicy.init(rawValue:)) ?? .keepOriginal
         if !Self.isUITesting, let data = preferences.data(forKey: "metadataApplicationPolicy"),
            let policy = try? JSONDecoder().decode(MetadataApplicationPolicy.self, from: data) {
             metadataApplicationPolicy = policy
@@ -847,8 +860,14 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func plannedFilenames(_ inputs: [FilenameRenameInput], policy: SaveFilenamePolicy) async throws -> [UUID: PlannedFilename] {
+        try await fileStore.plannedFilenames(inputs, policy: policy)
+    }
+
     /// Called only after the review sheet's explicit confirmation.
-    func save(_ ids: Set<UUID>) {
+    func save(_ ids: Set<UUID>, policy: SaveFilenamePolicy? = nil, keepNames: Set<UUID> = [],
+              confirmedNames: [UUID: PlannedFilename]? = nil) {
+        let policy = policy ?? saveFilenamePolicy
         guard !isWorking else { return }
         let items = documents.filter { ids.contains($0.id) && $0.hasChanges }
         guard !items.isEmpty else { return }
@@ -860,7 +879,11 @@ final class AppModel: ObservableObject {
                 if Task.isCancelled { break }
                 currentFile = item.fileName
                 do {
-                    let (saved, _) = try await fileStore.save(item)
+                    let keep = keepNames.contains(item.id) || (confirmedNames != nil && confirmedNames?[item.id] == nil)
+                    let (saved, _) = try await fileStore.save(item, policy: keep ? .keepOriginal : policy,
+                                                              confirmedName: confirmedNames?[item.id])
+                    localFilesRevision += 1
+                    if let warning = saved.error { failures.append(item.fileName + ": " + warning) }
                     if let index = documents.firstIndex(where: { $0.id == item.id }) { documents[index] = saved }
                 } catch is CancellationError { break }
                 catch {
@@ -891,6 +914,8 @@ final class AppModel: ObservableObject {
                     restored.importFolderIDs = restored.importFolderIDs?.intersection(folders.map(\.id))
                     documents.append(restored)
                 }
+                localFilesRevision += 1
+                if let warning = restored.error { notice = warning }
                 appliedCandidates.removeValue(forKey: restored.id)
                 candidates.removeValue(forKey: restored.id)
                 completedCount = 1

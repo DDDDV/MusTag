@@ -11,6 +11,7 @@ final class BackupHistoryIndexTests: XCTestCase {
 
     func testSearchUsesSeparateFieldsAndBothTagVersions() async throws {
         var jay = record("演出/Live/Café.FLAC")
+        jay.writtenLibraryRelativePath = "演出/Live/renamed (2).FLAC"
         jay.originalTags = AudioTags(title: "Original", artist: "周杰伦", albumArtist: "Équipe", year: "2003")
         jay.writtenTags = AudioTags(title: "改名", album: "ＪＡＹ", trackNumber: "12/20", genre: "摇滚")
         var other = record("later.mp3")
@@ -25,7 +26,7 @@ final class BackupHistoryIndexTests: XCTestCase {
         let index = try XCTUnwrap(enriched)
         XCTAssertEqual(index.rows.map(\.id), [other.id, jay.id])
         XCTAssertEqual([index.count(.all), index.count(.pending), index.count(.restored)], [2, 1, 1])
-        for query in ["  ORIGINAL  改名 ", "ＪＡＹ 2003", "zjl fLaC", "ZHOUJIELUN", "cafe equipe", "演出 12/20",
+        for query in ["  ORIGINAL  改名 ", "ＪＡＹ 2003", "zjl fLaC", "ZHOUJIELUN", "cafe equipe", "演出 12/20", "/Music/演出/Live/renamed (2).FLAC", "/Music/演出/Live/Café.FLAC",
                       "live yaogun", "jay\n2003", "zhoujielun"] {
             let result = try await index.matches(query: query, filter: .all)
             XCTAssertEqual(result.map(\.id), [jay.id], query)
