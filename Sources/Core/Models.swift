@@ -155,8 +155,95 @@ enum MetadataSource: Sendable {
     case acoustID, shazamKit
 }
 
-enum CandidateReleaseChoice: Sendable {
-    case keepOriginal, appleMusic
+struct MetadataApplicationPolicy: Codable, Equatable, Sendable {
+    enum Mode: String, Codable, CaseIterable, Sendable {
+        case preferMatch, keepSelected
+
+        var label: String {
+            switch self {
+            case .preferMatch: return L10n.text("Prefer all matched information", "全部以补全内容为主")
+            case .keepSelected: return L10n.text("Keep selected originals on conflict", "冲突时保留指定原信息")
+            }
+        }
+    }
+
+    enum Group: String, Codable, CaseIterable, Sendable {
+        case release, artwork, genre, titleAndArtist
+
+        var label: String {
+            switch self {
+            case .release: return L10n.text("Album and release information", "专辑与发行信息")
+            case .artwork: return L10n.text("Cover", "封面")
+            case .genre: return TagField.genre.label
+            case .titleAndArtist: return L10n.text("Title and artist", "歌名与艺术家")
+            }
+        }
+
+        var fields: [TagField] {
+            switch self {
+            case .release: return [.album, .albumArtist, .year, .trackNumber, .discNumber]
+            case .artwork: return []
+            case .genre: return [.genre]
+            case .titleAndArtist: return [.title, .artist]
+            }
+        }
+    }
+
+    var mode: Mode = .preferMatch
+    var protectedGroups: Set<Group> = []
+
+    func protects(_ group: Group) -> Bool {
+        mode == .keepSelected && protectedGroups.contains(group)
+    }
+
+    func apply(_ matched: AudioTags, to original: AudioTags) -> (tags: AudioTags, retainedFields: Set<TagField>) {
+        func normalized(_ field: TagField, in tags: AudioTags) -> String {
+            let value = field.value(in: tags).precomposedStringWithCanonicalMapping.split(whereSeparator: \.isWhitespace)
+                .joined(separator: " ").lowercased()
+            if (field == .trackNumber || field == .discNumber), let number = UInt(value) {
+                return String(number)
+            }
+            return value
+        }
+        var retained = Set<TagField>()
+        for group in Group.allCases where protects(group) {
+            let conflicts = group.fields.filter { field in
+                let old = normalized(field, in: original)
+                let new = normalized(field, in: matched)
+                return !old.isEmpty && !new.isEmpty && old != new
+            }
+            // An edition's album, year and positions must stay together, including any gaps.
+            if !conflicts.isEmpty { retained.formUnion(group == .release ? group.fields : conflicts) }
+        }
+        var tags = original
+        for field in TagField.allCases where !retained.contains(field) {
+            let value = field.value(in: matched)
+            if !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                field.set(value, in: &tags)
+            }
+        }
+        return (tags, retained)
+    }
+}
+
+struct AppliedMetadataCandidate: Equatable {
+    let id: String
+    let retainedFields: Set<TagField>
+    let retainedArtwork: Bool
+
+    var retainedLabels: [String] {
+        var labels: [String] = []
+        for group in MetadataApplicationPolicy.Group.allCases {
+            if group == .artwork {
+                if retainedArtwork { labels.append(group.label) }
+            } else if group.fields.allSatisfy(retainedFields.contains) {
+                labels.append(group.label)
+            } else {
+                labels += group.fields.filter(retainedFields.contains).map(\.label)
+            }
+        }
+        return labels
+    }
 }
 
 struct MetadataCandidate: Identifiable, Sendable {
@@ -173,17 +260,6 @@ struct MetadataCandidate: Identifiable, Sendable {
     var shazamMetadata: ShazamRecognitionResult? = nil
     var appleMusicMetadata: AppleMusicSongMetadata? = nil
     var supplementationNotice: String? = nil
-
-    func hasAlbumConflict(with originalAlbum: String) -> Bool {
-        guard source == .shazamKit, appleMusicMetadata != nil else { return false }
-        func normalized(_ album: String) -> String {
-            album.precomposedStringWithCanonicalMapping.split(whereSeparator: \.isWhitespace)
-                .joined(separator: " ").lowercased()
-        }
-        let original = normalized(originalAlbum)
-        let proposed = normalized(tags.album)
-        return !original.isEmpty && !proposed.isEmpty && original != proposed
-    }
 }
 
 struct BackupRecord: Identifiable, Codable, Equatable, Sendable {

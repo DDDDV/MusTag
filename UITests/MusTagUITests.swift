@@ -1290,55 +1290,50 @@ final class MusTagUITests: XCTestCase {
         waitForExpectations(timeout: 15)
     }
 
-    func testShazamAlbumConflictHasOneCandidateAndCanRestoreOriginalAlbumInformation() {
+    func testMatchRulesKeepTheOriginalReleaseAndAllowASingleTrackOverride() {
         app.terminate()
         app.launchArguments += ["--ui-testing-with-audio", "--ui-testing-shazam", "--ui-testing-shazam-album-conflict"]
         app.launch()
         let audio = app.buttons["audioRow_UI Test.m4a"]
         XCTAssertTrue(audio.waitForExistence(timeout: 10))
+        app.tabBars.buttons["Settings"].tap()
+        app.buttons["matchingRulesButton"].tap()
+        let release = app.switches["protectMetadata_release"]
+        XCTAssertFalse(release.exists)
+        app.descendants(matching: .any).matching(identifier: "matchingRule_keepSelected").firstMatch.tap()
+        XCTAssertTrue(release.waitForExistence(timeout: 5))
+        for group in ["artwork", "genre", "titleAndArtist"] {
+            XCTAssertTrue(app.switches["protectMetadata_\(group)"].exists)
+        }
+        // SwiftUI exposes the entire form row as the switch's accessibility frame.
+        release.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        expectation(for: NSPredicate(format: "value == %@", "1"), evaluatedWith: release)
+        waitForExpectations(timeout: 3)
+
+        app.tabBars.buttons["Home"].tap()
         app.buttons["identifyButton"].tap()
         let notice = app.alerts["Notice"]
         XCTAssertTrue(notice.waitForExistence(timeout: 15))
+        XCTAssertTrue(notice.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Needs manual selection: 0")).firstMatch.exists)
         notice.buttons["OK"].tap()
         audio.tap()
-        XCTAssertTrue(app.navigationBars["Edit tags"].waitForExistence(timeout: 5))
-        assertEditorTags([("album", "Test album"), ("year", ""), ("trackNumber", ""), ("discNumber", "")])
+        XCTAssertEqual(app.buttons["trackIdentifyButton"].label, "Re-match")
+        assertEditorTags([("title", "Shazam matched title"), ("album", "Test album"), ("year", ""), ("trackNumber", ""), ("discNumber", "")])
 
         let candidateID = "shazam:appleMusic:456"
-        let candidate = app.descendants(matching: .any).matching(identifier: "metadataCandidate_\(candidateID)").firstMatch
-        let useAppleMusic = app.buttons["useAppleMusicAlbum_\(candidateID)"]
-        let keepOriginal = app.buttons["keepOriginalAlbum_\(candidateID)"]
-        reveal(useAppleMusic)
-        XCTAssertTrue(useAppleMusic.isHittable)
-        XCTAssertTrue(keepOriginal.exists)
-        XCTAssertEqual(app.descendants(matching: .any)
-            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "metadataCandidate_")).count, 1)
-        XCTAssertTrue(candidate.label.contains("Original album: Test album"))
-        XCTAssertTrue(candidate.label.contains("Apple Music album: Different catalog album"))
-        XCTAssertTrue(candidate.label.contains("choose album information"))
-        XCTAssertFalse(useAppleMusic.isSelected)
-        XCTAssertFalse(keepOriginal.isSelected)
-        XCTAssertEqual(app.descendants(matching: .any)
-            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "appleMusicLink_")).count, 1)
-        capture("12-shazam-album-conflict")
-
-        useAppleMusic.tap()
-        expectation(for: NSPredicate(format: "selected == true"), evaluatedWith: useAppleMusic)
+        let retained = app.staticTexts["retainedMetadata_\(candidateID)"]
+        let override = app.buttons["useAllMatchedInfo_\(candidateID)"]
+        reveal(override)
+        XCTAssertTrue(retained.label.contains("Album and release information"))
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "metadataCandidate_")).count, 1)
+        override.tap()
+        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: override)
         waitForExpectations(timeout: 15)
-        XCTAssertFalse(keepOriginal.isSelected)
         assertEditorTags([("album", "Different catalog album"), ("albumArtist", "Album artist"),
                           ("year", "1998"), ("trackNumber", "7"), ("discNumber", "2")])
-
-        reveal(keepOriginal)
-        XCTAssertTrue(keepOriginal.isHittable)
-        keepOriginal.tap()
-        expectation(for: NSPredicate(format: "selected == true"), evaluatedWith: keepOriginal)
-        waitForExpectations(timeout: 15)
-        XCTAssertFalse(useAppleMusic.isSelected)
-        XCTAssertTrue(candidate.label.contains("Original album information kept"))
-        assertEditorTags([("title", "Shazam matched title"), ("album", "Test album"), ("albumArtist", ""),
-                          ("year", ""), ("trackNumber", ""), ("discNumber", "")])
-        XCTAssertTrue(app.buttons["trackReviewButton"].isEnabled, "Both choices must remain draft changes until review and save")
+        XCTAssertTrue(app.buttons["trackReviewButton"].isEnabled)
+        app.tabBars.buttons["Settings"].tap()
+        XCTAssertEqual(release.value as? String, "1")
     }
 
     func testAutomaticMatchingRanksCandidatesAndKeepsDraftUntilReviewSave() {

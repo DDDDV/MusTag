@@ -88,19 +88,19 @@ struct TrackEditorView: View {
                     if let candidates = model.candidates[documentID], !candidates.isEmpty {
                         Section {
                             ForEach(candidates) { candidate in
-                                candidateView(candidate, document: document)
+                                candidateView(candidate)
                             }
                         } header: {
                             Text(L10n.text("Matching candidates", "匹配候选"))
                         } footer: {
                             VStack(alignment: .leading, spacing: 6) {
                                 if candidates.contains(where: { $0.score != nil }) {
-                                    Text(L10n.text("Fingerprint matches are sorted by similarity. Tied matches or matches below 90% need manual selection. AcoustID supplies the available title and artist; other fields keep their current values.", "指纹候选按相似度从高到低排列。最高分并列或低于 90% 时需手动选择。AcoustID 提供可用的歌名和艺术家，其余字段保留现有内容。"))
+                                    Text(L10n.text("Fingerprint matches are sorted by similarity. Tied matches or matches below 90% need manual selection. AcoustID supplies the available title and artist; other fields keep their original values.", "指纹候选按相似度从高到低排列。最高分并列或低于 90% 时需手动选择。AcoustID 提供可用的歌名和艺术家，其余字段保留原文件内容。"))
                                 }
                                 if candidates.contains(where: { $0.source == .shazamKit }) {
-                                    Text(L10n.text("Shazam and Apple Music details are combined in one result per song. If the album differs from your file, choose which album information to use within that result. If the lookup is unavailable, the Shazam details are kept. Check the edition before saving.", "同一首歌的 Shazam 识别与 Apple Music 补全合并为一个结果。专辑与文件原值不同时，在该结果中选择采用哪套专辑信息；查询不可用时保留 Shazam 信息。保存前请核对发行版本。"))
+                                    Text(L10n.text("Each result combines the Shazam match with available Apple Music details. Check the release edition before saving.", "每个候选包含 Shazam 识别结果和可用的 Apple Music 补全信息。保存前请核对发行版本。"))
                                 }
-                                Text(L10n.text("Changes stay in the draft. When applying a match, missing fields keep their current values and unavailable covers keep the original cover. Review before saving.", "修改先填入草稿。采用匹配信息时，空缺字段保留现有内容，未获取到封面时保留原封面。预览确认后保存。"))
+                                Text(L10n.text("Matches follow your match write rules in Settings. Review draft changes before saving.", "候选按设置中的匹配写入规则填入草稿。预览确认后保存。"))
                             }
                         }
                     }
@@ -179,36 +179,30 @@ struct TrackEditorView: View {
         }
     }
 
-    private func candidateView(_ candidate: MetadataCandidate, document: AudioDocument) -> some View {
-        let isApplied = model.appliedCandidateIDs[documentID] == candidate.id
-        let hasConflict = candidate.hasAlbumConflict(with: document.original.album)
-        let releaseChoice = isApplied ? model.appliedReleaseChoices[documentID] : nil
+    private func candidateView(_ candidate: MetadataCandidate) -> some View {
+        let applied = model.appliedCandidates[documentID]
+        let isApplied = applied?.id == candidate.id
         return VStack(alignment: .leading, spacing: 10) {
-            if hasConflict {
-                MetadataCandidateRow(candidate: candidate, isApplied: isApplied,
-                                     originalAlbum: document.original.album, releaseChoice: releaseChoice)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("metadataCandidate_\(candidate.id)")
-                Text(L10n.text("The albums differ. Album artist, year, track, disc and cover are handled with the album choice.",
-                               "专辑与文件原值不同。专辑艺术家、年份、曲序、碟号及封面随专辑选择一起处理。"))
+            Button { model.useCandidate(candidate, for: documentID) } label: {
+                MetadataCandidateRow(candidate: candidate, isApplied: isApplied)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("metadataCandidate_\(candidate.id)")
+            .accessibilityAddTraits(isApplied ? [.isSelected] : [])
+            if isApplied, let labels = applied?.retainedLabels, !labels.isEmpty {
+                Text(L10n.text("Kept original: " + labels.joined(separator: ", "),
+                               "已保留原信息：" + labels.joined(separator: "、")))
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                releaseChoiceButton(candidate, choice: .keepOriginal,
-                                    title: L10n.text("Keep original album information", "保留原专辑信息"),
-                                    identifier: "keepOriginalAlbum_\(candidate.id)", selected: releaseChoice == .keepOriginal)
-                releaseChoiceButton(candidate, choice: .appleMusic,
-                                    title: L10n.text("Use Apple Music information", "采用 Apple Music 信息"),
-                                    identifier: "useAppleMusicAlbum_\(candidate.id)", selected: releaseChoice == .appleMusic)
-            } else {
-                Button { model.useCandidate(candidate, for: documentID) } label: {
-                    MetadataCandidateRow(candidate: candidate, isApplied: isApplied)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
+                    .accessibilityIdentifier("retainedMetadata_\(candidate.id)")
+                Button(L10n.text("Use all matched information", "全部采用匹配信息")) {
+                    model.useCandidate(candidate, for: documentID, useAllMatchedInfo: true)
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("metadataCandidate_\(candidate.id)")
-                .accessibilityAddTraits(isApplied ? [.isSelected] : [])
-                .disabled(model.isWorking)
+                .font(.subheadline)
+                .buttonStyle(.borderless)
+                .accessibilityIdentifier("useAllMatchedInfo_\(candidate.id)")
             }
             if let appleMusicURL = candidate.appleMusicURL {
                 Link(destination: appleMusicURL) {
@@ -219,24 +213,6 @@ struct TrackEditorView: View {
                 .accessibilityIdentifier("appleMusicLink_\(candidate.id)")
             }
         }
-    }
-
-    private func releaseChoiceButton(_ candidate: MetadataCandidate, choice: CandidateReleaseChoice,
-                                     title: String, identifier: String, selected: Bool) -> some View {
-        Button { model.useCandidate(candidate, for: documentID, releaseChoice: choice) } label: {
-            HStack {
-                Text(title)
-                Spacer(minLength: 8)
-                if selected {
-                    Image(systemName: "checkmark").accessibilityHidden(true)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .buttonStyle(.bordered)
-        .accessibilityIdentifier(identifier)
-        .accessibilityAddTraits(selected ? [.isSelected] : [])
-        .disabled(model.isWorking)
     }
 
     private func tagInput(_ field: TagField, document: AudioDocument) -> some View {
@@ -374,22 +350,6 @@ private struct RecognitionMetadataDetailsView: View {
 private struct MetadataCandidateRow: View {
     let candidate: MetadataCandidate
     let isApplied: Bool
-    var originalAlbum: String? = nil
-    var releaseChoice: CandidateReleaseChoice? = nil
-
-    private var needsAlbumChoice: Bool { isApplied && originalAlbum != nil && releaseChoice == nil }
-
-    private var appliedText: String {
-        guard originalAlbum != nil else { return L10n.text("Applied to draft", "已填入草稿") }
-        switch releaseChoice {
-        case .keepOriginal:
-            return L10n.text("Original album information kept · applied to draft", "保留原专辑信息 · 已填入草稿")
-        case .appleMusic:
-            return L10n.text("Apple Music information applied to draft", "已采用 Apple Music 信息")
-        case nil:
-            return L10n.text("Song details added · choose album information", "歌曲信息已填入 · 请选择专辑信息")
-        }
-    }
 
     private var similarity: String? {
         guard let score = candidate.score, score.isFinite, (0...1).contains(score) else { return nil }
@@ -421,12 +381,7 @@ private struct MetadataCandidateRow: View {
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.indigo)
                 }
-                if let originalAlbum {
-                    Text(L10n.text("Original album: ", "文件原专辑：") + originalAlbum)
-                        .font(.subheadline).foregroundStyle(.secondary)
-                    Text(L10n.text("Apple Music album: ", "Apple Music 专辑：") + candidate.tags.album)
-                        .font(.subheadline).foregroundStyle(.primary)
-                } else if !candidate.tags.album.isEmpty {
+                if !candidate.tags.album.isEmpty {
                     Text(candidate.tags.album).font(.subheadline).foregroundStyle(.primary)
                 }
                 if !editionDetails.isEmpty {
@@ -445,13 +400,13 @@ private struct MetadataCandidateRow: View {
                         .foregroundStyle(.secondary)
                 }
                 if isApplied {
-                    Text(appliedText)
+                    Text(L10n.text("Applied to draft", "已填入草稿"))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.indigo)
                 }
             }
             Spacer(minLength: 0)
-            Image(systemName: needsAlbumChoice ? "exclamationmark.circle" : (isApplied ? "checkmark.circle.fill" : "arrow.down.to.line"))
+            Image(systemName: isApplied ? "checkmark.circle.fill" : "arrow.down.to.line")
                 .font(.subheadline)
                 .foregroundStyle(isApplied ? Color.indigo : Color.secondary)
                 .padding(.top, 3)

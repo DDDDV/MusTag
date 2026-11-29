@@ -27,8 +27,7 @@ final class AppModel: ObservableObject {
     }
     @Published var folders: [AudioFolder] = [] { didSet { invalidateLibrary() } }
     @Published var candidates: [UUID: [MetadataCandidate]] = [:]
-    @Published var appliedCandidateIDs: [UUID: String] = [:]
-    @Published var appliedReleaseChoices: [UUID: CandidateReleaseChoice] = [:]
+    @Published private(set) var appliedCandidates: [UUID: AppliedMetadataCandidate] = [:]
     @Published var backupRecords: [BackupRecord] = [] {
         didSet {
             backupHistoryUsesLibrary = backupRecords.contains { $0.originalTags == nil && $0.writtenTags == nil }
@@ -50,6 +49,13 @@ final class AppModel: ObservableObject {
         didSet {
             if !Self.isUITesting {
                 preferences.set(recognitionProvider.rawValue, forKey: "recognitionProvider")
+            }
+        }
+    }
+    @Published var metadataApplicationPolicy: MetadataApplicationPolicy {
+        didSet {
+            if !Self.isUITesting, let data = try? JSONEncoder().encode(metadataApplicationPolicy) {
+                preferences.set(data, forKey: "metadataApplicationPolicy")
             }
         }
     }
@@ -117,6 +123,12 @@ final class AppModel: ObservableObject {
          recognitionProvider: RecognitionProvider? = nil,
          preferences: UserDefaults = .standard) {
         self.preferences = preferences
+        if !Self.isUITesting, let data = preferences.data(forKey: "metadataApplicationPolicy"),
+           let policy = try? JSONDecoder().decode(MetadataApplicationPolicy.self, from: data) {
+            metadataApplicationPolicy = policy
+        } else {
+            metadataApplicationPolicy = MetadataApplicationPolicy()
+        }
         self.recognitionProvider = recognitionProvider
             ?? (Self.isUITesting ? nil : preferences.string(forKey: "recognitionProvider").flatMap(RecognitionProvider.init(rawValue:)))
             ?? .shazamKit
@@ -431,8 +443,7 @@ final class AppModel: ObservableObject {
         folders = library.folders
         let retained = Set(documents.map(\.id))
         candidates = candidates.filter { retained.contains($0.key) }
-        appliedCandidateIDs = appliedCandidateIDs.filter { retained.contains($0.key) }
-        appliedReleaseChoices = appliedReleaseChoices.filter { retained.contains($0.key) }
+        appliedCandidates = appliedCandidates.filter { retained.contains($0.key) }
         localFilesRevision += 1
     }
 
@@ -440,20 +451,20 @@ final class AppModel: ObservableObject {
         guard !isWorking, let index = documents.firstIndex(where: { $0.id == id }) else { return }
         documents[index].draft = tags
         documents[index].error = nil
-        appliedCandidateIDs.removeValue(forKey: id)
-        appliedReleaseChoices.removeValue(forKey: id)
+        appliedCandidates.removeValue(forKey: id)
         schedulePersistence()
     }
 
     func useCandidate(_ candidate: MetadataCandidate, for id: UUID,
-                      releaseChoice: CandidateReleaseChoice? = nil) {
+                      useAllMatchedInfo: Bool = false) {
         guard !isWorking, let document = document(id) else { return }
         guard begin(L10n.text("Loading match", "正在读取匹配结果"), total: 1) else { return }
+        let policy = useAllMatchedInfo ? MetadataApplicationPolicy() : metadataApplicationPolicy
         currentFile = document.fileName
         runOperation { [self] in
             defer { finish() }
             do {
-                notice = try await applyCandidate(candidate, to: document, releaseChoice: releaseChoice)
+                notice = try await applyCandidate(candidate, to: document, policy: policy)
                 completedCount = 1
             } catch is CancellationError { }
             catch {
@@ -469,78 +480,61 @@ final class AppModel: ObservableObject {
 
     /// Prepare the complete selection before changing the draft, so cancellation is atomic per file.
     private func applyCandidate(_ candidate: MetadataCandidate, to document: AudioDocument,
-                                releaseChoice: CandidateReleaseChoice? = nil) async throws -> String? {
+                                policy: MetadataApplicationPolicy) async throws -> String? {
         setRecognitionPhase(L10n.text("Loading match", "正在读取匹配结果"), for: document.id)
         try Task.checkCancellation()
-        let resolved = candidate
-        let hasCatalog = resolved.source == .shazamKit && resolved.appleMusicMetadata != nil
-        let choice: CandidateReleaseChoice? = hasCatalog
-            ? (releaseChoice ?? (resolved.hasAlbumConflict(with: document.original.album) ? nil : .appleMusic))
-            : nil
-        let releaseFields: Set<TagField> = [.album, .albumArtist, .year, .trackNumber, .discNumber]
-        var tags = document.draft
-        for field in TagField.allCases {
-            if hasCatalog && releaseFields.contains(field) && choice != .appleMusic {
-                // An explicit choice restores even empty original fields. Pending choices
-                // leave manual draft edits intact until the user decides on the album.
-                if choice == .keepOriginal { field.set(field.value(in: document.original), in: &tags) }
-                continue
-            }
-            let proposed = field.value(in: resolved.tags)
-            // Empty provider fields never erase existing user metadata.
-            if !proposed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                field.set(proposed, in: &tags)
-            }
-        }
-        // A newly selected release must never retain another release's pending cover.
+        let (tags, retainedFields) = policy.apply(candidate.tags, to: document.original)
         var artwork = document.originalArtwork
-        if hasCatalog && choice == nil { artwork = document.draftArtwork }
+        var retainedArtwork = false
         var coverNotice: String?
-        if resolved.source == .shazamKit && (!hasCatalog || choice == .appleMusic) {
+        if candidate.artworkURL != nil || candidate.source == .shazamKit {
             setRecognitionPhase(L10n.text("Downloading cover", "正在下载封面"), for: document.id)
             do {
                 let downloaded: AudioArtwork?
-                if let url = resolved.artworkURL {
+                if let url = candidate.artworkURL {
                     downloaded = try await coverArt.shazamCover(url: url)
                 } else {
                     downloaded = nil
                 }
                 if let downloaded {
-                    artwork = try await fileStore.storeArtwork(downloaded)
+                    if policy.protects(.artwork), let original = document.originalArtwork, original.byteCount > 0 {
+                        retainedArtwork = original.byteCount != downloaded.data.count
+                            || original.digest != ArtworkReference(downloaded).digest
+                    } else {
+                        artwork = try await fileStore.storeArtwork(downloaded)
+                    }
                 } else {
                     coverNotice = L10n.text(
-                        "This match has no cover. Tags were added to the draft; the original cover was kept.",
-                        "此匹配暂无封面。文字标签已填入草稿，原封面保持不变。")
+                        "This match has no cover. The draft keeps the file's original cover.",
+                        "此匹配暂无封面。草稿保留原文件的封面。")
                 }
             } catch is CancellationError { throw CancellationError() }
             catch {
                 try Task.checkCancellation()
                 coverNotice = L10n.text(
-                    "Cover download failed. Tags were added to the draft; the original cover was kept. Select the match again to retry.\n",
-                    "封面下载失败。文字标签已填入草稿，原封面保持不变。可再次选择此匹配重试。\n") + error.localizedDescription
+                    "Cover download failed. The draft keeps the file's original cover. Select the match again to retry.\n",
+                    "封面下载失败。草稿保留原文件的封面。可再次选择此匹配重试。\n") + error.localizedDescription
             }
         }
         try Task.checkCancellation()
-        let supplementationNotice = hasCatalog && choice != .appleMusic ? nil : resolved.supplementationNotice
-        let notices = [supplementationNotice, coverNotice].compactMap { $0 }
+        let notices = [candidate.supplementationNotice, coverNotice].compactMap { $0 }
         let selectionNotice = notices.isEmpty ? nil : notices.joined(separator: "\n")
         if let index = documents.firstIndex(where: { $0.id == document.id }) {
             documents[index].draft = tags
             documents[index].draftArtwork = artwork
-            documents[index].draftScrapeStatus = hasCatalog && choice == nil ? .pending : .matched
-            if resolved.source == .shazamKit {
+            documents[index].draftScrapeStatus = .matched
+            if candidate.source == .shazamKit {
                 documents[index].draftShazamAttribution = ShazamAttribution(
-                    title: resolved.tags.title, artist: resolved.tags.artist, appleMusicURL: resolved.appleMusicURL,
-                    metadata: resolved.shazamMetadata, appleMusicMetadata: resolved.appleMusicMetadata)
+                    title: candidate.tags.title, artist: candidate.tags.artist, appleMusicURL: candidate.appleMusicURL,
+                    metadata: candidate.shazamMetadata, appleMusicMetadata: candidate.appleMusicMetadata)
             }
-            // An identical match already describes the saved file. Keep that
-            // success when a later, unrelated manual edit is discarded.
-            if documents[index].isScraped && !documents[index].hasChanges {
+            // If the rule leaves no file changes to save, remember this match across draft discards.
+            if !documents[index].hasChanges {
                 documents[index].originalScrapeStatus = .matched
             }
             documents[index].error = selectionNotice
-            appliedCandidateIDs[document.id] = candidate.id
-            appliedReleaseChoices[document.id] = choice
+            appliedCandidates[document.id] = AppliedMetadataCandidate(
+                id: candidate.id, retainedFields: retainedFields, retainedArtwork: retainedArtwork)
         }
         return selectionNotice
     }
@@ -559,8 +553,7 @@ final class AppModel: ObservableObject {
             documents[index].draftShazamAttribution = documents[index].originalShazamAttribution
             documents[index].draftScrapeStatus = documents[index].effectiveOriginalScrapeStatus
             documents[index].error = nil
-            appliedCandidateIDs.removeValue(forKey: id)
-            appliedReleaseChoices.removeValue(forKey: id)
+            appliedCandidates.removeValue(forKey: id)
             changed = true
         }
         if changed { schedulePersistence() }
@@ -572,8 +565,7 @@ final class AppModel: ObservableObject {
         guard field.value(in: documents[index].draft) != originalValue else { return }
         field.set(originalValue, in: &documents[index].draft)
         documents[index].error = nil
-        appliedCandidateIDs.removeValue(forKey: id)
-        appliedReleaseChoices.removeValue(forKey: id)
+        appliedCandidates.removeValue(forKey: id)
         if !documents[index].hasChanges {
             documents[index].draftShazamAttribution = documents[index].originalShazamAttribution
             documents[index].draftScrapeStatus = documents[index].effectiveOriginalScrapeStatus
@@ -592,8 +584,7 @@ final class AppModel: ObservableObject {
         documents.removeAll { ids.contains($0.id) }
         ids.forEach {
             candidates.removeValue(forKey: $0)
-            appliedCandidateIDs.removeValue(forKey: $0)
-            appliedReleaseChoices.removeValue(forKey: $0)
+            appliedCandidates.removeValue(forKey: $0)
         }
         schedulePersistence()
     }
@@ -607,8 +598,7 @@ final class AppModel: ObservableObject {
         }
         removedIDs.forEach {
             candidates.removeValue(forKey: $0)
-            appliedCandidateIDs.removeValue(forKey: $0)
-            appliedReleaseChoices.removeValue(forKey: $0)
+            appliedCandidates.removeValue(forKey: $0)
         }
         folders.removeAll { $0.id == folder.id }
         schedulePersistence()
@@ -636,8 +626,7 @@ final class AppModel: ObservableObject {
                 folders = merged.library.folders
                 let refreshedIDs = merged.refreshedIDs
                 candidates = candidates.filter { !refreshedIDs.contains($0.key) }
-                appliedCandidateIDs = appliedCandidateIDs.filter { !refreshedIDs.contains($0.key) }
-                appliedReleaseChoices = appliedReleaseChoices.filter { !refreshedIDs.contains($0.key) }
+                appliedCandidates = appliedCandidates.filter { !refreshedIDs.contains($0.key) }
                 await persistNow()
                 if !failures.isEmpty {
                     notice = L10n.text("Some files could not be imported:\n", "部分文件未能导入：\n") + failures.prefix(8).joined(separator: "\n")
@@ -676,6 +665,7 @@ final class AppModel: ObservableObject {
         guard begin(L10n.text("Identifying", "正在识别"), total: items.count) else { return }
         let key = apiKey
         let provider = recognitionProvider
+        let policy = metadataApplicationPolicy
         runOperation { [self] in
             defer { finish() }
             var failures: [String] = []
@@ -689,15 +679,14 @@ final class AppModel: ObservableObject {
                 var nextIndex = 0
                 for item in items.prefix(concurrency) {
                     guard group.addTaskUnlessCancelled(operation: {
-                        await self.identifyItem(item, key: key, provider: provider, automaticallyApply: automaticallyApply)
+                        await self.identifyItem(item, key: key, provider: provider, policy: policy, automaticallyApply: automaticallyApply)
                     }) else { break }
                     nextIndex += 1
                 }
                 while let outcome = await group.next() {
                     switch outcome {
-                    case .applied(let needsSelection, let hasWarning):
+                    case .applied(let hasWarning):
                         applied += 1
-                        if needsSelection { pending += 1 }
                         if hasWarning { detailWarnings += 1 }
                     case .pending: pending += 1
                     case .unmatched: unmatched += 1
@@ -717,7 +706,7 @@ final class AppModel: ObservableObject {
                     } else if nextIndex < items.count {
                         let item = items[nextIndex]
                         if group.addTaskUnlessCancelled(operation: {
-                            await self.identifyItem(item, key: key, provider: provider, automaticallyApply: automaticallyApply)
+                            await self.identifyItem(item, key: key, provider: provider, policy: policy, automaticallyApply: automaticallyApply)
                         }) { nextIndex += 1 }
                     }
                 }
@@ -750,14 +739,14 @@ final class AppModel: ObservableObject {
     }
 
     private enum RecognitionOutcome: Sendable {
-        case applied(needsSelection: Bool, hasWarning: Bool)
+        case applied(hasWarning: Bool)
         case pending, unmatched, identified, cancelled
         case failed(String)
     }
 
     /// Each worker owns one file; UI and draft mutations stay isolated to MainActor.
     private func identifyItem(_ item: AudioDocument, key: String, provider: RecognitionProvider,
-                              automaticallyApply: Bool) async -> RecognitionOutcome {
+                              policy: MetadataApplicationPolicy, automaticallyApply: Bool) async -> RecognitionOutcome {
         guard !Task.isCancelled else { return .cancelled }
         activeRecognitions[item.id] = (item.fileName, L10n.text("Identifying", "正在识别"))
         updateRecognitionProgress()
@@ -766,8 +755,7 @@ final class AppModel: ObservableObject {
             updateRecognitionProgress()
         }
         candidates.removeValue(forKey: item.id)
-        appliedCandidateIDs.removeValue(forKey: item.id)
-        appliedReleaseChoices.removeValue(forKey: item.id)
+        appliedCandidates.removeValue(forKey: item.id)
         do {
             let url = try await fileStore.recognitionURL(item)
             let scoped = url.startAccessingSecurityScopedResource()
@@ -783,9 +771,8 @@ final class AppModel: ObservableObject {
             }
             switch MusicRecognitionService.automaticMatch(from: matches) {
             case .selected(let candidate):
-                let warning = try await applyCandidate(candidate, to: item)
-                return .applied(needsSelection: candidate.hasAlbumConflict(with: item.original.album),
-                                hasWarning: warning != nil)
+                let warning = try await applyCandidate(candidate, to: item, policy: policy)
+                return .applied(hasWarning: warning != nil)
             case .belowThreshold:
                 setScrapeStatus(.pending, for: item.id)
                 setError(L10n.text("Best similarity is below 90%. Choose a match manually; your draft was kept.",
@@ -882,8 +869,7 @@ final class AppModel: ObservableObject {
                     restored.importFolderIDs = restored.importFolderIDs?.intersection(folders.map(\.id))
                     documents.append(restored)
                 }
-                appliedCandidateIDs.removeValue(forKey: restored.id)
-                appliedReleaseChoices.removeValue(forKey: restored.id)
+                appliedCandidates.removeValue(forKey: restored.id)
                 candidates.removeValue(forKey: restored.id)
                 completedCount = 1
                 await persistNow()

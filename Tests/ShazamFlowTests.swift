@@ -51,7 +51,7 @@ final class ShazamFlowTests: XCTestCase {
         for document in [first, third, fourth] {
             XCTAssertEqual(context.model.document(document.id)?.draft.title, "Matched \(document.fileName)")
             XCTAssertEqual(context.model.candidates[document.id]?.first?.tags.title, "Matched \(document.fileName)")
-            XCTAssertNotNil(context.model.appliedCandidateIDs[document.id])
+            XCTAssertNotNil(context.model.appliedCandidates[document.id])
             XCTAssertEqual(context.model.document(document.id)?.effectiveScrapeStatus, .matched)
             XCTAssertEqual(persisted.documents.first { $0.id == document.id }?.isScraped, true)
             XCTAssertEqual(persisted.documents.first { $0.id == document.id }?.draft.title,
@@ -59,7 +59,7 @@ final class ShazamFlowTests: XCTestCase {
         }
         for document in [failed, unmatched, unselected] {
             XCTAssertEqual(context.model.document(document.id)?.draft, document.draft)
-            XCTAssertNil(context.model.appliedCandidateIDs[document.id])
+            XCTAssertNil(context.model.appliedCandidates[document.id])
             XCTAssertEqual(context.model.document(document.id)?.isScraped, false)
         }
         XCTAssertEqual(context.model.document(failed.id)?.effectiveScrapeStatus, .failed)
@@ -106,7 +106,7 @@ final class ShazamFlowTests: XCTestCase {
         XCTAssertFalse(complete.isScraped)
         let skipped = try [draft, saved, complete].map { try XCTUnwrap(model.document($0.id)) }
         let candidates = model.candidates
-        let applied = model.appliedCandidateIDs
+        let applied = model.appliedCandidates
         let callsBeforeRetry = gate.started.count
 
         model.identify(Set(model.documents.map(\.id)), automaticallyApply: true, skipScrapedOrComplete: true)
@@ -129,7 +129,7 @@ final class ShazamFlowTests: XCTestCase {
             XCTAssertEqual(after.draftScrapeStatus, before.draftScrapeStatus)
             XCTAssertEqual(after.error, before.error)
             XCTAssertEqual(model.candidates[before.id]?.map(\.id), candidates[before.id]?.map(\.id))
-            XCTAssertEqual(model.appliedCandidateIDs[before.id], applied[before.id])
+            XCTAssertEqual(model.appliedCandidates[before.id], applied[before.id])
         }
     }
 
@@ -160,7 +160,7 @@ final class ShazamFlowTests: XCTestCase {
         XCTAssertEqual(gate.cancelled, Set([documents[0], documents[1], documents[3]].map(\.fileName)))
         XCTAssertEqual(context.model.completedCount, 1, "Cancelled work is not counted as completed")
         XCTAssertEqual(context.model.document(completed.id)?.draft.title, "Matched \(completed.fileName)")
-        XCTAssertNotNil(context.model.appliedCandidateIDs[completed.id])
+        XCTAssertNotNil(context.model.appliedCandidates[completed.id])
         XCTAssertNil(context.model.operation)
         XCTAssertEqual(context.model.currentFile, "")
         let persisted = try await context.store.loadLibrary()
@@ -172,7 +172,7 @@ final class ShazamFlowTests: XCTestCase {
             XCTAssertEqual(persisted.documents.first { $0.id == document.id }?.isScraped,
                            document.id == completed.id)
             if document.id != completed.id {
-                XCTAssertNil(context.model.appliedCandidateIDs[document.id])
+                XCTAssertNil(context.model.appliedCandidates[document.id])
                 XCTAssertNil(context.model.document(document.id)?.error)
             }
         }
@@ -291,7 +291,7 @@ final class ShazamFlowTests: XCTestCase {
 
         XCTAssertEqual(gate.maximumActiveCount, 3)
         XCTAssertEqual(context.model.completedCount, 4)
-        XCTAssertTrue(context.model.appliedCandidateIDs.isEmpty)
+        XCTAssertTrue(context.model.appliedCandidates.isEmpty)
         let persisted = try await context.store.loadLibrary()
         for document in documents {
             let expected = document.id == documents[0].id ? manualDraft : document.draft
@@ -328,7 +328,7 @@ final class ShazamFlowTests: XCTestCase {
         let candidate = try XCTUnwrap(context.model.candidates[document.id]?.first)
         XCTAssertTrue(candidate.source == .shazamKit)
         XCTAssertNil(candidate.score, "Shazam results must not fabricate an AcoustID similarity score")
-        XCTAssertEqual(context.model.appliedCandidateIDs[document.id], candidate.id)
+        XCTAssertEqual(context.model.appliedCandidates[document.id]?.id, candidate.id)
         XCTAssertEqual(context.model.selectedTab, .home)
         try await assertOriginalUntouched(context)
     }
@@ -396,7 +396,7 @@ final class ShazamFlowTests: XCTestCase {
             XCTAssertEqual(document.draft.title, match.title, "HTTP \(status)")
             XCTAssertEqual(document.draftArtwork, context.document.originalArtwork, "HTTP \(status)")
             XCTAssertNotNil(document.error)
-            XCTAssertNotNil(context.model.appliedCandidateIDs[document.id])
+            XCTAssertNotNil(context.model.appliedCandidates[document.id])
             XCTAssertTrue(document.isScraped, "A cover warning must not discard a successfully applied song match")
             XCTAssertFalse(document.hasCompleteMetadata)
             let requests = ShazamFlowURLProtocol.requests.count
@@ -426,7 +426,7 @@ final class ShazamFlowTests: XCTestCase {
             XCTAssertEqual(document.draft, draft)
             XCTAssertEqual(document.draftArtwork, context.document.draftArtwork)
             XCTAssertEqual(context.model.candidates[document.id]?.count, results.count)
-            XCTAssertNil(context.model.appliedCandidateIDs[document.id])
+            XCTAssertNil(context.model.appliedCandidates[document.id])
             XCTAssertNotNil(document.error)
             XCTAssertEqual(document.effectiveScrapeStatus, results.isEmpty ? .failed : .pending)
             XCTAssertFalse(document.isScraped)
@@ -451,7 +451,7 @@ final class ShazamFlowTests: XCTestCase {
 
         XCTAssertEqual(context.model.document(context.document.id)?.draft.title, "Second song")
         XCTAssertEqual(context.model.document(context.document.id)?.isScraped, true)
-        XCTAssertEqual(context.model.appliedCandidateIDs[context.document.id], chosen.id)
+        XCTAssertEqual(context.model.appliedCandidates[context.document.id]?.id, chosen.id)
         XCTAssertNil(chosen.score)
         try await assertOriginalUntouched(context)
     }
@@ -515,7 +515,7 @@ final class ShazamFlowTests: XCTestCase {
 
         XCTAssertEqual(context.model.document(context.document.id)?.draft, draft)
         XCTAssertEqual(context.model.document(context.document.id)?.draftArtwork, context.document.draftArtwork)
-        XCTAssertNil(context.model.appliedCandidateIDs[context.document.id])
+        XCTAssertNil(context.model.appliedCandidates[context.document.id])
         let persisted = try await context.store.loadLibrary()
         XCTAssertEqual(persisted.documents.first?.draft, draft)
         try await assertOriginalUntouched(context)
@@ -547,7 +547,7 @@ final class ShazamFlowTests: XCTestCase {
         let document = try XCTUnwrap(context.model.document(context.document.id))
         XCTAssertEqual(document.draft, draft)
         XCTAssertEqual(document.draftArtwork, ArtworkReference(previousCover))
-        XCTAssertNil(context.model.appliedCandidateIDs[document.id])
+        XCTAssertNil(context.model.appliedCandidates[document.id])
         let persisted = try await context.store.loadLibrary()
         XCTAssertEqual(persisted.documents.first?.draftArtwork, ArtworkReference(previousCover))
         try await assertOriginalUntouched(context)
@@ -698,7 +698,7 @@ final class ShazamFlowTests: XCTestCase {
         let context = try await context(matches: [match], appleMusicProvider: { id in
             XCTAssertEqual(id, "456")
             return song
-        }, originalAlbum: "")
+        })
         defer { context.cleanUp() }
         let downloaded = try artwork(color: .blue)
         ShazamFlowURLProtocol.handler = { request in
@@ -723,7 +723,9 @@ final class ShazamFlowTests: XCTestCase {
         XCTAssertEqual(document.draftShazamAttribution?.appleMusicMetadata, song)
         XCTAssertEqual(context.model.candidates[document.id]?.count, 1,
                        "The recognized song and its catalog details must be one candidate")
-        XCTAssertEqual(context.model.appliedReleaseChoices[document.id], .appleMusic)
+        XCTAssertTrue(document.isScraped)
+        XCTAssertEqual(context.model.appliedCandidates[document.id]?.retainedLabels, [])
+        XCTAssertTrue(context.model.notice?.contains(L10n.text("Needs manual selection: 0", "待手动确认：0")) == true)
         let persisted = try await context.store.loadLibrary()
         XCTAssertEqual(persisted.documents.first?.draft, document.draft)
         XCTAssertEqual(persisted.documents.first?.draftShazamAttribution?.appleMusicMetadata, song)
@@ -782,172 +784,108 @@ final class ShazamFlowTests: XCTestCase {
     }
 
     @MainActor
-    func testDifferentAlbumUsesOneCandidateAndExplicitReleaseChoicesAreReversible() async throws {
+    func testProtectedReleaseAndCoverApplyAutomaticallyAndAllowSingleTrackOverride() async throws {
         let match = ShazamRecognitionResult(id: "115", title: "Shazam title", artist: "Shazam artist",
                                            genres: ["Pop"], artworkURL: artworkURL, appleMusicID: "456")
-        var catalog = appleSong()
-        catalog.discNumber = 1
-        let song = catalog
-        let context = try await context(matches: [match], appleMusicProvider: { _ in song })
-        defer { context.cleanUp() }
-        let catalogArtwork = try artwork(color: .green)
-        ShazamFlowURLProtocol.handler = { request in
-            XCTAssertEqual(request.url, song.artworkURL)
-            return .init(status: 200, data: catalogArtwork.data)
-        }
-
-        context.model.identify([context.document.id], automaticallyApply: true)
-        try await waitUntilIdle(context.model)
-
-        let initial = try XCTUnwrap(context.model.document(context.document.id))
-        XCTAssertEqual(initial.draft.title, match.title)
-        XCTAssertEqual(initial.draft.album, context.document.original.album)
-        XCTAssertEqual(initial.draft.albumArtist, context.document.original.albumArtist)
-        XCTAssertEqual(initial.draft.year, context.document.original.year)
-        XCTAssertEqual(initial.draft.trackNumber, context.document.original.trackNumber)
-        XCTAssertEqual(initial.draft.discNumber, context.document.original.discNumber)
-        XCTAssertNil(initial.error, "Album choices are presented in the candidate, not as a failed lookup")
-        XCTAssertEqual(initial.draftArtwork, context.document.originalArtwork)
-        XCTAssertEqual(initial.draftShazamAttribution?.appleMusicMetadata, song)
-        XCTAssertTrue(ShazamFlowURLProtocol.requests.isEmpty)
-        XCTAssertEqual(context.model.candidates[initial.id]?.count, 1)
-        let chosen = try XCTUnwrap(context.model.candidates[initial.id]?.first)
-        XCTAssertEqual(chosen.appleMusicMetadata, song)
-        XCTAssertEqual(context.model.appliedCandidateIDs[initial.id], chosen.id)
-        XCTAssertNil(context.model.appliedReleaseChoices[initial.id], "The album choice still needs an explicit decision")
-        XCTAssertEqual(initial.effectiveScrapeStatus, .pending)
-        XCTAssertFalse(initial.isScraped, "Conflicting album details still need a decision")
-
-        context.model.useCandidate(chosen, for: initial.id, releaseChoice: .appleMusic)
-        try await waitUntilIdle(context.model)
-
-        let selected = try XCTUnwrap(context.model.document(initial.id))
-        XCTAssertTrue(selected.isScraped)
-        XCTAssertEqual(selected.draft.title, match.title)
-        XCTAssertEqual(selected.draft.artist, match.artist)
-        XCTAssertEqual(selected.draft.genre, L10n.text("Pop", "流行"))
-        XCTAssertEqual(selected.draft.album, "Catalog album")
-        XCTAssertEqual(selected.draft.albumArtist, "Album artist")
-        XCTAssertEqual(selected.draft.year, "1998")
-        XCTAssertEqual(selected.draft.trackNumber, "7")
-        XCTAssertEqual(selected.draft.discNumber, "1")
-        XCTAssertEqual(selected.draftArtwork, ArtworkReference(catalogArtwork))
-        XCTAssertEqual(selected.draftShazamAttribution?.appleMusicMetadata, song)
-        XCTAssertEqual(context.model.appliedCandidateIDs[selected.id], chosen.id)
-        XCTAssertEqual(context.model.appliedReleaseChoices[selected.id], .appleMusic)
-        XCTAssertEqual(ShazamFlowURLProtocol.requests.map(\.url), [song.artworkURL])
-
-        context.model.useCandidate(chosen, for: selected.id, releaseChoice: .keepOriginal)
-        try await waitUntilIdle(context.model)
-
-        let restored = try XCTUnwrap(context.model.document(selected.id))
-        XCTAssertTrue(restored.isScraped, "Keeping the original release still accepts the recognized song")
-        var expected = context.document.original
-        expected.title = match.title
-        expected.artist = match.artist
-        expected.genre = L10n.text("Pop", "流行")
-        XCTAssertEqual(restored.draft, expected,
-                       "Keeping the original edition must undo all catalog release fields, not merge into them")
-        XCTAssertEqual(restored.draftArtwork, context.document.originalArtwork)
-        XCTAssertEqual(restored.draftShazamAttribution?.appleMusicMetadata, song)
-        XCTAssertEqual(context.model.appliedCandidateIDs[restored.id], chosen.id)
-        XCTAssertEqual(context.model.appliedReleaseChoices[restored.id], .keepOriginal)
-        XCTAssertEqual(context.model.candidates[restored.id]?.count, 1)
-        XCTAssertEqual(ShazamFlowURLProtocol.requests.map(\.url), [song.artworkURL],
-                       "Keeping original release information must not download a replacement cover")
-        let persisted = try await context.store.loadLibrary()
-        XCTAssertEqual(persisted.documents.first?.draft, expected)
-        XCTAssertEqual(persisted.documents.first?.draftArtwork, context.document.originalArtwork)
-        try await assertOriginalUntouched(context)
-    }
-
-    @MainActor
-    func testAlbumConflictPreservesPendingReleaseEditsUntilExplicitChoice() async throws {
-        let match = ShazamRecognitionResult(id: "118", title: "Shazam title", artist: "Shazam artist",
-                                           genres: ["Pop"], artworkURL: artworkURL, appleMusicID: "456")
-        let song = appleSong()
-        let context = try await context(matches: [match], appleMusicProvider: { _ in song })
-        defer { context.cleanUp() }
-        var draft = context.document.draft
-        draft.album = "My pending album"
-        draft.albumArtist = "My pending album artist"
-        draft.year = "2005"
-        draft.trackNumber = "12"
-        draft.discNumber = "4"
-        context.model.updateDraft(draft, for: context.document.id)
-        let pendingCover = try artwork(color: .yellow)
-        context.model.documents[0].draftArtwork = try await context.store.storeArtwork(pendingCover)
-
-        context.model.identify([context.document.id], automaticallyApply: true)
-        try await waitUntilIdle(context.model)
-        let chosen = try XCTUnwrap(context.model.candidates[context.document.id]?.first)
-        context.model.useCandidate(chosen, for: context.document.id)
-        try await waitUntilIdle(context.model)
-
-        let document = try XCTUnwrap(context.model.document(context.document.id))
-        draft.title = match.title
-        draft.artist = match.artist
-        draft.genre = L10n.text("Pop", "流行")
-        XCTAssertEqual(document.draft, draft,
-                       "Neither automatic matching nor default selection should replace pending release edits")
-        XCTAssertEqual(document.draftArtwork, ArtworkReference(pendingCover))
-        XCTAssertNil(context.model.appliedReleaseChoices[document.id])
-        XCTAssertTrue(ShazamFlowURLProtocol.requests.isEmpty)
-        let persisted = try await context.store.loadLibrary()
-        XCTAssertEqual(persisted.documents.first?.draft, draft)
-        XCTAssertEqual(persisted.documents.first?.draftArtwork, ArtworkReference(pendingCover))
-        try await assertOriginalUntouched(context)
-    }
-
-    @MainActor
-    func testKeepingOriginalReleaseRestoresOriginallyEmptyFields() async throws {
-        let match = ShazamRecognitionResult(id: "119", title: "Shazam title", artist: "Shazam artist",
-                                           appleMusicID: "456")
         let song = appleSong()
         let original = AudioTags(title: "Original title", artist: "Original artist", album: "Original album")
         let context = try await context(matches: [match], appleMusicProvider: { _ in song }, originalTags: original)
         defer { context.cleanUp() }
-        let catalogArtwork = try artwork(color: .green)
+        let model = context.model
+        let id = context.document.id
+        let downloaded = try artwork(color: .green)
         ShazamFlowURLProtocol.handler = { request in
             XCTAssertEqual(request.url, song.artworkURL)
-            return .init(status: 200, data: catalogArtwork.data)
+            return .init(status: 200, data: downloaded.data)
         }
-        context.model.identify([context.document.id], automaticallyApply: true)
-        try await waitUntilIdle(context.model)
-        let chosen = try XCTUnwrap(context.model.candidates[context.document.id]?.first)
+        let policy = MetadataApplicationPolicy(mode: .keepSelected, protectedGroups: [.release, .artwork])
+        model.metadataApplicationPolicy = policy
+        var draft = original
+        draft.album = "Previous draft album"
+        draft.year = "2005"
+        model.updateDraft(draft, for: id)
 
-        context.model.useCandidate(chosen, for: context.document.id, releaseChoice: .appleMusic)
-        try await waitUntilIdle(context.model)
-        XCTAssertEqual(context.model.document(context.document.id)?.draft.year, "1998")
-        context.model.useCandidate(chosen, for: context.document.id, releaseChoice: .keepOriginal)
-        try await waitUntilIdle(context.model)
+        model.identify([id], automaticallyApply: true)
+        try await waitUntilIdle(model)
+        let kept = try XCTUnwrap(model.document(id))
+        var expected = original
+        expected.title = match.title
+        expected.artist = match.artist
+        expected.genre = L10n.text("Pop", "流行")
+        XCTAssertEqual(kept.draft, expected)
+        XCTAssertEqual(kept.draftArtwork, context.document.originalArtwork)
+        XCTAssertEqual(kept.draftShazamAttribution?.appleMusicMetadata, song)
+        XCTAssertTrue(kept.isScraped)
+        XCTAssertTrue(model.notice?.contains(L10n.text("Needs manual selection: 0", "待手动确认：0")) == true)
+        let applied = try XCTUnwrap(model.appliedCandidates[id])
+        XCTAssertEqual(applied.retainedFields, [.album, .albumArtist, .year, .trackNumber, .discNumber])
+        XCTAssertTrue(applied.retainedArtwork)
 
-        let document = try XCTUnwrap(context.model.document(context.document.id))
-        XCTAssertEqual(document.draft.album, original.album)
-        XCTAssertEqual(document.draft.albumArtist, "")
-        XCTAssertEqual(document.draft.year, "")
-        XCTAssertEqual(document.draft.trackNumber, "")
-        XCTAssertEqual(document.draft.discNumber, "")
-        XCTAssertEqual(document.draft.title, match.title)
-        XCTAssertEqual(document.draft.artist, match.artist)
-        XCTAssertEqual(document.draftArtwork, context.document.originalArtwork)
-        XCTAssertEqual(context.model.appliedReleaseChoices[document.id], .keepOriginal)
+        model.metadataApplicationPolicy.mode = .preferMatch
+        XCTAssertEqual(model.document(id)?.draft, expected)
+        XCTAssertEqual(model.document(id)?.draftArtwork, kept.draftArtwork)
+        XCTAssertEqual(model.appliedCandidates[id], applied)
+        model.metadataApplicationPolicy.mode = .keepSelected
+        let chosen = try XCTUnwrap(model.candidates[id]?.first)
+        model.useCandidate(chosen, for: id, useAllMatchedInfo: true)
+        try await waitUntilIdle(model)
+        let overridden = try XCTUnwrap(model.document(id))
+        XCTAssertEqual(overridden.draft, chosen.tags)
+        XCTAssertEqual(overridden.draftArtwork, ArtworkReference(downloaded))
+        XCTAssertEqual(model.appliedCandidates[id]?.retainedLabels, [])
+        XCTAssertEqual(model.metadataApplicationPolicy, policy)
+        XCTAssertEqual(AppModel(fileStore: context.store, preferences: context.preferences).metadataApplicationPolicy, policy)
+
+        model.useCandidate(chosen, for: id)
+        try await waitUntilIdle(model)
+        let persisted = try await context.store.loadLibrary()
+        XCTAssertEqual(persisted.documents.first?.draft, expected)
+        XCTAssertEqual(persisted.documents.first?.draftArtwork, kept.draftArtwork)
+        XCTAssertEqual(persisted.documents.first?.effectiveScrapeStatus, .matched)
         try await assertOriginalUntouched(context)
     }
 
     @MainActor
-    func testCancellingCatalogCoverKeepsPreviousExplicitReleaseChoice() async throws {
+    func testProtectedCoverFillsMissingArtworkAndOnlyReportsDifferentArtwork() async throws {
+        for (hasOriginalCover, sameCover) in [(false, false), (true, true), (true, false)] {
+            let match = ShazamRecognitionResult(id: "118", title: "Song", artist: "Artist", artworkURL: artworkURL)
+            let context = try await context(matches: [match], hasOriginalCover: hasOriginalCover)
+            defer { context.cleanUp() }
+            let cover: AudioArtwork
+            if sameCover {
+                cover = try await context.store.readArtwork(XCTUnwrap(context.document.originalArtwork))
+            } else {
+                cover = try artwork(color: .blue)
+            }
+            XCTAssertEqual(context.document.originalArtwork != nil, hasOriginalCover)
+            ShazamFlowURLProtocol.handler = { _ in .init(status: 200, data: cover.data) }
+            context.model.metadataApplicationPolicy = .init(mode: .keepSelected, protectedGroups: [.artwork])
+            context.model.identify([context.document.id], automaticallyApply: true)
+            try await waitUntilIdle(context.model)
+            let document = try XCTUnwrap(context.model.document(context.document.id))
+            let conflict = hasOriginalCover && !sameCover
+            XCTAssertEqual(document.draftArtwork, conflict ? document.originalArtwork : ArtworkReference(cover))
+            XCTAssertEqual(document.draft.title, "Song")
+            XCTAssertEqual(context.model.appliedCandidates[document.id]?.retainedArtwork, conflict)
+            XCTAssertEqual(ShazamFlowURLProtocol.requests.count, 1)
+        }
+    }
+
+    @MainActor
+    func testCancellingOverrideKeepsPreviousProtectedMatch() async throws {
         let match = ShazamRecognitionResult(id: "120", title: "Shazam title", artist: "Shazam artist",
                                            appleMusicID: "456")
         let song = appleSong()
         let context = try await context(matches: [match], appleMusicProvider: { _ in song })
         defer { context.cleanUp() }
+        context.model.metadataApplicationPolicy = .init(mode: .keepSelected, protectedGroups: [.release, .artwork])
+        let downloaded = try artwork(color: .blue)
+        ShazamFlowURLProtocol.handler = { _ in .init(status: 200, data: downloaded.data) }
         context.model.identify([context.document.id], automaticallyApply: true)
         try await waitUntilIdle(context.model)
         let chosen = try XCTUnwrap(context.model.candidates[context.document.id]?.first)
-        context.model.useCandidate(chosen, for: context.document.id, releaseChoice: .keepOriginal)
-        try await waitUntilIdle(context.model)
         let before = try XCTUnwrap(context.model.document(context.document.id))
+        let applied = try XCTUnwrap(context.model.appliedCandidates[before.id])
         XCTAssertTrue(before.isScraped)
         let started = expectation(description: "Catalog cover started")
         ShazamFlowURLProtocol.handler = { request in
@@ -956,7 +894,7 @@ final class ShazamFlowTests: XCTestCase {
             return .init(status: 200, data: Data(), stalls: true)
         }
 
-        context.model.useCandidate(chosen, for: before.id, releaseChoice: .appleMusic)
+        context.model.useCandidate(chosen, for: before.id, useAllMatchedInfo: true)
         await fulfillment(of: [started], timeout: 3)
         context.model.cancelOperation()
         try await waitUntilIdle(context.model)
@@ -967,8 +905,8 @@ final class ShazamFlowTests: XCTestCase {
         XCTAssertEqual(after.draftShazamAttribution, before.draftShazamAttribution)
         XCTAssertEqual(after.effectiveScrapeStatus, before.effectiveScrapeStatus,
                        "Cancelling a replacement match must keep the accepted match in its group")
-        XCTAssertEqual(context.model.appliedCandidateIDs[after.id], chosen.id)
-        XCTAssertEqual(context.model.appliedReleaseChoices[after.id], .keepOriginal)
+        XCTAssertEqual(context.model.appliedCandidates[after.id]?.id, chosen.id)
+        XCTAssertEqual(context.model.appliedCandidates[after.id], applied)
         let persisted = try await context.store.loadLibrary()
         XCTAssertEqual(persisted.documents.first?.draft, before.draft)
         XCTAssertEqual(persisted.documents.first?.draftArtwork, before.draftArtwork)
@@ -983,7 +921,7 @@ final class ShazamFlowTests: XCTestCase {
         let song = appleSong()
         let context = try await context(matches: [match], appleMusicProvider: { _ in song })
         defer { context.cleanUp() }
-        context.model.identify([context.document.id], automaticallyApply: true)
+        context.model.identify([context.document.id])
         try await waitUntilIdle(context.model)
         XCTAssertEqual(context.model.candidates[context.document.id]?.count, 1)
         let chosen = try XCTUnwrap(context.model.candidates[context.document.id]?.first)
@@ -1001,7 +939,7 @@ final class ShazamFlowTests: XCTestCase {
 
         // Keep both calls in the same MainActor turn, before the persistence debounce can run.
         context.model.updateDraft(manualDraft, for: before.id)
-        context.model.useCandidate(chosen, for: before.id, releaseChoice: .appleMusic)
+        context.model.useCandidate(chosen, for: before.id, useAllMatchedInfo: true)
         await fulfillment(of: [started], timeout: 3)
         let duringDownload = try await context.store.loadLibrary()
         XCTAssertEqual(duringDownload.documents.first?.draft, before.draft,
@@ -1015,8 +953,7 @@ final class ShazamFlowTests: XCTestCase {
         XCTAssertEqual(after.draft, manualDraft)
         XCTAssertEqual(after.draftArtwork, before.draftArtwork)
         XCTAssertEqual(after.draftShazamAttribution, before.draftShazamAttribution)
-        XCTAssertNil(context.model.appliedCandidateIDs[after.id])
-        XCTAssertNil(context.model.appliedReleaseChoices[after.id])
+        XCTAssertNil(context.model.appliedCandidates[after.id])
         let persisted = try await context.store.loadLibrary()
         XCTAssertEqual(persisted.documents.first?.draft, manualDraft,
                        "Cancelling a selection must persist edits whose debounce was cancelled by begin()")
@@ -1066,35 +1003,69 @@ final class ShazamFlowTests: XCTestCase {
         XCTAssertEqual(document.draft, draft)
         XCTAssertEqual(document.draftArtwork, context.document.draftArtwork)
         XCTAssertNil(document.draftShazamAttribution)
-        XCTAssertNil(context.model.appliedCandidateIDs[document.id])
+        XCTAssertNil(context.model.appliedCandidates[document.id])
         let persisted = try await context.store.loadLibrary()
         XCTAssertEqual(persisted.documents.first?.draft, draft)
         XCTAssertTrue(ShazamFlowURLProtocol.requests.isEmpty)
         try await assertOriginalUntouched(context)
     }
 
-    func testAlbumConflictIgnoresFormattingButKeepsEditionDifferences() {
-        var candidate = MetadataCandidate(id: "shazam:appleMusic:456",
-            tags: AudioTags(title: "Song", album: "Catalog album"), detail: "", source: .shazamKit,
-            appleMusicMetadata: appleSong())
-        for album in ["", " \n\t", "Catalog album", "  CATALOG\t album \n"] {
-            XCTAssertFalse(candidate.hasAlbumConflict(with: album), album)
+    func testReleaseProtectionComparesNormalizedValuesAndKeepsTheWholeEdition() {
+        let policy = MetadataApplicationPolicy(mode: .keepSelected, protectedGroups: [.release])
+        let original = AudioTags(album: "  Cafe\u{0301}   ALBUM", year: "2001", discNumber: "02")
+        let equivalent = AudioTags(album: "Café\tAlbum", year: "2001", trackNumber: "7", discNumber: "2")
+        XCTAssertEqual(policy.apply(equivalent, to: original).tags, equivalent)
+        XCTAssertTrue(policy.apply(equivalent, to: original).retainedFields.isEmpty)
+        for field in [TagField.album, .albumArtist, .year, .trackNumber, .discNumber] {
+            var file = original
+            var match = equivalent
+            field.set("Original", in: &file)
+            field.set("Different", in: &match)
+            XCTAssertEqual(policy.apply(match, to: file).tags, file, field.label)
         }
-        for album in ["Different album", "Catalog album (Deluxe)", "Catalog album - Live"] {
-            XCTAssertTrue(candidate.hasAlbumConflict(with: album), album)
+    }
+
+    func testGenreAndSongProtectionWorkIndependentlyAndOnlyForConflictingFields() {
+        let original = AudioTags(title: "Song", artist: "Artist", genre: "Rock")
+        let matched = AudioTags(title: "New title", artist: "New artist", genre: "Pop")
+        let cases: [(Set<MetadataApplicationPolicy.Group>, AudioTags)] = [
+            ([], matched),
+            ([.genre], AudioTags(title: "New title", artist: "New artist", genre: "Rock")),
+            ([.titleAndArtist], AudioTags(title: "Song", artist: "Artist", genre: "Pop")),
+            ([.genre, .titleAndArtist], original)
+        ]
+        for (groups, expected) in cases {
+            let policy = MetadataApplicationPolicy(mode: .keepSelected, protectedGroups: groups)
+            XCTAssertEqual(policy.apply(matched, to: original).tags, expected)
         }
-        candidate.tags.album = "Caf\u{00E9}"
-        XCTAssertFalse(candidate.hasAlbumConflict(with: "Cafe\u{0301}"),
-                       "Equivalent Unicode spellings must not create an album choice")
-        candidate.tags.album = ""
-        XCTAssertFalse(candidate.hasAlbumConflict(with: "Original album"))
-        candidate.tags.album = "Catalog album"
-        candidate.appleMusicMetadata = nil
-        XCTAssertFalse(candidate.hasAlbumConflict(with: "Original album"),
-                       "A basic Shazam result has no catalog release to choose")
-        candidate.appleMusicMetadata = appleSong()
-        candidate.source = .acoustID
-        XCTAssertFalse(candidate.hasAlbumConflict(with: "Original album"))
+        let policy = MetadataApplicationPolicy(mode: .keepSelected, protectedGroups: Set(MetadataApplicationPolicy.Group.allCases))
+        let partial = AudioTags(title: "Song", artist: "  ", genre: "\n")
+        let result = policy.apply(matched, to: partial)
+        XCTAssertEqual(result.retainedFields, [.title])
+        XCTAssertEqual(result.tags, AudioTags(title: "Song", artist: "New artist", genre: "Pop"))
+    }
+
+    @MainActor
+    func testMissingCandidateFieldsUseFileValuesAfterPreviousDraftEdits() async throws {
+        let context = try await context(matches: [])
+        defer { context.cleanUp() }
+        let model = context.model
+        let id = context.document.id
+        let match = MetadataCandidate(id: "fingerprint", tags: AudioTags(title: "Matched", album: " \n"), detail: "")
+        var previous = context.document.original
+        previous.year = "Previous match"
+        previous.album = "Edited album"
+        model.updateDraft(previous, for: id)
+        model.useCandidate(match, for: id)
+        try await waitUntilIdle(model)
+        var expected = context.document.original
+        expected.title = "Matched"
+        XCTAssertEqual(model.document(id)?.draft, expected)
+        model.metadataApplicationPolicy = .init(mode: .keepSelected, protectedGroups: [.titleAndArtist])
+        model.useCandidate(match, for: id)
+        try await waitUntilIdle(model)
+        XCTAssertEqual(model.document(id)?.draft, context.document.original)
+        XCTAssertEqual(model.appliedCandidates[id]?.retainedFields, [.title])
     }
 
     func testExistingAttributionWithoutExtendedMetadataStillDecodes() throws {
@@ -1123,7 +1094,7 @@ final class ShazamFlowTests: XCTestCase {
                          appleMusicProvider: @escaping @Sendable (String) async throws -> AppleMusicSongMetadata? = { _ in nil },
                          originalAttribution: ShazamAttribution? = nil,
                          originalAlbum: String = "Original album",
-                         originalTags: AudioTags? = nil) async throws -> Context {
+                         originalTags: AudioTags? = nil, hasOriginalCover: Bool = true) async throws -> Context {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ShazamFlow-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let source = root.appendingPathComponent("song.m4a")
@@ -1133,7 +1104,7 @@ final class ShazamFlowTests: XCTestCase {
         try codec.write(originalTags ?? AudioTags(title: "Original title", artist: "Original artist", album: originalAlbum,
                                   albumArtist: "Original album artist", year: "2001", trackNumber: "3",
                                   discNumber: "2", genre: "Local genre"), to: source)
-        try codec.writeArtwork(artwork(color: .red), to: source)
+        if hasOriginalCover { try codec.writeArtwork(artwork(color: .red), to: source) }
         let store = AudioFileStore(codec: codec, storageDirectory: root.appendingPathComponent("State"))
         let imported = try await store.importFiles(from: [source])
         var document = try XCTUnwrap(imported.documents.first, imported.failures.joined(separator: "; "))

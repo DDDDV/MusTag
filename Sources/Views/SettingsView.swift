@@ -1,7 +1,7 @@
 import SwiftUI
 
 private enum SettingsDestination: Hashable {
-    case backups, licenses
+    case matchingRules, backups, licenses
     case license(String)
 }
 
@@ -37,6 +37,13 @@ struct SettingsView: View {
                     if model.recognitionProvider == .shazamKit {
                         Text(L10n.text("ShazamKit identifies selected files without using the microphone. Audio signatures are sent to Apple; the original audio is not uploaded. Apple Music can complete album, year, track and disc details after you grant music access. Review matched tags and covers before saving.", "ShazamKit 直接识别所选文件，无需使用麦克风。音频签名会发送至 Apple，原音频不会上传。授予音乐访问权限后，可通过 Apple Music 补全专辑、年份、曲序和碟号。匹配的标签和封面需预览确认后保存。"))
                     }
+                }
+
+                Section {
+                    NavigationLink(value: SettingsDestination.matchingRules) {
+                        Label(L10n.text("Match write rules", "匹配写入规则"), systemImage: "slider.horizontal.3")
+                    }
+                    .accessibilityIdentifier("matchingRulesButton")
                 }
 
                 if model.recognitionProvider == .acoustID {
@@ -114,12 +121,55 @@ struct SettingsView: View {
             }
             .navigationDestination(for: SettingsDestination.self) { destination in
                 switch destination {
+                case .matchingRules: MatchingRulesView()
                 case .backups: BackupHistoryView()
                 case .licenses: LicenseView()
                 case .license(let name): LicenseTextView(name: name)
                 }
             }
         }
+    }
+}
+
+private struct MatchingRulesView: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        Form {
+            Section {
+                Picker(L10n.text("Apply matches", "写入方式"), selection: $model.metadataApplicationPolicy.mode) {
+                    ForEach(MetadataApplicationPolicy.Mode.allCases, id: \.self) { mode in
+                        Text(mode.label).tag(mode)
+                            .accessibilityIdentifier("matchingRule_\(mode.rawValue)")
+                    }
+                }
+                .pickerStyle(.inline)
+            } footer: {
+                Text(L10n.text("Matches fill empty fields. Changes to these rules apply only to future matches.",
+                               "原文件为空的字段会自动补全。更改规则仅影响后续匹配。"))
+            }
+            if model.metadataApplicationPolicy.mode == .keepSelected {
+                Section {
+                    ForEach(MetadataApplicationPolicy.Group.allCases, id: \.self) { group in
+                        Toggle(group.label, isOn: Binding(get: {
+                            model.metadataApplicationPolicy.protectedGroups.contains(group)
+                        }, set: { enabled in
+                            if enabled { model.metadataApplicationPolicy.protectedGroups.insert(group) }
+                            else { model.metadataApplicationPolicy.protectedGroups.remove(group) }
+                        }))
+                        .accessibilityIdentifier("protectMetadata_\(group.rawValue)")
+                    }
+                } header: {
+                    Text(L10n.text("Keep original on conflict", "发生冲突时保留"))
+                } footer: {
+                    Text(L10n.text("If any protected release detail conflicts, the album, album artist, year, track and disc stay together, including empty values.",
+                                   "保护专辑与发行信息时，只要其中一项冲突，就整组保留原专辑、专辑艺术家、年份、曲序和碟号，包括空值。"))
+                }
+            }
+        }
+        .disabled(model.isWorking)
+        .navigationTitle(L10n.text("Match write rules", "匹配写入规则"))
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

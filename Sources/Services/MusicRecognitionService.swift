@@ -145,8 +145,8 @@ actor MusicRecognitionService {
             candidate.hasIncompleteReleaseInfo = !complete
             if !complete {
                 candidate.supplementationNotice = L10n.text(
-                    "Some Apple Music fields are missing. Available details were added; missing fields retain their existing values.",
-                    "Apple Music 部分字段缺失。已补充可用详情，缺失字段保留原值。")
+                    "Apple Music returned only some release details for this edition.",
+                    "Apple Music 仅提供了此版本的部分发行信息。")
             }
             return [candidate]
         } catch is CancellationError {
@@ -163,8 +163,7 @@ actor MusicRecognitionService {
     }
 
     private static func supplementationUnavailable(_ reason: String) -> String {
-        reason + "\n" + L10n.text("Shazam tags were kept; missing fields retain their existing values.",
-                                  "已保留 Shazam 标签，缺失字段保留原值。")
+        reason + "\n" + L10n.text("Shazam tags were kept in the match.", "候选中已保留 Shazam 标签。")
     }
 
     static func appleMusicTags(_ song: AppleMusicSongMetadata) -> AudioTags {
