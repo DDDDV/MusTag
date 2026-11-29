@@ -8,7 +8,10 @@ final class LocalFileDeletionTests: XCTestCase {
     private var music: URL { state.appendingPathComponent("Music", isDirectory: true) }
 
     override func setUpWithError() throws {
-        root = FileManager.default.temporaryDirectory.appendingPathComponent("LocalDeletionTests-\(UUID().uuidString)", isDirectory: true)
+        // Rebuild the URL like the app's Documents URL. temporaryDirectory can
+        // retain NSURL's directory inference when appending a child path.
+        root = URL(fileURLWithPath: FileManager.default.temporaryDirectory.path, isDirectory: true)
+            .appendingPathComponent("LocalDeletionTests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: music, withIntermediateDirectories: true)
     }
 
@@ -54,6 +57,43 @@ final class LocalFileDeletionTests: XCTestCase {
         XCTAssertFalse(exists(second))
         XCTAssertTrue(exists(kept))
         XCTAssertFalse(exists(state.appendingPathComponent("pending-deletion.json")))
+    }
+
+    func testDeletesNestedConnectionTreeAndEmptyFolder() async throws {
+        let connection = music.appendingPathComponent("Connections/WebDAV-AAE04626", isDirectory: true)
+        let song = try file("Connections/WebDAV-AAE04626/files/mp3/track.mp3")
+        let empty = music.appendingPathComponent("Empty", isDirectory: true)
+        try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
+        let store = store()
+
+        let plan = try await store.prepareDeletion(urls: [connection, empty])
+        let result = try await store.deleteLocalFiles(plan)
+
+        XCTAssertEqual(result.deletedFileCount, 1)
+        XCTAssertFalse(exists(song))
+        XCTAssertEqual(result.failures, [])
+        XCTAssertEqual(result.deletedFolderCount, 4)
+        XCTAssertFalse(exists(connection))
+        XCTAssertFalse(exists(empty))
+        XCTAssertTrue(exists(connection.deletingLastPathComponent()))
+    }
+
+    func testCoordinatedFileLocationAcceptsDirectoryHintsAndSystemAliases() throws {
+        for prefix in ["/var", "/tmp"] {
+            let path = prefix + "/Music/Album"
+            let expected = URL(fileURLWithPath: path, isDirectory: true)
+            let alias = NSURL(fileURLWithPath: "/private" + path, isDirectory: false) as URL
+            XCTAssertTrue(AudioFileStore.sameFileLocation(alias, expected))
+            XCTAssertTrue(AudioFileStore.sameFileLocation(expected, alias))
+            XCTAssertFalse(AudioFileStore.sameFileLocation(alias.appendingPathComponent("child"), expected))
+            XCTAssertFalse(AudioFileStore.sameFileLocation(URL(fileURLWithPath: prefix + "/Other/Album"), expected))
+            let remote = try XCTUnwrap(URL(string: "https://example.invalid" + path))
+            XCTAssertFalse(AudioFileStore.sameFileLocation(remote, expected))
+            let traversal = URL(fileURLWithPath: prefix + "/Music/link/../Album", isDirectory: true)
+            XCTAssertFalse(AudioFileStore.sameFileLocation(traversal, expected))
+        }
+        XCTAssertFalse(AudioFileStore.sameFileLocation(URL(fileURLWithPath: "/private/etc/Music"),
+                                                       URL(fileURLWithPath: "/etc/Music")))
     }
 
     func testDeletesAllAliasesAndGroupsButPreservesSourceAndOtherFiles() async throws {
@@ -198,6 +238,59 @@ final class LocalFileDeletionTests: XCTestCase {
         XCTAssertTrue(result.library.folders.isEmpty)
     }
 
+    func testFolderRemovedAfterPreviewCleansNestedRecords() async throws {
+        let source = try audio("External/Album/song.mp3")
+        let store = store()
+        let imported = try await store.importFiles(from: [source.deletingLastPathComponent()])
+        try await store.persistLibrary(AudioLibrary(documents: imported.documents, folders: imported.folders))
+        let folder = try XCTUnwrap(imported.folders.first).url
+        let plan = try await store.prepareDeletion(urls: [folder])
+        try FileManager.default.removeItem(at: folder)
+
+        let result = try await store.deleteLocalFiles(plan)
+
+        XCTAssertEqual(result.failures, [])
+        XCTAssertTrue(result.library.folders.isEmpty)
+        XCTAssertTrue(result.library.documents.isEmpty)
+        XCTAssertFalse(exists(folder))
+        XCTAssertTrue(exists(source))
+    }
+
+    func testFolderReplacedByRegularFileReportsChange() async throws {
+        let song = try file("Album/track.mp3")
+        let folder = song.deletingLastPathComponent()
+        let store = store()
+        let plan = try await store.prepareDeletion(urls: [folder])
+        try FileManager.default.removeItem(at: folder)
+        let bytes = Data("replacement".utf8)
+        let replacement = try file("Album", bytes: bytes)
+
+        let result = try await store.deleteLocalFiles(plan)
+
+        let changed = L10n.text("This item changed after the deletion preview. Review it again before deleting.",
+                                "此项目在删除预览后发生了变化，请重新确认后删除。")
+        XCTAssertEqual(result.failures, ["Album/track.mp3: " + changed, "Album: " + changed])
+        XCTAssertTrue(result.deletedPaths.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: replacement), bytes)
+    }
+
+    func testFolderReplacedBySymlinkPreservesLinkAndDestination() async throws {
+        let folder = music.appendingPathComponent("Album", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let external = try audio("External/song.mp3")
+        let store = store()
+        let plan = try await store.prepareDeletion(urls: [folder])
+        try FileManager.default.removeItem(at: folder)
+        try FileManager.default.createSymbolicLink(at: folder, withDestinationURL: external.deletingLastPathComponent())
+
+        do {
+            _ = try await store.deleteLocalFiles(plan)
+            XCTFail("The plan must reject the replacement symlink")
+        } catch is MusTagError { }
+        XCTAssertNoThrow(try FileManager.default.destinationOfSymbolicLink(atPath: folder.path))
+        XCTAssertTrue(exists(external))
+    }
+
     func testPendingDeletionReplaysAfterFilesDeletedBeforeIndexesWereWritten() async throws {
         let source = try audio("External/Album/Disc/song.mp3")
         let store = store()
@@ -246,7 +339,8 @@ final class LocalFileDeletionTests: XCTestCase {
         try FileManager.default.createSymbolicLink(at: linkedDirectory, withDestinationURL: external.deletingLastPathComponent())
         let store = store()
 
-        for target in [music, external, link, linkedDirectory, linkedDirectory.appendingPathComponent("song.mp3")] {
+        let rootWithoutSlash = URL(fileURLWithPath: music.path, isDirectory: false)
+        for target in [music, rootWithoutSlash, external, link, linkedDirectory, linkedDirectory.appendingPathComponent("song.mp3")] {
             do {
                 _ = try await store.prepareDeletion(urls: [target])
                 XCTFail("Unsafe target must be rejected: \(target)")
@@ -307,7 +401,7 @@ final class LocalFileDeletionTests: XCTestCase {
     }
 
     private func store() -> AudioFileStore {
-        AudioFileStore(codec: NativeMetadataCodec(), storageDirectory: state)
+        AudioFileStore(codec: NativeMetadataCodec(), storageDirectory: state, libraryDirectory: music)
     }
 
     private func file(_ path: String, bytes: Data = Data("local file".utf8)) throws -> URL {

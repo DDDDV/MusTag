@@ -55,6 +55,7 @@ actor AudioFileStore {
     private struct ImportLibraryIndex {
         private enum Key: Hashable {
             case relativePath(String), localURL(URL), sourceURL(URL), legacyURL(URL)
+            case localFolder([String]), sourceFolder([String])
         }
 
         private let library: AudioLibrary
@@ -72,9 +73,12 @@ actor AudioFileStore {
                 for key in keys where documents[key] == nil { documents[key] = index }
             }
             for (index, folder) in library.folders.enumerated() {
-                var keys: [Key] = [.localURL(folder.url.standardizedFileURL)]
+                var keys: [Key] = []
+                if folder.url.isFileURL { keys.append(.localFolder(AudioFileStore.filePathComponents(folder.url))) }
                 if let path = folder.libraryRelativePath { keys.append(.relativePath(path)) }
-                if let source = folder.sourceURL { keys.append(.sourceURL(source.standardizedFileURL)) }
+                if let source = folder.sourceURL, source.isFileURL {
+                    keys.append(.sourceFolder(AudioFileStore.filePathComponents(source)))
+                }
                 for key in keys where folders[key] == nil { folders[key] = index }
             }
         }
@@ -88,9 +92,9 @@ actor AudioFileStore {
         }
 
         func folder(relativePath: String, local: URL, source: URL) -> AudioFolder? {
-            let source = source.standardizedFileURL
-            let keys: [Key] = [.relativePath(relativePath), .localURL(local.standardizedFileURL),
-                               .sourceURL(source), .localURL(source)]
+            let sourcePath = AudioFileStore.filePathComponents(source)
+            let keys: [Key] = [.relativePath(relativePath), .localFolder(AudioFileStore.filePathComponents(local)),
+                               .sourceFolder(sourcePath), .localFolder(sourcePath)]
             guard let index = keys.compactMap({ folders[$0] }).min() else { return nil }
             return library.folders[index]
         }
@@ -511,7 +515,7 @@ actor AudioFileStore {
             let old = library.folders[index]
             if let path = old.libraryRelativePath {
                 let url = try lexicalURL(path, directory: true)
-                if old.url != url || old.persistentID == nil {
+                if !Self.sameFileLocation(old.url, url) || !old.url.hasDirectoryPath || old.persistentID == nil {
                     library.folders[index].persistentID = old.id
                     library.folders[index].url = url
                     dirty = true
@@ -642,12 +646,16 @@ actor AudioFileStore {
         try recoverPendingDeletion()
         let library = try readLibrary()
         let knownFolders = Set(library.folders.compactMap { localRecordPath($0.url, relativePath: $0.libraryRelativePath) })
-        var roots: [URL] = []
-        for url in Array(Set(urls.map(\.standardizedFileURL))).sorted(by: { $0.pathComponents.count < $1.pathComponents.count }) {
+        let libraryPath = Self.filePathComponents(libraryDirectory)
+        let targets = try urls.map { url in
             let local = try validatedLibraryURL(url)
-            guard local != libraryDirectory else { throw deletionError() }
-            if roots.contains(where: { local.pathComponents.starts(with: $0.pathComponents) }) { continue }
-            roots.append(local)
+            return (url: local, path: Self.filePathComponents(local))
+        }.sorted { $0.path.count < $1.path.count }
+        var roots: [(url: URL, path: [String])] = []
+        for target in targets {
+            guard target.path != libraryPath else { throw deletionError() }
+            if roots.contains(where: { target.path.starts(with: $0.path) }) { continue }
+            roots.append(target)
         }
         guard !roots.isEmpty else { throw deletionError() }
         var entries: [LocalDeletionEntry] = []
@@ -669,9 +677,9 @@ actor AudioFileStore {
                 }
             }
         }
-        for root in roots { try snapshot(root) }
+        for root in roots { try snapshot(root.url) }
         guard let identity = try deletionIdentity(at: libraryDirectory), identity.isDirectory else { throw deletionError() }
-        return LocalDeletionPlan(roots: roots, rootIdentity: identity.identity, entries: entries)
+        return LocalDeletionPlan(roots: roots.map(\.url), rootIdentity: identity.identity, entries: entries)
     }
 
     func deleteLocalFiles(_ plan: LocalDeletionPlan) throws -> LocalDeletionResult {
@@ -705,7 +713,7 @@ actor AudioFileStore {
               plan.rootIdentity.matches(root.identity, isDirectory: true) else { throw deletionError() }
         for entry in plan.entries {
             guard !entry.relativePath.isEmpty else { throw deletionError() }
-            _ = try libraryURL(relativePath: entry.relativePath)
+            _ = try libraryURL(relativePath: entry.relativePath, directory: entry.isDirectory)
         }
     }
 
@@ -782,7 +790,7 @@ actor AudioFileStore {
     private func localRecordPath(_ url: URL, relativePath: String?) -> String? {
         if let relativePath { return relativePath }
         guard isLibraryLocation(url) else { return nil }
-        return url.standardizedFileURL.pathComponents.dropFirst(libraryDirectory.pathComponents.count).joined(separator: "/")
+        return Self.filePathComponents(url).dropFirst(Self.filePathComponents(libraryDirectory).count).joined(separator: "/")
     }
 
     private func deletionIdentity(at url: URL) throws -> (identity: LocalFileIdentity, isDirectory: Bool)? {
@@ -804,14 +812,14 @@ actor AudioFileStore {
 
     private func coordinatedDelete(_ entry: LocalDeletionEntry, rootIdentity: LocalFileIdentity,
                                    directories: [String: LocalDeletionEntry]) throws {
-        let url = try libraryURL(relativePath: entry.relativePath)
+        let url = try libraryURL(relativePath: entry.relativePath, directory: entry.isDirectory)
         // A disappeared folder/file is a successful cleanup, but a replaced
         // ancestor must not redirect the request into a different tree.
         var coordinationError: NSError?
         var result: Result<Void, Error>?
         NSFileCoordinator().coordinate(writingItemAt: url, options: .forDeleting, error: &coordinationError) { coordinated in
             result = Result {
-                guard coordinated.standardizedFileURL == url.standardizedFileURL else { throw deletionError() }
+                guard Self.sameFileLocation(coordinated, url) else { throw deletionError() }
                 try unlinkSnapshot(entry, rootIdentity: rootIdentity, directories: directories)
             }
         }
@@ -835,6 +843,7 @@ actor AudioFileStore {
             let next = openat(descriptor, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
             guard next >= 0 else {
                 if errno == ENOENT { return }
+                if errno == ENOTDIR || errno == ELOOP { throw deletionChanged() }
                 throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
             }
             close(descriptor)
@@ -994,15 +1003,16 @@ actor AudioFileStore {
     }
 
     private func mappedFolder(for source: URL, locations: ImportLocations) throws -> URL? {
-        let sourceComponents = source.standardizedFileURL.pathComponents
-        let matching = locations.folders.compactMap { key, value -> (URL, String)? in
-            guard let original = URL(string: key), original.isFileURL,
-                  sourceComponents.starts(with: original.standardizedFileURL.pathComponents) else { return nil }
-            return (original, value)
-        }.max { $0.0.pathComponents.count < $1.0.pathComponents.count }
-        guard let (original, path) = matching else { return nil }
-        var result = try libraryURL(relativePath: path)
-        for component in sourceComponents.dropFirst(original.standardizedFileURL.pathComponents.count) {
+        let sourceComponents = Self.filePathComponents(source)
+        let matching = locations.folders.compactMap { key, value -> (Int, String)? in
+            guard let original = URL(string: key), original.isFileURL else { return nil }
+            let components = Self.filePathComponents(original)
+            guard sourceComponents.starts(with: components) else { return nil }
+            return (components.count, value)
+        }.max { $0.0 < $1.0 }
+        guard let (depth, path) = matching else { return nil }
+        var result = try libraryURL(relativePath: path, directory: true)
+        for component in sourceComponents.dropFirst(depth) {
             result.appendPathComponent(component, isDirectory: true)
         }
         return try validatedLibraryURL(result)
@@ -1030,7 +1040,23 @@ actor AudioFileStore {
     }
 
     private func isLibraryLocation(_ url: URL) -> Bool {
-        url.isFileURL && url.standardizedFileURL.pathComponents.starts(with: libraryDirectory.pathComponents)
+        url.isFileURL && Self.filePathComponents(url).starts(with: Self.filePathComponents(libraryDirectory))
+    }
+
+    // Compare locations without consulting the leaf's type or resolving symlinks.
+    // Only the two Darwin system aliases are interchangeable.
+    private static func filePathComponents(_ url: URL) -> [String] {
+        var components = url.standardized.pathComponents
+        if components.starts(with: ["/", "private", "var"]) || components.starts(with: ["/", "private", "tmp"]) {
+            components.remove(at: 1)
+        }
+        return components
+    }
+
+    static func sameFileLocation(_ lhs: URL, _ rhs: URL) -> Bool {
+        lhs.isFileURL && rhs.isFileURL && lhs.host == rhs.host
+            && !lhs.pathComponents.contains("..") && !rhs.pathComponents.contains("..")
+            && filePathComponents(lhs) == filePathComponents(rhs)
     }
 
     private func lexicalURL(_ relativePath: String, directory: Bool = false) throws -> URL {
@@ -1043,12 +1069,13 @@ actor AudioFileStore {
         return libraryDirectory.appendingPathComponent(relativePath, isDirectory: directory)
     }
 
-    private func libraryURL(relativePath: String) throws -> URL {
-        try validatedLibraryURL(lexicalURL(relativePath, directory: relativePath.isEmpty))
+    private func libraryURL(relativePath: String, directory: Bool = false) throws -> URL {
+        try validatedLibraryURL(lexicalURL(relativePath, directory: relativePath.isEmpty || directory))
     }
 
     private func relativeLibraryPath(_ url: URL) throws -> String {
-        try validatedLibraryURL(url).pathComponents.dropFirst(libraryDirectory.pathComponents.count).joined(separator: "/")
+        let local = try validatedLibraryURL(url)
+        return Self.filePathComponents(local).dropFirst(Self.filePathComponents(libraryDirectory).count).joined(separator: "/")
     }
 
     private func ownedURL(for url: URL, relativePath: String?, bookmark: Data?) throws -> URL {
@@ -1068,20 +1095,20 @@ actor AudioFileStore {
     }
 
     private func validatedOwnedURL(_ url: URL, root: URL, requireRegularFile: Bool = false) throws -> URL {
-        guard url.isFileURL, url.standardizedFileURL.pathComponents.starts(with: root.pathComponents) else {
+        let rootPath = Self.filePathComponents(root)
+        let path = Self.filePathComponents(url)
+        guard url.isFileURL, url.host == root.host, !url.pathComponents.contains(".."), path.starts(with: rootPath) else {
             throw localImportRequired()
         }
         // iOS and macOS expose these system aliases. Other changes in the root's
         // ancestry are not trusted: a redirected parent must not redefine ownership.
         let resolvedRoot = root.resolvingSymlinksInPath()
-        let systemAlias = root.path == "/var" || root.path.hasPrefix("/var/")
-            || root.path == "/tmp" || root.path.hasPrefix("/tmp/")
-        guard resolvedRoot.path == root.path || (systemAlias && resolvedRoot.path == "/private" + root.path) else {
+        guard Self.filePathComponents(resolvedRoot) == rootPath else {
             throw localImportRequired()
         }
         let normalized = url.standardizedFileURL
         var current = root
-        let suffix = normalized.pathComponents.dropFirst(root.pathComponents.count)
+        let suffix = path.dropFirst(rootPath.count)
         for component in [""] + Array(suffix) {
             if !component.isEmpty { current.appendPathComponent(component) }
             if let attributes = try? manager.attributesOfItem(atPath: current.path),
@@ -1089,8 +1116,9 @@ actor AudioFileStore {
                 throw localImportRequired()
             }
         }
-        guard normalized.resolvingSymlinksInPath().pathComponents.starts(with:
-                resolvedRoot.pathComponents) else { throw localImportRequired() }
+        guard Self.filePathComponents(normalized.resolvingSymlinksInPath()).starts(with: rootPath) else {
+            throw localImportRequired()
+        }
         if requireRegularFile {
             let attributes = try manager.attributesOfItem(atPath: normalized.path)
             guard attributes[.type] as? FileAttributeType == .typeRegular else { throw localImportRequired() }
