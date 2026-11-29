@@ -1482,15 +1482,22 @@ actor AudioFileStore {
                     throw MusTagError.message(RestoreState.destinationOccupied.message)
                 }
                 _ = try validatedLibraryURL(target)
-                let physicalParent = parent.resolvingSymlinksInPath()
-                guard Self.sameFileLocation(physicalParent, parent) else { throw localImportRequired() }
-                let fd = open(physicalParent.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY)
+                // Foundation can return /var or /tmp even after resolving symlinks.
+                // Expand only those system aliases so open still rejects a link
+                // anywhere in the library path, including the root itself.
+                let prefix = parent.pathComponents.dropFirst().first
+                let physicalPath = prefix == "var" || prefix == "tmp" ? "/private" + parent.path : parent.path
+                let fd = open(physicalPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
                 guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
                 defer { close(fd) }
+                let sourceFD = openat(fd, source.lastPathComponent, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+                guard sourceFD >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+                let handle = FileHandle(fileDescriptor: sourceFD, closeOnDealloc: true)
+                defer { try? handle.close() }
                 var before = stat(), after = stat()
-                guard fstatat(fd, source.lastPathComponent, &before, AT_SYMLINK_NOFOLLOW) == 0,
+                guard fstat(sourceFD, &before) == 0,
                       before.st_mode & S_IFMT == S_IFREG,
-                      try Self.fileHash(source, checkingCancellation: false) == expectedHash,
+                      try Self.fileHash(handle, checkingCancellation: false) == expectedHash,
                       fstatat(fd, source.lastPathComponent, &after, AT_SYMLINK_NOFOLLOW) == 0,
                       LocalFileIdentity(before) == LocalFileIdentity(after) else { throw sourceChanged() }
                 coordinator.item(at: source, willMoveTo: target)
@@ -1803,6 +1810,10 @@ actor AudioFileStore {
     static func fileHash(_ url: URL, checkingCancellation: Bool = true) throws -> String {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
+        return try fileHash(handle, checkingCancellation: checkingCancellation)
+    }
+
+    private static func fileHash(_ handle: FileHandle, checkingCancellation: Bool) throws -> String {
         var hasher = SHA256()
         try handle.streamAudioBytes(checkingCancellation: checkingCancellation) { hasher.update(data: $0) }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()

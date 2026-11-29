@@ -1283,6 +1283,79 @@ final class AudioFileStoreTests: XCTestCase {
         }
     }
 
+    #if targetEnvironment(simulator)
+    func testTmpAliasLibrarySupportsRenameCaseChangeAndUndo() async throws {
+        try await checkRenameCaseChangeAndUndo(in: URL(fileURLWithPath: "/tmp", isDirectory: true))
+    }
+    #endif
+
+    func testVarAliasLibrarySupportsRenameCaseChangeAndUndo() async throws {
+        #if targetEnvironment(simulator)
+        // The simulator container is under /Users. Exercise Darwin's /var alias directly.
+        let base = URL(fileURLWithPath: "/var/tmp", isDirectory: true)
+        #else
+        let base = FileManager.default.temporaryDirectory
+        #endif
+        try await checkRenameCaseChangeAndUndo(in: base)
+    }
+
+    private func checkRenameCaseChangeAndUndo(in base: URL) async throws {
+        let library = base.appendingPathComponent("MusTagTests-\(UUID().uuidString)", isDirectory: true)
+        let album = library.appendingPathComponent("Collection/Album", isDirectory: true)
+        try FileManager.default.createDirectory(at: album, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: library) }
+        let store = makeStore(libraryDirectory: library)
+        var doc = try await firstDocument(fixture("Track01.mp3", directory: album), store: store)
+        let original = try Data(contentsOf: doc.url)
+
+        doc.draft.title = "Song"
+        let (saved, first) = try await store.save(doc, policy: .title)
+        XCTAssertNil(saved.error)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: album.path), ["Song.mp3"])
+        var edit = saved
+        edit.draft.title = "SONG"
+        let (uppercased, second) = try await store.save(edit, policy: .title)
+        XCTAssertNil(uppercased.error)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: album.path), ["SONG.mp3"])
+
+        let restoredCase = try await store.restore(second)
+        XCTAssertEqual(restoredCase.url, saved.url)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: album.path), ["Song.mp3"])
+        let restored = try await store.restore(first)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: album.path), ["Track01.mp3"])
+        XCTAssertEqual(try Data(contentsOf: restored.url), original)
+    }
+
+    func testRenameAndUndoRejectReplacedIntermediateLibraryDirectory() async throws {
+        let store = makeStore()
+        let collection = store.libraryDirectory.appendingPathComponent("Collection", isDirectory: true)
+        let album = collection.appendingPathComponent("Album", isDirectory: true)
+        try FileManager.default.createDirectory(at: album, withIntermediateDirectories: true)
+        var doc = try await firstDocument(fixture(directory: album), store: store)
+        doc.draft.title = "First save"
+        let (saved, record) = try await store.save(doc, policy: .title)
+        XCTAssertEqual(saved.fileName, "First save.mp3")
+        let bytes = try Data(contentsOf: saved.url)
+
+        // Even redirecting to another directory *inside* the library is forbidden.
+        let moved = store.libraryDirectory.appendingPathComponent("Moved", isDirectory: true)
+        try FileManager.default.moveItem(at: collection, to: moved)
+        try FileManager.default.createSymbolicLink(at: collection, withDestinationURL: moved)
+        var edit = saved
+        edit.draft.title = "Second save"
+        do {
+            _ = try await store.save(edit, policy: .title)
+            XCTFail("Save must reject the linked ancestor")
+        } catch { }
+        do {
+            _ = try await store.restore(record)
+            XCTFail("Undo must reject the linked ancestor")
+        } catch { }
+        let movedAlbum = moved.appendingPathComponent("Album")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: movedAlbum.path), [saved.fileName])
+        XCTAssertEqual(try Data(contentsOf: movedAlbum.appendingPathComponent(saved.fileName)), bytes)
+    }
+
     func testCaseOnlyRenameAndUndoUseExactDirectorySpelling() async throws {
         let store = makeStore()
         var doc = try await firstDocument(fixture("hello.mp3"), store: store)
