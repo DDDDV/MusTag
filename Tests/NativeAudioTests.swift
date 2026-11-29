@@ -7,7 +7,7 @@ final class NativeAudioTests: XCTestCase {
     func testCoverRoundTripAndReplacementPreserveTagsAndAudioInEveryFormat() throws {
         let first = try artwork(color: .red, jpeg: false)
         let replacement = try artwork(color: .blue, jpeg: true)
-        for ext in ["mp3", "flac", "m4a"] {
+        for ext in AudioFormats.allCases.map(\.rawValue) {
             let copy = try audioCopy(ext)
             defer { try? FileManager.default.removeItem(at: copy) }
             let codec = NativeMetadataCodec()
@@ -38,7 +38,7 @@ final class NativeAudioTests: XCTestCase {
             AudioArtwork(data: valid.data, mimeType: "image/jpeg"),
             AudioArtwork(data: Data(repeating: 0, count: 8 * 1024 * 1024 + 1), mimeType: "image/png")
         ]
-        for ext in ["mp3", "flac", "m4a"] {
+        for ext in AudioFormats.allCases.map(\.rawValue) {
             let copy = try audioCopy(ext)
             defer { try? FileManager.default.removeItem(at: copy) }
             let before = try Data(contentsOf: copy)
@@ -52,7 +52,7 @@ final class NativeAudioTests: XCTestCase {
     func testCoverOnlySaveBacksUpAndRestoresExactOriginalBytesInEveryFormat() async throws {
         let originalArtwork = try artwork(color: .red, jpeg: false)
         let replacement = try artwork(color: .blue, jpeg: true)
-        for ext in ["mp3", "flac", "m4a"] {
+        for ext in AudioFormats.allCases.map(\.rawValue) {
             let copy = try audioCopy(ext)
             let state = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             defer {
@@ -91,7 +91,7 @@ final class NativeAudioTests: XCTestCase {
 
     func testAddingFirstCoverThenUndoRemovesItInEveryFormat() async throws {
         let cover = try artwork(color: .orange, jpeg: false)
-        for ext in ["mp3", "flac", "m4a"] {
+        for ext in AudioFormats.allCases.map(\.rawValue) {
             let copy = try audioCopy(ext)
             let state = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             defer {
@@ -124,7 +124,7 @@ final class NativeAudioTests: XCTestCase {
     func testMetadataBackupsRestoreMultipleSavesInReverseOrderInEveryFormat() async throws {
         let firstCover = try artwork(color: .red, jpeg: false)
         let secondCover = try artwork(color: .blue, jpeg: true)
-        for ext in ["mp3", "flac", "m4a"] {
+        for ext in AudioFormats.allCases.map(\.rawValue) {
             let copy = try audioCopy(ext)
             let state = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             defer {
@@ -246,7 +246,7 @@ final class NativeAudioTests: XCTestCase {
     }
 
     func testTagEditingPreservesEncodedAudioInEverySupportedFormat() throws {
-        for ext in ["mp3", "flac", "m4a"] {
+        for ext in AudioFormats.allCases.map(\.rawValue) {
             let source = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "sample", withExtension: ext, subdirectory: "Fixtures"))
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -267,10 +267,343 @@ final class NativeAudioTests: XCTestCase {
             try codec.write(tags, to: copy)
             XCTAssertEqual(try codec.read(from: copy).tags, tags, ext)
             XCTAssertEqual(try NativeAudio.payloadHash(url: copy), before, ext)
-            tags.title = ""
+            tags = AudioTags()
             try codec.write(tags, to: copy)
-            XCTAssertEqual(try codec.read(from: copy).tags.title, "", ext)
+            XCTAssertEqual(try codec.read(from: copy).tags, tags, ext)
             XCTAssertEqual(try NativeAudio.payloadHash(url: copy), before, ext)
+        }
+    }
+
+    func testAIFCAliasWithSSNDOffsetAndOddChunkPadding() async throws {
+        let source = try audioCopy("aiff")
+        let file = source.deletingPathExtension().appendingPathExtension("aif")
+        let restored = file.appendingPathExtension("restored")
+        defer { for url in [source, file, restored] { try? FileManager.default.removeItem(at: url) } }
+        let bytes = try Data(contentsOf: source)
+        let pcm = try XCTUnwrap(NativeAudio.payloadRanges(url: source).first)
+        func be(_ n: UInt32) -> Data { withUnsafeBytes(of: n.bigEndian) { Data($0) } }
+        func chunk(_ name: String, _ data: Data) -> Data {
+            Data(name.utf8) + be(UInt32(data.count)) + data + Data(repeating: 0, count: data.count % 2)
+        }
+        var body = Data("AIFC".utf8)
+        body += chunk("FVER", be(0xa2805140))
+        body += chunk("COMM", bytes.subdata(in: 20..<38) + Data("NONE".utf8) + Data([0, 0]))
+        body += chunk("ANNO", Data("odd".utf8))
+        let audio = bytes.subdata(in: Int(pcm.offset)..<Int(pcm.offset + pcm.length))
+        body += chunk("SSND", be(8) + be(0) + Data(repeating: 0, count: 8) + audio)
+        let original = Data("FORM".utf8) + be(UInt32(body.count)) + body
+        try original.write(to: file)
+        let ranges = try NativeAudio.payloadRanges(url: file)
+        let archive = try AudioMetadataBackup.capture(from: file, audioRanges: ranges)
+        XCTAssertEqual(ranges.first?.length, pcm.length)
+        let hash = try NativeAudio.payloadHash(url: source)
+        XCTAssertEqual(try NativeAudio.payloadHash(url: file), hash)
+        var tags = try NativeMetadataCodec().read(from: file).tags
+        tags.title = "AIFC 测试"
+        try NativeMetadataCodec().write(tags, to: file)
+        XCTAssertEqual(try NativeMetadataCodec().read(from: file).tags, tags)
+        XCTAssertEqual(try NativeAudio.payloadHash(url: file), hash)
+        let fingerprint = try await NativeAudio.fingerprint(url: file)
+        let reference = try await NativeAudio.fingerprint(url: source)
+        XCTAssertEqual(fingerprint.fingerprint, reference.fingerprint)
+        try archive.restore(from: file, audioRanges: NativeAudio.payloadRanges(url: file), to: restored)
+        XCTAssertEqual(try Data(contentsOf: restored), original)
+    }
+
+    func testDSFBitOrderChannelBlocksAndRates() throws {
+        let original = try audioCopy("dsf")
+        defer { try? FileManager.default.removeItem(at: original) }
+        let source = try Data(contentsOf: original, options: .mappedIfSafe)
+        let firstBlock = source[92..<(92 + 4096)]
+        let secondBlock = source[(92 + 4096)..<(92 + 8192)]
+        let reverseBits: [UInt8] = (0..<256).map { byte in
+            (0..<8).reduce(UInt8(0)) { ($0 << 1) | UInt8((byte >> $1) & 1) }
+        }
+        func stereoDSF(rate: UInt32, order: UInt32) -> Data {
+            var data = Data(source.prefix(92))
+            func set<T: FixedWidthInteger>(_ offset: Int, _ value: T) {
+                withUnsafeBytes(of: value.littleEndian) { data.replaceSubrange(offset..<(offset + $0.count), with: $0) }
+            }
+            let payloadSize = 4 * 4096
+            set(12, UInt64(92 + payloadSize))
+            set(48, UInt32(2))
+            set(52, UInt32(2))
+            set(56, rate)
+            set(60, order)
+            set(64, UInt64(65536))
+            set(84, UInt64(12 + payloadSize))
+            for left in [firstBlock, secondBlock] {
+                let bytes = order == 1 ? Data(left) : Data(left.map { reverseBits[Int($0)] })
+                data.append(bytes)
+                data.append(contentsOf: bytes.map { ~$0 })
+            }
+            return data
+        }
+        func decode() throws -> [Float] {
+            let stream = try LocalPCMStream(url: original, nativeFormat: .pcmFormatFloat32)
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: stream.processingFormat, frameCapacity: 157))
+            var result: [Float] = []
+            while stream.framePosition < stream.length {
+                try stream.read(into: buffer, frameCount: 157)
+                let samples = try XCTUnwrap(buffer.floatChannelData?[0])
+                result += UnsafeBufferPointer(start: samples, count: Int(buffer.frameLength) * 2)
+            }
+            return result
+        }
+        for rate: UInt32 in [2_822_400, 5_644_800, 11_289_600] {
+            try stereoDSF(rate: rate, order: 1).write(to: original, options: .atomic)
+            let lsb = try decode()
+            XCTAssertEqual(lsb.count, 2048)
+            for i in stride(from: 16, to: lsb.count, by: 2) {
+                XCTAssertEqual(lsb[i], -lsb[i + 1], accuracy: 0.00001)
+            }
+            var msb = stereoDSF(rate: rate, order: 8)
+            try msb.write(to: original, options: .atomic)
+            XCTAssertEqual(try decode(), lsb)
+            msb[48] = 7
+            try msb.write(to: original, options: .atomic)
+            XCTAssertThrowsError(try NativeAudio.payloadRanges(url: original))
+        }
+    }
+
+    func testIntegerAndFloatingPointPCMNormalization() throws {
+        let expected: [Float] = [-0.5, 0, 0.25, 0.5]
+        for ext in ["ape", "wv"] {
+            let names = ["int8", "int16", "int24", "int32"] + (ext == "wv" ? ["float32"] : [])
+            for name in names {
+                let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: name, withExtension: ext, subdirectory: "Fixtures/PCM"))
+                let decoder = try LocalPCMStream(url: url, nativeFormat: .pcmFormatFloat32)
+                let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: decoder.processingFormat, frameCapacity: 127))
+                var frame = 0
+                while frame < 1024 {
+                    try decoder.read(into: buffer, frameCount: 127)
+                    let samples = try XCTUnwrap(buffer.floatChannelData?[0])
+                    XCTAssertGreaterThan(buffer.frameLength, 0)
+                    guard buffer.frameLength > 0 else { break }
+                    for j in 0..<Int(buffer.frameLength) {
+                        XCTAssertEqual(samples[j], expected[(frame + j) % 4], accuracy: 0.00001, "\(name).\(ext)")
+                    }
+                    frame += Int(buffer.frameLength)
+                }
+                XCTAssertEqual(frame, 1024)
+            }
+        }
+    }
+
+    func testFingerprintCapsPCMAt120SecondsAndReportsTheWholeDuration() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let input = try audioCopy("wav")
+        defer { try? FileManager.default.removeItem(at: input) }
+        let source = try Data(contentsOf: input)
+        let range = try XCTUnwrap(NativeAudio.payloadRanges(url: input).first)
+        let pcm = source.subdata(in: Int(range.offset)..<Int(range.offset + range.length))
+        func wave(seconds: Int) throws -> URL {
+            let size = seconds * 16000 * 2
+            var file = Data(source.prefix(44))
+            func length(_ n: Int) -> Data {
+                var word = UInt32(n).littleEndian
+                return withUnsafeBytes(of: &word) { Data($0) }
+            }
+            file.replaceSubrange(4..<8, with: length(size + 36))
+            file.replaceSubrange(40..<44, with: length(size))
+            while file.count < size + 44 { file.append(pcm.prefix(min(pcm.count, size + 44 - file.count))) }
+            let url = dir.appendingPathComponent("\(seconds).wav")
+            try file.write(to: url)
+            return url
+        }
+        let prefix = try await NativeAudio.fingerprint(url: wave(seconds: 120))
+        let whole = try await NativeAudio.fingerprint(url: wave(seconds: 140))
+        XCTAssertEqual(whole.fingerprint, prefix.fingerprint)
+        XCTAssertEqual(whole.duration, 140, accuracy: 0.001)
+    }
+
+    func testIndependentAndSystemDecodersProduceDeterministicFingerprints() async throws {
+        for name in ["sample.wav", "sample.aiff", "sample.ogg", "sample.opus", "sample.wv", "dsd.wv", "sample.ape", "sample.dsf"] {
+            let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: name, withExtension: nil, subdirectory: "Fixtures"))
+            let first = try await NativeAudio.fingerprint(url: url)
+            let second = try await NativeAudio.fingerprint(url: url)
+            XCTAssertEqual(first.duration, 18, accuracy: 0.01, name)
+            XCTAssertGreaterThan(first.fingerprint.count, 15, name)
+            XCTAssertEqual(second.fingerprint, first.fingerprint, name)
+        }
+    }
+
+    func testCorruptCorpusCannotReachTheDecodersOrMutateTheSource() async throws {
+        for name in ["infloop.wav", "infloop.wv", "zerodiv.ape", "longloop.ape", "multiplex.ogg"] {
+            let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: name, withExtension: nil, subdirectory: "Fixtures"))
+            let copy = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "." + url.pathExtension)
+            try FileManager.default.copyItem(at: url, to: copy)
+            defer { try? FileManager.default.removeItem(at: copy) }
+            let before = try Data(contentsOf: copy)
+            XCTAssertThrowsError(try NativeAudio.payloadHash(url: copy), name)
+            XCTAssertThrowsError(try NativeMetadataCodec().write(.empty, to: copy), name)
+            do { _ = try await NativeAudio.fingerprint(url: copy); XCTFail(name) } catch {}
+            XCTAssertEqual(try Data(contentsOf: copy), before, name)
+        }
+    }
+
+    func testRF64AndLeadingID3APESaveAndRestore() throws {
+        for name in ["rf64.wav", "mac-399-id3v2.ape"] {
+            let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: name, withExtension: nil, subdirectory: "Fixtures"))
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let copy = folder.appendingPathComponent(name)
+            try FileManager.default.copyItem(at: url, to: copy)
+            let hash = try NativeAudio.payloadHash(url: copy)
+            let backup = try AudioMetadataBackup.capture(from: copy, audioRanges: NativeAudio.payloadRanges(url: copy))
+            var tags = try NativeMetadataCodec().read(from: copy).tags
+            tags.title = "中文 🎧"
+            try NativeMetadataCodec().write(tags, to: copy)
+            XCTAssertEqual(try NativeMetadataCodec().read(from: copy).tags, tags, name)
+            XCTAssertEqual(try NativeAudio.payloadHash(url: copy), hash, name)
+            let original = folder.appendingPathComponent("restored")
+            try backup.restore(from: copy, audioRanges: NativeAudio.payloadRanges(url: copy), to: original)
+            XCTAssertEqual(try Data(contentsOf: original), try Data(contentsOf: url), name)
+        }
+    }
+
+    func testContainerID3VersionAndDiscardOnEditGuard() throws {
+        func integer(_ n: Int, _ bytes: Int, little: Bool) -> Data {
+            let le = (0..<bytes).map { UInt8(truncatingIfNeeded: n >> ($0 * 8)) }
+            return Data(little ? le : le.reversed())
+        }
+        for ext in ["wav", "aiff", "dsf"] {
+            for discard in [false, true] {
+                let url = try audioCopy(ext)
+                defer { try? FileManager.default.removeItem(at: url) }
+                var bytes = try Data(contentsOf: url)
+                let frame = Data("ZZZZ".utf8) + Data([0, 0, 0, 3, discard ? 0x80 : 0, 0, 1, 2, 3])
+                let tag = Data([73, 68, 51, 3, 0, 0]) + syncSafe(frame.count) + frame
+                if ext == "dsf" {
+                    bytes.replaceSubrange(20..<28, with: integer(bytes.count, 8, little: true))
+                    bytes.append(tag)
+                    bytes.replaceSubrange(12..<20, with: integer(bytes.count, 8, little: true))
+                } else {
+                    bytes.append(Data("ID3 ".utf8) + integer(tag.count, 4, little: ext == "wav") + tag)
+                    if !tag.count.isMultiple(of: 2) { bytes.append(0) }
+                    bytes.replaceSubrange(4..<8, with: integer(bytes.count - 8, 4, little: ext == "wav"))
+                }
+                try bytes.write(to: url)
+                let codec = NativeMetadataCodec()
+                var tags = try codec.read(from: url).tags
+                tags.title = String(repeating: "夜 🎵 ", count: 1024)
+                if discard {
+                    XCTAssertThrowsError(try codec.write(tags, to: url), ext)
+                    XCTAssertThrowsError(try codec.writeArtwork(artwork(color: .red, jpeg: false), to: url), ext)
+                    XCTAssertEqual(try Data(contentsOf: url), bytes)
+                } else {
+                    try codec.write(tags, to: url)
+                    let saved = try Data(contentsOf: url)
+                    XCTAssertEqual(try codec.read(from: url).tags, tags, ext)
+                    XCTAssertNotNil(saved.range(of: Data([73, 68, 51, 3, 0, 0])), ext)
+                    XCTAssertNotNil(saved.range(of: frame), ext)
+                }
+            }
+        }
+    }
+
+    func testLargeOggCoverRepaginatesAndRestoresOriginalHeaders() throws {
+        var seed: UInt32 = 224
+        let pixels = Data((0..<(256 * 256 * 4)).map { _ -> UInt8 in
+            seed = seed &* 1664525 &+ 1013904223
+            return UInt8(seed >> 24)
+        })
+        let provider = try XCTUnwrap(CGDataProvider(data: pixels as CFData))
+        let image = try XCTUnwrap(CGImage(width: 256, height: 256, bitsPerComponent: 8, bitsPerPixel: 32,
+            bytesPerRow: 1024, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+        let art = AudioArtwork(data: try XCTUnwrap(UIImage(cgImage: image).pngData()), mimeType: "image/png")
+        XCTAssertGreaterThan(art.data.count, 130_050)
+        for ext in ["ogg", "opus"] {
+            let file = try audioCopy(ext)
+            let restored = file.deletingPathExtension().appendingPathExtension("restored")
+            defer { try? FileManager.default.removeItem(at: file); try? FileManager.default.removeItem(at: restored) }
+            let original = try Data(contentsOf: file)
+            let before = try NativeAudio.payloadRanges(url: file)
+            let hash = try NativeAudio.payloadHash(url: file)
+            let archive = try AudioMetadataBackup.capture(from: file, audioRanges: before)
+            let encoded = try archive.encodedData()
+            for range in before {
+                XCTAssertNil(encoded.range(of: original[Int(range.offset)..<Int(range.offset + range.length)]), ext)
+            }
+            try NativeMetadataCodec().writeArtwork(art, to: file)
+            let after = try NativeAudio.payloadRanges(url: file)
+            XCTAssertGreaterThan(try XCTUnwrap(after.first).offset, try XCTUnwrap(before.first).offset + 130_050)
+            XCTAssertEqual(try NativeMetadataCodec().read(from: file).artwork, art, ext)
+            XCTAssertEqual(try NativeAudio.payloadHash(url: file), hash, ext)
+            try AudioMetadataBackup(data: encoded).restore(from: file, audioRanges: after, to: restored)
+            XCTAssertEqual(try Data(contentsOf: restored), original, ext)
+        }
+    }
+
+    func testOggHeadersSharingAnAudioPageAreExcludedFromThePayload() throws {
+        func page(_ header: Data, laces: Data, body: Data, isContinuation: Bool) -> Data {
+            var bytes = header
+            bytes[5] = isContinuation ? bytes[5] | 1 : bytes[5] & ~1
+            bytes[22..<26] = Data(repeating: 0, count: 4)
+            bytes[26] = UInt8(laces.count)
+            bytes += laces + body
+            var crc: UInt32 = 0
+            for byte in bytes {
+                crc ^= UInt32(byte) << 24
+                for _ in 0..<8 {
+                    crc = (crc << 1) ^ (crc & 0x80000000 != 0 ? 0x04c11db7 : 0)
+                }
+            }
+            withUnsafeBytes(of: crc.littleEndian) { bytes.replaceSubrange(22..<26, with: $0) }
+            return bytes
+        }
+        for ext in ["ogg", "opus"] {
+            let file = try audioCopy(ext)
+            defer { try? FileManager.default.removeItem(at: file) }
+            let original = try Data(contentsOf: file)
+            let expected = try NativeAudio.payloadHash(url: file)
+            func parts(at offset: Int) -> (header: Data, laces: Data, body: Data, next: Int) {
+                let n = Int(original[offset + 26])
+                let body = offset + 27 + n
+                let laces = original.subdata(in: offset + 27..<body)
+                let end = body + laces.reduce(0) { $0 + Int($1) }
+                return (original.subdata(in: offset..<offset + 27), laces, original.subdata(in: body..<end), end)
+            }
+            let first = parts(at: 0)
+            let tags = parts(at: first.next)
+            let audio = parts(at: tags.next)
+            // Split the Vorbis setup packet mid-lace. For Opus, put the entire
+            // comment packet and the first audio packets on the same page.
+            let n = ext == "ogg" ? 2 : 0
+            let prefix = tags.laces.prefix(n)
+            let split = prefix.reduce(0) { $0 + Int($1) }
+            let metadataPage = page(tags.header, laces: prefix, body: tags.body.prefix(split), isContinuation: false)
+            let shared = page(audio.header, laces: tags.laces.dropFirst(n) + audio.laces,
+                              body: tags.body.dropFirst(split) + audio.body, isContinuation: n > 0)
+            let bytes = original.prefix(first.next) + metadataPage + shared + original.suffix(from: audio.next)
+            try bytes.write(to: file)
+            XCTAssertEqual(try NativeAudio.payloadHash(url: file), expected, ext)
+            let ranges = try NativeAudio.payloadRanges(url: file)
+            XCTAssertEqual(ranges[0].length, UInt64(audio.body.count), ext)
+            let archive = try AudioMetadataBackup.capture(from: file, audioRanges: ranges)
+            let restored = file.appendingPathExtension("restored")
+            defer { try? FileManager.default.removeItem(at: restored) }
+            try original.write(to: file)
+            try archive.restore(from: file, audioRanges: NativeAudio.payloadRanges(url: file), to: restored)
+            XCTAssertEqual(try Data(contentsOf: restored), bytes, ext)
+        }
+    }
+
+    func testTruncationAndWrongExtensionFailBeforeEditing() throws {
+        for ext in ["wav", "aiff", "ogg", "opus", "wv", "ape", "dsf"] {
+            let copy = try audioCopy(ext)
+            defer { try? FileManager.default.removeItem(at: copy) }
+            let audio = try Data(contentsOf: copy)
+            for invalid in [Data(audio.prefix(audio.count / 2)), Data(repeating: 0, count: 192)] {
+                try invalid.write(to: copy)
+                XCTAssertThrowsError(try NativeAudio.payloadHash(url: copy), ext)
+                XCTAssertThrowsError(try NativeMetadataCodec().write(AudioTags(), to: copy), ext)
+                XCTAssertEqual(try Data(contentsOf: copy), invalid, ext)
+            }
         }
     }
 

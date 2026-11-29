@@ -1,4 +1,5 @@
 import AVFoundation
+import Darwin
 import ShazamKit
 import XCTest
 @testable import MusTag
@@ -13,6 +14,44 @@ final class ShazamRecognitionTests: XCTestCase {
 
     override func tearDownWithError() throws {
         if let directory { try? FileManager.default.removeItem(at: directory) }
+    }
+
+    func testThreeReadOnlyDecodersIsolateCancellation() async throws {
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "sample", withExtension: "dsf", subdirectory: "Fixtures"))
+        let original = try AudioFileStore.fileHash(url)
+        func openHandlesToFixture() throws -> Int {
+            var fixture = stat()
+            guard stat(url.path, &fixture) == 0 else { throw POSIXError(.ENOENT) }
+            return try FileManager.default.contentsOfDirectory(atPath: "/dev/fd").filter { entry in
+                guard let descriptor = Int32(entry) else { return false }
+                var info = stat()
+                return fstat(descriptor, &info) == 0 && info.st_dev == fixture.st_dev && info.st_ino == fixture.st_ino
+            }.count
+        }
+        let initialHandles = try openHandlesToFixture()
+        let jobs = (0..<3).map { _ in Task {
+            try await ShazamRecognitionService.signatures(url: url, minimumDuration: 3, maximumDuration: 5)
+        } }
+        await Task.yield()
+        jobs[1].cancel()
+        for (index, job) in jobs.enumerated() {
+            do {
+                let result = try await job.value
+                XCTAssertNotEqual(index, 1)
+                XCTAssertEqual(result.count, 3)
+            } catch is CancellationError { XCTAssertEqual(index, 1) }
+        }
+        XCTAssertEqual(try AudioFileStore.fileHash(url), original)
+        XCTAssertEqual(try openHandlesToFixture(), initialHandles)
+    }
+
+    func testThreeContiguousSignaturesFromEachNewFormat() async throws {
+        for name in ["sample.wav", "sample.aiff", "sample.ogg", "sample.opus", "sample.wv", "dsd.wv", "sample.ape", "sample.dsf"] {
+            let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: name, withExtension: nil, subdirectory: "Fixtures"))
+            let signatures = try await ShazamRecognitionService.signatures(url: url, minimumDuration: 3, maximumDuration: 5)
+            XCTAssertEqual(signatures.count, 3, name)
+            XCTAssertTrue(signatures.allSatisfy { (3...5).contains($0.duration) }, name)
+        }
     }
 
     func testStereoFileIsResampledIntoBoundedSignaturesWithoutChangingSource() async throws {

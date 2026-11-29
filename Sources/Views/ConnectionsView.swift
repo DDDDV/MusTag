@@ -265,7 +265,7 @@ private struct RemoteBrowserView: View {
                 Text(file.name).foregroundStyle(.primary).lineLimit(2)
                 if let reason = file.unavailableReason { Text(reason).font(.caption).foregroundStyle(.secondary) }
                 else if !file.isDirectory && !file.isSupportedAudio {
-                    Text(L10n.text("Supports MP3, FLAC and M4A", "支持 MP3、FLAC、M4A")).font(.caption).foregroundStyle(.secondary)
+                    Text(L10n.text("Supports \(AudioFormats.english)", "支持 \(AudioFormats.chinese)")).font(.caption).foregroundStyle(.secondary)
                 } else if let size = file.size {
                     Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)).font(.caption).foregroundStyle(.secondary)
                 }

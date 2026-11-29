@@ -92,7 +92,7 @@ struct SettingsView: View {
                     NavigationLink(L10n.text("Open-source licenses", "开源许可"), value: SettingsDestination.licenses)
                         .accessibilityIdentifier("licensesButton")
                 } footer: {
-                    Text(L10n.text("Personal preview · MP3, FLAC and M4A", "个人预览版 · MP3、FLAC 和 M4A"))
+                    Text(L10n.text("Personal preview · \(AudioFormats.summary)", "个人预览版 · \(AudioFormats.summary)"))
                 }
             }
             .scrollDismissesKeyboard(.interactively)
@@ -132,6 +132,10 @@ private struct LicenseView: View {
                 NavigationLink("TagLib · LGPL", value: SettingsDestination.license("TagLib-LGPL"))
                 NavigationLink("Chromaprint · LGPL 2.1", value: SettingsDestination.license("Chromaprint"))
                 NavigationLink("utf8cpp · Boost Software License", value: SettingsDestination.license("utf8cpp"))
+                ForEach(["Ogg", "Vorbis", "Opus", "OpusFile", "WavPack", "MonkeysAudio"], id: \.self) { name in
+                    NavigationLink("\(name == "MonkeysAudio" ? "Monkey’s Audio" : name) · \(name == "Opus" ? "BSD-3-Clause / BSD-2-Clause" : "BSD-3-Clause")", value: SettingsDestination.license(name))
+                        .accessibilityIdentifier("license-" + name)
+                }
                 NavigationLink("SMBClient · MIT", value: SettingsDestination.license("SMBClient"))
             }
             Section {

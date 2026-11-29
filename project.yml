@@ -20,6 +20,134 @@ settings:
       - "$(SRCROOT)/Vendor/utfcpp-4.0.6/source"
       - "$(SRCROOT)/Vendor/chromaprint-1.6.2/src"
 targets:
+  Ogg:
+    type: library.static
+    platform: iOS
+    sources:
+      - path: Vendor/libogg-1.3.6
+        type: group
+        includes: ["**/*.c", "**/*.cpp"]
+    settings:
+      base:
+        GCC_WARN_INHIBIT_ALL_WARNINGS: YES
+        SKIP_INSTALL: YES
+        USE_HEADERMAP: NO
+        GCC_PREPROCESSOR_DEFINITIONS: ["HAVE_CONFIG_H=1"]
+        HEADER_SEARCH_PATHS:
+          - "$(SRCROOT)/Native/Config/Ogg"
+          - "$(SRCROOT)/Vendor/libogg-1.3.6/include"
+  Vorbis:
+    type: library.static
+    platform: iOS
+    sources:
+      - path: Vendor/libvorbis-1.3.7
+        type: group
+        includes: ["**/*.c", "**/*.cpp"]
+        excludes:
+          - lib/lookup.c
+    settings:
+      base:
+        GCC_WARN_INHIBIT_ALL_WARNINGS: YES
+        SKIP_INSTALL: YES
+        # Keep encoder-only functions in shared upstream C files dead-strippable in test hosts.
+        OTHER_CFLAGS: ["-fvisibility=hidden", "-fno-profile-instr-generate", "-fno-coverage-mapping"]
+        USE_HEADERMAP: NO
+        GCC_PREPROCESSOR_DEFINITIONS: ["HAVE_CONFIG_H=1"]
+        HEADER_SEARCH_PATHS:
+          - "$(SRCROOT)/Native/Config/Vorbis"
+          - "$(SRCROOT)/Vendor/libvorbis-1.3.7/include"
+          - "$(SRCROOT)/Vendor/libvorbis-1.3.7/lib"
+          - "$(SRCROOT)/Vendor/libogg-1.3.6/include"
+  Opus:
+    type: library.static
+    platform: iOS
+    sources:
+      - path: Vendor/opus-1.6.1
+        type: group
+        includes: ["**/*.c", "**/*.cpp"]
+        excludes:
+          - src/mapping_matrix.c
+          - src/opus_projection_decoder.c
+          - src/repacketizer.c
+          - silk/NLSF_VQ_weights_laroia.c
+          - silk/ana_filt_bank_1.c
+          - silk/biquad_alt.c
+          - silk/inner_prod_aligned.c
+          - silk/interpolate.c
+          - silk/resampler_down2.c
+          - silk/resampler_down2_3.c
+          - silk/sigm_Q15.c
+    settings:
+      base:
+        GCC_WARN_INHIBIT_ALL_WARNINGS: YES
+        SKIP_INSTALL: YES
+        USE_HEADERMAP: NO
+        GCC_PREPROCESSOR_DEFINITIONS: ["HAVE_CONFIG_H=1"]
+        HEADER_SEARCH_PATHS:
+          - "$(SRCROOT)/Native/Config/Opus"
+          - "$(SRCROOT)/Vendor/opus-1.6.1/include"
+          - "$(SRCROOT)/Vendor/opus-1.6.1/src"
+          - "$(SRCROOT)/Vendor/opus-1.6.1/celt"
+          - "$(SRCROOT)/Vendor/opus-1.6.1/silk"
+          - "$(SRCROOT)/Vendor/opus-1.6.1/silk/float"
+          - "$(SRCROOT)/Vendor/opus-1.6.1/dnn"
+  OpusFile:
+    type: library.static
+    platform: iOS
+    sources:
+      - path: Vendor/opusfile-0.12
+        type: group
+        includes: ["**/*.c", "**/*.cpp"]
+    settings:
+      base:
+        GCC_WARN_INHIBIT_ALL_WARNINGS: YES
+        SKIP_INSTALL: YES
+        USE_HEADERMAP: NO
+        GCC_PREPROCESSOR_DEFINITIONS: ["HAVE_CONFIG_H=1"]
+        HEADER_SEARCH_PATHS:
+          - "$(SRCROOT)/Native/Config/OpusFile"
+          - "$(SRCROOT)/Vendor/opusfile-0.12/include"
+          - "$(SRCROOT)/Vendor/opus-1.6.1/include"
+          - "$(SRCROOT)/Vendor/libogg-1.3.6/include"
+  WavPack:
+    type: library.static
+    platform: iOS
+    sources:
+      - path: Vendor/wavpack-5.8.1
+        type: group
+        includes: ["**/*.c", "**/*.cpp"]
+    settings:
+      base:
+        GCC_WARN_INHIBIT_ALL_WARNINGS: YES
+        SKIP_INSTALL: YES
+        USE_HEADERMAP: NO
+        GCC_PREPROCESSOR_DEFINITIONS: ["HAVE_CONFIG_H=1"]
+        OTHER_CFLAGS: ["-include", "$(SRCROOT)/Native/Config/WavPack/config.h"]
+        HEADER_SEARCH_PATHS:
+          - "$(SRCROOT)/Native/Config/WavPack"
+          - "$(SRCROOT)/Vendor/wavpack-5.8.1/include"
+          - "$(SRCROOT)/Vendor/wavpack-5.8.1/src"
+  MonkeysAudio:
+    type: library.static
+    platform: iOS
+    sources:
+      - path: Vendor/monkeys-audio-13.50
+        type: group
+        includes: ["**/*.c", "**/*.cpp"]
+        excludes:
+          - Source/Shared/BufferIO.cpp
+          - Source/MACLib/WAVInputSource.cpp
+    settings:
+      base:
+        GCC_WARN_INHIBIT_ALL_WARNINGS: YES
+        SKIP_INSTALL: YES
+        USE_HEADERMAP: NO
+        GCC_PREPROCESSOR_DEFINITIONS: ["HAVE_CONFIG_H=1"]
+        HEADER_SEARCH_PATHS:
+          - "$(SRCROOT)/Native/Config/MonkeysAudio"
+          - "$(SRCROOT)/Vendor/monkeys-audio-13.50/Source/Shared"
+          - "$(SRCROOT)/Vendor/monkeys-audio-13.50/Source/MACLib"
+        OTHER_CPLUSPLUSFLAGS: ["-include", "$(SRCROOT)/Native/Config/MonkeysAudio/decoder.h"]
   TagLib:
     type: library.static
     platform: iOS
@@ -50,11 +178,21 @@ targets:
       - path: Sources
         excludes: ["Resources"]
       - path: Native/MTTagBridge.mm
+      - path: Native/MTAudioDecoderBridge.mm
+      - path: Native/Decoders
+        includes: ["*.cpp"]
       - path: Sources/Resources/Licenses
         buildPhase: resources
         type: folder
     settings:
       base:
+        HEADER_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/Vendor/libogg-1.3.6/include"
+          - "$(SRCROOT)/Vendor/libvorbis-1.3.7/include"
+          - "$(SRCROOT)/Vendor/opus-1.6.1/include"
+          - "$(SRCROOT)/Vendor/wavpack-5.8.1/include"
+          - "$(SRCROOT)/Vendor/monkeys-audio-13.50/Source/Shared"
         PRODUCT_BUNDLE_IDENTIFIER: app.mustag.personal
         DEVELOPMENT_TEAM: 947X8JA62C
         PRODUCT_NAME: MusTag
@@ -82,6 +220,37 @@ targets:
         LSSupportsOpeningDocumentsInPlace: true
         UIFileSharingEnabled: true
         NSLocalNetworkUsageDescription: Browse and download music from your NAS or receive files over Wi-Fi. 浏览并下载 NAS 音乐，或通过 WiFi 接收文件。
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: org.xiph.ogg-vorbis
+            UTTypeDescription: OGG audio
+            UTTypeConformsTo: [public.audio, public.data]
+            UTTypeTagSpecification:
+              public.filename-extension: [ogg]
+          - UTTypeIdentifier: org.xiph.opus
+            UTTypeDescription: OPUS audio
+            UTTypeConformsTo: [public.audio, public.data]
+            UTTypeTagSpecification:
+              public.filename-extension: [opus]
+          - UTTypeIdentifier: com.wavpack.wv
+            UTTypeDescription: WV audio
+            UTTypeConformsTo: [public.audio, public.data]
+            UTTypeTagSpecification:
+              public.filename-extension: [wv]
+          - UTTypeIdentifier: com.monkeysaudio.ape
+            UTTypeDescription: APE audio
+            UTTypeConformsTo: [public.audio, public.data]
+            UTTypeTagSpecification:
+              public.filename-extension: [ape]
+          - UTTypeIdentifier: com.sony.dsf
+            UTTypeDescription: DSF audio
+            UTTypeConformsTo: [public.audio, public.data]
+            UTTypeTagSpecification:
+              public.filename-extension: [dsf]
+          - UTTypeIdentifier: org.xiph.flac
+            UTTypeDescription: FLAC audio
+            UTTypeConformsTo: [public.audio, public.data]
+            UTTypeTagSpecification:
+              public.filename-extension: [flac]
         NSBonjourServices: ["_http._tcp"]
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
@@ -89,6 +258,12 @@ targets:
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         "UISupportedInterfaceOrientations~ipad": [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
     dependencies:
+      - target: Ogg
+      - target: Vorbis
+      - target: Opus
+      - target: OpusFile
+      - target: WavPack
+      - target: MonkeysAudio
       - target: TagLib
       - target: Chromaprint
       - package: SMBClient

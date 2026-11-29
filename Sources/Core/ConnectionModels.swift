@@ -36,7 +36,7 @@ struct RemoteFile: Identifiable, Equatable, Sendable {
     var modifiedAt: Date? = nil
     var unavailableReason: String? = nil
     var isSupportedAudio: Bool {
-        unavailableReason == nil && !isDirectory && ["mp3", "flac", "m4a"].contains((name as NSString).pathExtension.lowercased())
+        unavailableReason == nil && !isDirectory && AudioFormats.supports((name as NSString).pathExtension)
     }
 }
 

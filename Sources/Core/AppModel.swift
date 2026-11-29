@@ -642,7 +642,7 @@ final class AppModel: ObservableObject {
                 if !failures.isEmpty {
                     notice = L10n.text("Some files could not be imported:\n", "部分文件未能导入：\n") + failures.prefix(8).joined(separator: "\n")
                 } else if result.documents.isEmpty && result.folders.isEmpty {
-                    notice = L10n.text("No supported audio files found. Choose MP3, FLAC or M4A files.", "没有找到支持的音频文件。请选择 MP3、FLAC 或 M4A 文件。")
+                    notice = L10n.text("No supported audio files found. Choose \(AudioFormats.english) files.", "没有找到支持的音频文件。请选择 \(AudioFormats.chinese) 文件。")
                 } else if merged.refreshedDrafts > 0 {
                     notice = L10n.text("Original files refreshed. Your edited fields were kept in the draft; review them against the current file before saving.", "已重新读取原文件。你编辑过的字段仍保留在草稿中，请对照当前文件重新预览后保存。")
                 }

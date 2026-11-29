@@ -237,7 +237,7 @@ private struct LibraryContentsView: View {
             ContentUnavailableView {
                 Label(L10n.text("No audio files", "暂无音频文件"), systemImage: "folder")
             } description: {
-                Text(L10n.text("This folder has no imported MP3, FLAC or M4A files. Choose it again from the home page to refresh its contents.", "此文件夹中暂无已导入的 MP3、FLAC 或 M4A 文件。可在首页重新选择此文件夹以刷新内容。"))
+                Text(L10n.text("This folder has no imported \(AudioFormats.english) files. Choose it again from the home page to refresh its contents.", "此文件夹中暂无已导入的 \(AudioFormats.chinese) 文件。可在首页重新选择此文件夹以刷新内容。"))
             }
             .accessibilityIdentifier("folderEmptyState")
         } else {

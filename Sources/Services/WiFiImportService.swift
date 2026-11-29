@@ -186,13 +186,13 @@ struct WiFiUploadRequest {
         if method == "POST", parts.path == "/upload" {
             guard length > 0, let path = paths.first?.value,
                   let name = try ConnectionPaths.validateRelativePath(path).last,
-                  ["mp3", "flac", "m4a"].contains((name as NSString).pathExtension.lowercased()) else { throw invalid() }
+                  AudioFormats.supports((name as NSString).pathExtension) else { throw invalid() }
         } else if !(method == "GET" && parts.path == "/" && length == 0) { throw invalid() }
         return WiFiUploadRequest(method: method, path: parts.path, relativePath: paths.first?.value, length: length)
     }
 
     private static func invalid() -> MusTagError {
-        .message(L10n.text("Invalid upload. Choose MP3, FLAC or M4A files.", "上传请求无效，请选择 MP3、FLAC 或 M4A 文件。"))
+        .message(L10n.text("Invalid upload. Choose \(AudioFormats.english) files.", "上传请求无效，请选择 \(AudioFormats.chinese) 文件。"))
     }
 }
 
@@ -331,8 +331,8 @@ private final class WiFiUploadConnection: @unchecked Sendable {
     private static let page = """
     <!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
     <title>MusTag · WiFi</title><style>body{font:17px system-ui;max-width:640px;margin:60px auto;padding:24px;background:#f5f5fa;color:#202030}main{background:white;border-radius:22px;padding:28px}h1{color:#5147ba}label{display:block;margin:24px 0}input{display:block;margin-top:10px;max-width:100%}progress{width:100%}pre{white-space:pre-wrap;font:14px system-ui}small{color:#64647a}</style>
-    <main><h1>MusTag</h1><p>WiFi 传歌 / Transfer music</p><small>MP3 · FLAC · M4A<br>文件将保存在本机 MusTag/Music，可通过“文件”App 查看。<br>Files are saved locally. Existing files are kept.</small>
-    <label>选择文件 / Choose files<input id="files" type="file" multiple accept=".mp3,.flac,.m4a"></label>
+    <main><h1>MusTag</h1><p>WiFi 传歌 / Transfer music</p><small>\(AudioFormats.names.joined(separator: " · "))<br>文件将保存在本机 MusTag/Music，可通过“文件”App 查看。<br>Files are saved locally. Existing files are kept.</small>
+    <label>选择文件 / Choose files<input id="files" type="file" multiple accept="\(AudioFormats.accept)"></label>
     <label>选择文件夹 / Choose folder<input id="folder" type="file" webkitdirectory multiple></label>
     <progress id="progress" value="0" max="1"></progress><p id="summary" aria-live="polite"></p><pre id="status"></pre></main>
     <script>
@@ -344,8 +344,8 @@ private final class WiFiUploadConnection: @unchecked Sendable {
     let uploading=false;
     async function upload(list){
       if(uploading)return;
-      const files=list.filter(file=>/\\.(mp3|flac|m4a)$/i.test(file.name));
-      if(!files.length){status.textContent='请选择 MP3、FLAC 或 M4A 文件。 / Choose MP3, FLAC or M4A files.';return}
+      const files=list.filter(file=>/\\.(\(AudioFormats.extensionPattern))$/i.test(file.name));
+      if(!files.length){status.textContent='请选择 \(AudioFormats.chinese) 文件。 / Choose \(AudioFormats.english) files.';return}
       uploading=true;
       inputs.forEach(input=>input.disabled=true);
       status.textContent='';

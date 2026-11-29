@@ -1,3 +1,4 @@
+import UniformTypeIdentifiers
 import Foundation
 import XCTest
 @testable import MusTag
@@ -77,6 +78,21 @@ final class AudioFileStoreTests: XCTestCase {
         XCTAssertEqual(recoveredOriginal, original)
         XCTAssertEqual(recoveredDraft, draft)
         XCTAssertTrue(loaded.hasArtworkChanges)
+    }
+
+    func testFolderScanAndPickerTypesCoverEverySupportedExtension() async throws {
+        let album = root.appendingPathComponent("Formats", isDirectory: true)
+        try FileManager.default.createDirectory(at: album, withIntermediateDirectories: true)
+        for ext in AudioFormats.fileExtensions {
+            let asset = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "sample", withExtension: ext == "aif" ? "aiff" : ext, subdirectory: "Fixtures"))
+            try FileManager.default.copyItem(at: asset, to: album.appendingPathComponent("Track." + ext))
+            XCTAssertTrue(AudioFormats.documentTypes.contains { $0.tags[.filenameExtension]?.contains(ext) == true }, ext)
+        }
+        let store = AudioFileStore(codec: NativeMetadataCodec(), storageDirectory: root.appendingPathComponent("State"),
+                                   libraryDirectory: root.appendingPathComponent("Music"))
+        let result = try await store.importFiles(from: [album])
+        XCTAssertEqual(Set(result.documents.map { $0.url.pathExtension }), Set(AudioFormats.fileExtensions))
+        XCTAssertTrue(result.failures.isEmpty, result.failures.joined(separator: ", "))
     }
 
     func testDirectoryImportSkipsUnsupportedAndDoesNotDuplicatePaths() async throws {

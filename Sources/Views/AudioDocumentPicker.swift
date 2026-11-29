@@ -13,7 +13,7 @@ struct AudioDocumentPicker: UIViewControllerRepresentable {
     let onCancel: () -> Void
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let audioTypes = [UTType.audio, UTType(filenameExtension: "flac") ?? .audio]
+        let audioTypes = AudioFormats.documentTypes
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: mode == .folder ? [.folder] : audioTypes, asCopy: false)
         picker.allowsMultipleSelection = mode == .files
         picker.delegate = context.coordinator

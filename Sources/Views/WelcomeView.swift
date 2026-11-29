@@ -35,8 +35,8 @@ struct WelcomeView: View {
                             .accessibilityAddTraits(.isHeader)
 
                         Text(L10n.text(
-                            "Batch-identify MP3, FLAC and M4A files to fill in titles, artists, albums, years, genres and covers, or edit tags manually. All files are copied to this device. Review and confirm before saving to the Music folder.",
-                            "支持 MP3、FLAC 和 M4A，批量识别并补全歌名、艺术家、专辑、年份、流派与封面，也可手动编辑标签。所有文件先复制到本机，预览确认后保存到 Music 文件夹。"))
+                            "Batch-identify music in \(AudioFormats.summary) to fill in titles, artists, albums, years, genres and covers, or edit tags manually. All files are copied to this device. Review and confirm before saving to the Music folder.",
+                            "支持 \(AudioFormats.summary)，批量识别并补全歌名、艺术家、专辑、年份、流派与封面，也可手动编辑标签。所有文件先复制到本机，预览确认后保存到 Music 文件夹。"))
                             .font(.subheadline)
                             .lineSpacing(5)
                             .foregroundStyle(.secondary)
@@ -134,8 +134,8 @@ private struct WelcomeFAQView: View {
 
                     answer("folder", question: L10n.text("Which files can I import?", "可以导入哪些音乐？"),
                            text: L10n.text(
-                            "MusTag supports MP3, FLAC and M4A. Import files or folders, receive music over Wi-Fi, or download from WebDAV, SMB, FTP, Subsonic, Navidrome and FeiNiu Music in Connections. All files are saved locally.",
-                            "支持 MP3、FLAC 和 M4A。可导入文件或文件夹、使用 WiFi 传歌，或在“连接”中从 WebDAV、SMB、FTP、Subsonic、Navidrome、飞牛音乐下载。所有文件均保存在本机。"))
+                            "MusTag supports \(AudioFormats.english). Import files or folders, receive music over Wi-Fi, or download from WebDAV, SMB, FTP, Subsonic, Navidrome and FeiNiu Music in Connections. All files are saved locally.",
+                            "支持 \(AudioFormats.chinese)。可导入文件或文件夹、使用 WiFi 传歌，或在“连接”中从 WebDAV、SMB、FTP、Subsonic、Navidrome、飞牛音乐下载。所有文件均保存在本机。"))
 
                     answer("waveform", question: L10n.text("How does recognition work?", "如何识别并补全标签？"),
                            text: L10n.text(

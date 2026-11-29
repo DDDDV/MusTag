@@ -74,10 +74,10 @@ enum ShazamRecognitionService {
                 throw MusTagError.message(L10n.text("ShazamKit requires an unsupported recognition duration.",
                                                    "ShazamKit 要求的识别时长暂不受支持。"))
             }
-            let file: AVAudioFile
+            let file: LocalPCMStream
             do {
-                file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
-            } catch {
+                file = try LocalPCMStream(url: url, nativeFormat: .pcmFormatFloat32)
+            } catch is CancellationError { throw CancellationError() } catch {
                 throw MusTagError.message(L10n.text("ShazamKit could not decode this audio file.",
                                                    "ShazamKit 无法解码此音频文件。"))
             }
@@ -88,9 +88,9 @@ enum ShazamRecognitionService {
             }
             let windowFrames = AVAudioFramePosition((window * rate).rounded(.down))
             var results: [SHSignature] = []
-            for index in 0..<3 {
+            for _ in 0..<3 {
                 try Task.checkCancellation()
-                let start = AVAudioFramePosition(index) * windowFrames
+                let start = file.framePosition
                 guard start < file.length else { break }
                 let end = min(file.length, start + windowFrames)
                 let duration = Double(end - start) / rate
@@ -109,7 +109,7 @@ enum ShazamRecognitionService {
         }, onCancel: { worker.cancel() })
     }
 
-    private static func signature(file: AVAudioFile, startFrame: AVAudioFramePosition,
+    private static func signature(file: LocalPCMStream, startFrame: AVAudioFramePosition,
                                   endFrame: AVAudioFramePosition) throws -> SHSignature {
         let inputFormat = file.processingFormat
         guard let outputFormat = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1),
@@ -119,7 +119,7 @@ enum ShazamRecognitionService {
             throw MusTagError.message(L10n.text("Cannot convert this audio for ShazamKit.",
                                                "无法将此音频转换为 ShazamKit 支持的格式。"))
         }
-        file.framePosition = startFrame
+        converter.downmix = true
         let generator = SHSignatureGenerator()
         let targetFrames = Int64((Double(endFrame - startFrame) * outputFormat.sampleRate
                                 / inputFormat.sampleRate).rounded(.down))
@@ -162,7 +162,7 @@ enum ShazamRecognitionService {
                 try generator.append(output, at: nil)
                 producedFrames += Int64(output.frameLength)
             }
-            if status == .endOfStream || (status == .inputRanDry && output.frameLength == 0) { break }
+            if status == .endOfStream || output.frameLength == 0 { break }
         }
         return generator.signature()
     }

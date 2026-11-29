@@ -17,6 +17,19 @@ final class ConnectionDownloadTests: XCTestCase {
         if let root { try? FileManager.default.removeItem(at: root) }
     }
 
+    func testAllNewFormatsPassDownloadedFileValidation() async throws {
+        let repository = repository()
+        let connection = connection()
+        for ext in ["wav", "aif", "ogg", "opus", "wv", "ape", "dsf"] {
+            let asset = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "sample", withExtension: ext == "aif" ? "aiff" : ext, subdirectory: "Fixtures"))
+            let file = RemoteFile(id: ext, name: "Music." + ext, isDirectory: false)
+            let staged = root.appendingPathComponent(file.name)
+            try FileManager.default.copyItem(at: asset, to: staged)
+            let local = try await repository.accept(staged, connection: connection, file: file, relativeComponents: [file.name])
+            XCTAssertEqual(try Data(contentsOf: local), try Data(contentsOf: asset), ext)
+        }
+    }
+
     func testManifestSurvivesRelaunchAndNeverOverwritesEditedLocalCopy() async throws {
         let source = try fixture()
         let original = try Data(contentsOf: source)
@@ -642,7 +655,7 @@ final class ConnectionDownloadTests: XCTestCase {
         guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
         let enumerator = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: [.isRegularFileKey])
         return (enumerator?.allObjects as? [URL] ?? []).filter {
-            ["mp3", "flac", "m4a"].contains($0.pathExtension.lowercased())
+            AudioFormats.supports($0.pathExtension.lowercased())
                 && (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
         }.sorted { $0.path < $1.path }
     }

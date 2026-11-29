@@ -4,6 +4,15 @@ import XCTest
 @testable import MusTag
 
 final class RemoteFileProviderTests: XCTestCase {
+    func testRemoteAudioRegistryAcceptsAliasesAndRejectsVideoAndModules() {
+        for ext in AudioFormats.fileExtensions {
+            XCTAssertTrue(RemoteFile(id: ext, name: "Track." + ext.uppercased(), isDirectory: false).isSupportedAudio, ext)
+        }
+        for ext in ["mp4", "m4v", "mkv", "webm", "wma", "mod", "xm", "it", "s3m", "shn"] {
+            XCTAssertFalse(RemoteFile(id: ext, name: "Track." + ext, isDirectory: false).isSupportedAudio, ext)
+        }
+    }
+
     func testDAVRequestURLsHaveSingleSeparatorsAndEncodeNamesOnce() throws {
         let address = URL(string: "https://nas.example/dav/")!
         let root = try WebDAVFileProvider.rootURL(address: address, rootPath: "/Music Files/")

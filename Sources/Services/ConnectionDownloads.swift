@@ -81,10 +81,12 @@ actor LocalDownloadRepository {
         defer { lease.release() }
         try Task.checkCancellation()
         if let existing = try existingFile(connection: connection, file: file) { return existing }
-        try validateAudio(temporaryURL, expectedSize: file.size)
         let source = try sourceDirectory(connection)
         let components = relativeComponents.map(ConnectionPaths.component)
-        guard let name = components.last else { throw invalidPath() }
+        guard let name = components.last, file.isSupportedAudio,
+              let format = AudioFormats.format(forExtension: (name as NSString).pathExtension),
+              format == AudioFormats.format(forExtension: temporaryURL.pathExtension) else { throw invalidPath() }
+        try validateAudio(temporaryURL, expectedSize: file.size)
         let parent = try directory(["Connections", source.lastPathComponent] + components.dropLast())
         let destination = try unusedURL(in: parent, name: name)
         try Task.checkCancellation()
@@ -102,8 +104,9 @@ actor LocalDownloadRepository {
         try Task.checkCancellation()
         let components = try ConnectionPaths.validateRelativePath(relativePath)
         guard let name = components.last,
-              ["mp3", "flac", "m4a"].contains((name as NSString).pathExtension.lowercased()) else {
-            throw MusTagError.message(L10n.text("Choose MP3, FLAC or M4A files.", "请选择 MP3、FLAC 或 M4A 文件。"))
+              let format = AudioFormats.format(forExtension: (name as NSString).pathExtension),
+              format == AudioFormats.format(forExtension: temporaryURL.pathExtension) else {
+            throw MusTagError.message(AudioFormats.chooseFiles)
         }
         try validateAudio(temporaryURL, expectedSize: expectedSize)
         let parent = try directory(["WiFi"] + components.dropLast())
@@ -334,7 +337,7 @@ final class ConnectionDownloads: ObservableObject {
                 try Task.checkCancellation()
                 if stopped { throw CancellationError() }
                 summary = total == 0
-                    ? L10n.text("No MP3, FLAC or M4A files found.", "没有找到 MP3、FLAC 或 M4A 文件。")
+                    ? L10n.text("No \(AudioFormats.english) files found.", "没有找到 \(AudioFormats.chinese) 文件。")
                     : L10n.text("\(downloaded.count) files ready locally. \(failures.count) errors. Edit on Home, or manage and delete in Connections → Local music folder.", "\(downloaded.count) 个文件已就绪，\(failures.count) 项失败。可在首页编辑，或前往“连接”→“本机音乐文件夹”管理和删除。")
             } catch is CancellationError {
                 summary = L10n.text("Cancelled. Completed downloads were kept; select the same items to retry the rest.", "已取消。完成的文件已保留，重新选择相同项目可重试其余文件。")

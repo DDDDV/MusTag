@@ -18,6 +18,30 @@ final class WiFiImportTests: XCTestCase {
         if let root { try? FileManager.default.removeItem(at: root) }
     }
 
+    func testHTTPAcceptsNewFormatsFromTheUploadPage() async throws {
+        let running = try await startServer()
+        defer { running.server.stop() }
+        let session = session()
+        defer { session.invalidateAndCancel() }
+        let (page, _) = try await session.data(for: request(running, path: nil))
+        let html = String(decoding: page, as: UTF8.self)
+        XCTAssertTrue(html.contains("accept=\"\(AudioFormats.accept)\""))
+        let pattern = try XCTUnwrap(html.components(separatedBy: "list.filter(file=>").last?.components(separatedBy: ".test(file.name)").first)
+        let js = try XCTUnwrap(JSContext())
+        for ext in ["wav", "aif", "ogg", "opus", "wv", "ape", "dsf"] {
+            let name = "Song." + ext.uppercased()
+            XCTAssertEqual(js.evaluateScript("\(pattern).test('\(name)')")?.toBool(), true, name)
+            let source = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "sample", withExtension: ext == "aif" ? "aiff" : ext, subdirectory: "Fixtures"))
+            var upload = request(running, path: name)
+            upload.httpMethod = "POST"
+            let bytes = try Data(contentsOf: source)
+            let (_, response) = try await session.upload(for: upload, from: bytes)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200, name)
+            XCTAssertEqual(try Data(contentsOf: library.appendingPathComponent("WiFi/" + name)), bytes)
+        }
+        XCTAssertEqual(js.evaluateScript("\(pattern).test('video.mp4')")?.toBool(), false)
+    }
+
     func testParserAcceptsOnlyAuthenticatedAudioUploadAndPreservesFolderPath() throws {
         var components = URLComponents()
         components.path = "/upload"
@@ -366,7 +390,7 @@ final class WiFiImportTests: XCTestCase {
 
     private func audioFiles() -> [URL] {
         let files = FileManager.default.enumerator(at: library, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? []
-        return files.filter { ["mp3", "flac", "m4a"].contains($0.pathExtension.lowercased()) }
+        return files.filter { AudioFormats.supports($0.pathExtension.lowercased()) }
     }
 
     private func wifiStagingFiles() -> Set<URL> {

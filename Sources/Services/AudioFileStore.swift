@@ -18,7 +18,6 @@ actor AudioFileStore {
             .appendingPathComponent("Music", isDirectory: true)
     }
     private let manager = FileManager.default
-    private static let supportedExtensions: Set<String> = ["mp3", "flac", "m4a"]
 
     init(
         codec: any AudioMetadataCodec,
@@ -160,7 +159,7 @@ actor AudioFileStore {
                                     continue
                                 }
                                 guard values.isRegularFile == true,
-                                      Self.supportedExtensions.contains(file.pathExtension.lowercased()) else { continue }
+                                      AudioFormats.supports(file.pathExtension) else { continue }
                                 try importOne(file, folderID: folder.id, locations: &locations, libraryIndex: libraryIndex,
                                               storedCovers: &storedCovers, seen: &seen, documents: &documents)
                             } catch is CancellationError {
@@ -170,8 +169,8 @@ actor AudioFileStore {
                             }
                         }
                     } else {
-                        guard Self.supportedExtensions.contains(root.pathExtension.lowercased()) else {
-                            throw message("Choose an MP3, FLAC, or M4A audio file.", "请选择 MP3、FLAC 或 M4A 音频文件。")
+                        guard AudioFormats.supports(root.pathExtension) else {
+                            throw MusTagError.message(AudioFormats.chooseFiles)
                         }
                         try importOne(root, locations: &locations, libraryIndex: libraryIndex, storedCovers: &storedCovers, seen: &seen, documents: &documents)
                     }

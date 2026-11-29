@@ -2,6 +2,7 @@ import Foundation
 
 struct NativeMetadataCodec: AudioMetadataCodec {
     func read(from url: URL) throws -> AudioSnapshot {
+        try NativeAudio.validateContainer(url: url)
         let raw = try MTTagBridge.read(url: url)
         let tags = raw["tags"] as? [String: String] ?? [:]
         let image = raw["artwork"] as? [String: Any]
@@ -18,6 +19,7 @@ struct NativeMetadataCodec: AudioMetadataCodec {
     }
 
     func write(_ tags: AudioTags, to url: URL) throws {
+        try NativeAudio.validateContainer(url: url)
         try MTTagBridge.write(tags: [
             "title": tags.title, "artist": tags.artist, "album": tags.album,
             "albumArtist": tags.albumArtist, "year": tags.year,
@@ -26,6 +28,7 @@ struct NativeMetadataCodec: AudioMetadataCodec {
     }
 
     func writeArtwork(_ artwork: AudioArtwork, to url: URL) throws {
+        try NativeAudio.validateContainer(url: url)
         try MTTagBridge.writeArtwork(artwork.data, mimeType: artwork.mimeType, to: url)
     }
 }

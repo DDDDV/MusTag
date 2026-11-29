@@ -566,8 +566,13 @@ final class MusTagUITests: XCTestCase {
         search.tap()
         search.typeText("nonexistent")
         XCTAssertTrue(app.staticTexts["No matching files"].exists)
-        XCTAssertLessThanOrEqual(app.buttons["Show all"].frame.maxY, search.frame.minY)
-        XCTAssertLessThanOrEqual(search.frame.maxY, app.keyboards.firstMatch.frame.minY)
+        // On iOS 18 a focused SwiftUI SearchField can keep its pre-keyboard accessibility frame.
+        // Its clear button is inside the same 44-point field and tracks the visible capsule.
+        let clear = app.buttons["Clear search"]
+        XCTAssertTrue(clear.isHittable)
+        XCTAssertEqual(search.value as? String, "nonexistent")
+        XCTAssertLessThanOrEqual(app.buttons["Show all"].frame.maxY, clear.frame.minY)
+        XCTAssertLessThanOrEqual(clear.frame.maxY, app.keyboards.firstMatch.frame.minY)
         capture("review-search-keyboard")
         search.typeText("\n")
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
@@ -1075,6 +1080,14 @@ final class MusTagUITests: XCTestCase {
         let text = app.staticTexts["licenseText"]
         XCTAssertTrue(text.waitForExistence(timeout: 3))
         XCTAssertTrue(text.label.localizedCaseInsensitiveContains("Mozilla Public License"))
+        for name in ["Ogg", "Vorbis", "Opus", "OpusFile", "WavPack", "MonkeysAudio"] {
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+            let link = app.buttons["license-" + name]
+            if !link.isHittable { app.swipeUp() }
+            link.tap()
+            XCTAssertTrue(text.waitForExistence(timeout: 3))
+            XCTAssertTrue(text.label.localizedCaseInsensitiveContains("Redistribution and use"), name)
+        }
     }
 
     func testManualEditReviewSaveAndRestoreRealAudio() throws {
