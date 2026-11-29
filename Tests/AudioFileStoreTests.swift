@@ -1213,6 +1213,42 @@ final class AudioFileStoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: external), bytes)
     }
 
+    func testLargeFileVerificationReleasesChunksBetweenReads() throws {
+        let file = root.appendingPathComponent("track.m4a")
+        let restored = root.appendingPathComponent("restored.m4a")
+        // A size-zero mdat box extends to EOF. A sparse payload exercises the
+        // same streaming paths as a large recording without bundling an asset.
+        try (Data(repeating: 0, count: 4) + Data("mdat".utf8)).write(to: file)
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.truncate(atOffset: 96 * 1024 * 1024)
+        try handle.close()
+        let ranges = try NativeAudio.payloadRanges(url: file)
+        let backup = try AudioMetadataBackup.capture(from: file, audioRanges: ranges)
+
+        func footprint() throws -> Int64 {
+            var info = task_vm_info_data_t()
+            var count = mach_msg_type_number_t(MemoryLayout.size(ofValue: info) / MemoryLayout<integer_t>.size)
+            let status = withUnsafeMutablePointer(to: &info) {
+                $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                    task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+                }
+            }
+            guard status == KERN_SUCCESS else { throw NSError(domain: NSMachErrorDomain, code: Int(status)) }
+            return Int64(info.phys_footprint)
+        }
+        // Save performs several passes synchronously in a single actor call.
+        try autoreleasepool {
+            let before = try footprint()
+            let hash = try AudioFileStore.fileHash(file)
+            _ = try NativeAudio.payloadHash(url: file)
+            try backup.restore(from: file, audioRanges: ranges, to: restored)
+            XCTAssertEqual(try AudioFileStore.fileHash(restored), hash)
+            let retained = try footprint() - before
+            print("Large-file verification retained \(retained / 1_048_576) MiB")
+            XCTAssertLessThan(retained, 48 * 1_048_576)
+        }
+    }
+
     func testCaseOnlyRenameAndUndoUseExactDirectorySpelling() async throws {
         let store = makeStore()
         var doc = try await firstDocument(fixture("hello.mp3"), store: store)
@@ -1485,6 +1521,29 @@ private enum RawID3 {
 }
 
 extension AudioFileStoreTests {
+    func testTrackTitleSaveAndUndoForAPE() async throws {
+        let source = try ProcessInfo.processInfo.environment["MUSTAG_APE_SAVE_SAMPLE"]
+            .map { URL(fileURLWithPath: $0) } ?? sample("ape")
+        let store = AudioFileStore(codec: NativeMetadataCodec(), storageDirectory: root.appendingPathComponent("State"))
+        var document = try await firstDocument(source, store: store)
+        let original = document.url
+        let originalHash = document.sourceHash
+        let payloadHash = try NativeAudio.payloadHash(url: original)
+        document.draft.title = "演出录音"
+        document.draft.trackNumber = "1"
+
+        let plan = try await store.plannedFilenames([try XCTUnwrap(FilenameRenameInput(document))], policy: .trackTitle)
+        let filename = try XCTUnwrap(plan[document.id])
+        XCTAssertEqual(filename.name, "01 - 演出录音.ape")
+        let (saved, record) = try await store.save(document, policy: .trackTitle, confirmedName: filename)
+        XCTAssertEqual(saved.fileName, filename.name)
+        XCTAssertEqual(try NativeMetadataCodec().read(from: saved.url).tags, document.draft)
+        XCTAssertEqual(try NativeAudio.payloadHash(url: saved.url), payloadHash)
+        let restored = try await store.restore(record)
+        XCTAssertEqual(restored.url, original)
+        XCTAssertEqual(try AudioFileStore.fileHash(restored.url), originalHash)
+    }
+
     private func sample(_ ext: String) throws -> URL {
         try XCTUnwrap(Bundle(for: Self.self).url(forResource: "sample", withExtension: ext, subdirectory: "Fixtures"))
     }

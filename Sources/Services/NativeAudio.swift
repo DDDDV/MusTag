@@ -95,10 +95,12 @@ enum NativeAudio {
         var ranges: [AudioPayloadRange] = []
         func read(_ offset: UInt64, _ count: Int) throws -> Data {
             guard offset <= size, UInt64(count) <= size - offset else { throw invalidAudio() }
-            try handle.seek(toOffset: offset)
-            let data = try handle.read(upToCount: count) ?? Data()
-            guard data.count == count else { throw invalidAudio() }
-            return data
+            return try autoreleasepool {
+                try handle.seek(toOffset: offset)
+                let data = try handle.read(upToCount: count) ?? Data()
+                guard data.count == count else { throw invalidAudio() }
+                return data
+            }
         }
         func uint(_ data: Data) -> UInt64 { data.reduce(0) { ($0 << 8) | UInt64($1) } }
         guard let format = AudioFormats.format(forExtension: url.pathExtension) else { throw invalidAudio() }
@@ -179,14 +181,8 @@ enum NativeAudio {
         for (offset, length) in ranges {
             guard offset <= size, length <= size - offset else { throw invalidAudio() }
             try handle.seek(toOffset: offset)
-            var remaining = length
-            while remaining > 0 {
-                try Task.checkCancellation()
-                let chunk = try handle.read(upToCount: Int(min(remaining, 1_048_576))) ?? Data()
-                guard !chunk.isEmpty else { throw invalidAudio() }
-                hasher.update(data: chunk)
-                remaining -= UInt64(chunk.count)
-            }
+            let count = try handle.streamAudioBytes(upTo: length) { hasher.update(data: $0) }
+            guard count == length else { throw invalidAudio() }
         }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }

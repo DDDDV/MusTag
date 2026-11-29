@@ -83,11 +83,10 @@ struct AudioMetadataBackup: Codable, Sendable {
                 try Task.checkCancellation()
                 guard rangeIndex < audioRanges.count else { throw Self.invalidBackup() }
                 let range = audioRanges[rangeIndex]
-                let count = min(remaining, range.length - consumedInRange, 1_048_576)
+                let count = min(remaining, range.length - consumedInRange)
                 try input.seek(toOffset: range.offset + consumedInRange)
-                let chunk = try input.read(upToCount: Int(count)) ?? Data()
-                guard chunk.count == Int(count) else { throw Self.invalidBackup() }
-                try output.write(contentsOf: chunk)
+                let copied = try input.streamAudioBytes(upTo: count) { try output.write(contentsOf: $0) }
+                guard copied == count else { throw Self.invalidBackup() }
                 remaining -= count
                 consumedInRange += count
                 if consumedInRange == range.length {
@@ -156,15 +155,8 @@ struct AudioMetadataBackup: Codable, Sendable {
         guard length <= UInt64(Int.max) else { throw invalidBackup() }
         try handle.seek(toOffset: offset)
         var result = Data()
-        var remaining = length
-        while remaining > 0 {
-            try Task.checkCancellation()
-            let count = Int(min(remaining, 1_048_576))
-            let chunk = try handle.read(upToCount: count) ?? Data()
-            guard chunk.count == count else { throw invalidBackup() }
-            result.append(chunk)
-            remaining -= UInt64(count)
-        }
+        let count = try handle.streamAudioBytes(upTo: length) { result.append($0) }
+        guard count == length else { throw invalidBackup() }
         return result
     }
 

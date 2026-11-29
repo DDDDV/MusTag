@@ -405,6 +405,7 @@
 		F969BDCCCAB678E85C06C9CC /* APEDecompressCoreOld.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D0D8888235EB6A9364C329FD /* APEDecompressCoreOld.cpp */; };
 		FA09337CA4022194B64DE0E2 /* commentsframe.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C950580E9D09990179612E21 /* commentsframe.cpp */; };
 		FB82A9C3919444BDCD6EAA0F /* resampler_private_IIR_FIR.c in Sources */ = {isa = PBXBuildFile; fileRef = E052554ACFCD068F3BFDC9F5 /* resampler_private_IIR_FIR.c */; };
+		FC4283378C02E5D5B5704C87 /* FileHandle+AudioStreaming.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD2146295077FBB8E3CB49F5 /* FileHandle+AudioStreaming.swift */; };
 		FE45AC2F3303A38931F1275C /* read_words.c in Sources */ = {isa = PBXBuildFile; fileRef = 418640FC88F75E37E8103151 /* read_words.c */; };
 		FE657393FBA6147AF4F3B356 /* mp4properties.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 9F52F98E7B295CB69345CAFA /* mp4properties.cpp */; };
 		FEC6744C5DAD748D5690A72C /* matroskacues.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C0B92ED808E744FCE26E1FE2 /* matroskacues.cpp */; };
@@ -787,6 +788,7 @@
 		BAE335AAD1D773E1E80C4160 /* ebmlelement.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ebmlelement.cpp; sourceTree = "<group>"; };
 		BB6F1698ABABE3FA4E2447F8 /* NNFilterAVX2.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = NNFilterAVX2.cpp; sourceTree = "<group>"; };
 		BC06A08D1109A277FBD25119 /* audio_processor.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = audio_processor.cpp; sourceTree = "<group>"; };
+		BD2146295077FBB8E3CB49F5 /* FileHandle+AudioStreaming.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "FileHandle+AudioStreaming.swift"; sourceTree = "<group>"; };
 		BD9965F7056B4BE54A63D765 /* NewPredictorOld.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = NewPredictorOld.cpp; sourceTree = "<group>"; };
 		BF316E613540BF57643A636A /* NLSF_unpack.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = NLSF_unpack.c; sourceTree = "<group>"; };
 		C0B92ED808E744FCE26E1FE2 /* matroskacues.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = matroskacues.cpp; sourceTree = "<group>"; };
@@ -1356,6 +1358,7 @@
 				EC2740A34C7C2A10266ACDC2 /* ConnectionStore.swift */,
 				709F04E888C53C79B6CE88BB /* CoverArtService.swift */,
 				D551D50A36D7582B6F8379A7 /* CoverArtUITestSupport.swift */,
+				BD2146295077FBB8E3CB49F5 /* FileHandle+AudioStreaming.swift */,
 				0CBA7BEF06C8019612986806 /* LibraryIndex.swift */,
 				3FD0C5696E0ACB3D35A88A4E /* LocalLibraryAccess.swift */,
 				B0324A08C5721C7EBC97FD7D /* LocalPCMStream.swift */,
@@ -2204,6 +2207,7 @@
 				8D11E32FE07760A99BBD353D /* CoverArtService.swift in Sources */,
 				DF9FD25832565875D5C162FD /* CoverArtUITestSupport.swift in Sources */,
 				8A04EA1AAC24930400EB352D /* FTPFileProvider.swift in Sources */,
+				FC4283378C02E5D5B5704C87 /* FileHandle+AudioStreaming.swift in Sources */,
 				EDD9CB70168FD24C320EF9EF /* GenreLocalization.swift in Sources */,
 				0C81453152E73F1FE86DEFCF /* LibraryIndex.swift in Sources */,
 				7E157D4874CEAAC06DD7AC0A /* LibraryView.swift in Sources */,

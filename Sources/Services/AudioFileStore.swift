@@ -1690,10 +1690,7 @@ actor AudioFileStore {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         var hasher = SHA256()
-        while let chunk = try handle.read(upToCount: 1_048_576), !chunk.isEmpty {
-            if checkingCancellation { try Task.checkCancellation() }
-            hasher.update(data: chunk)
-        }
+        try handle.streamAudioBytes(checkingCancellation: checkingCancellation) { hasher.update(data: $0) }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 }

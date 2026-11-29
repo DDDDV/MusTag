@@ -1129,6 +1129,32 @@ final class MusTagUITests: XCTestCase {
         XCTAssertTrue(original.waitForExistence(timeout: 5))
     }
 
+    func testSaveWithTrackNumberAndTitle() throws {
+        launchWithAudio()
+        let row = app.buttons["audioRow_UI Test.m4a"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        let title = app.descendants(matching: .any)["tag_title"].firstMatch
+        title.tap()
+        title.typeText("Concert")
+        let expectedName = "03 - " + (try XCTUnwrap(title.value as? String)) + ".m4a"
+        dismissFormKeyboard()
+        let track = app.descendants(matching: .any)["tag_trackNumber"].firstMatch
+        reveal(track)
+        track.tap()
+        track.typeText("3/12")
+        dismissFormKeyboard()
+        app.buttons["trackReviewButton"].tap()
+        app.buttons["reviewMoreOptionsButton"].tap()
+        app.buttons["reviewFilenameMenu"].tap()
+        app.buttons["reviewFilenamePolicy_trackTitle"].tap()
+        XCTAssertTrue(app.staticTexts[expectedName].waitForExistence(timeout: 5))
+        app.buttons["confirmSaveButton"].tap()
+        XCTAssertTrue(app.navigationBars["Edit tags"].waitForExistence(timeout: 10))
+        app.navigationBars["Edit tags"].buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.buttons["audioRow_" + expectedName].waitForExistence(timeout: 10))
+    }
+
     func testReviewFilenameOverrideKeepNameAndRevertTitle() throws {
         launchWithAudio()
         let song = app.buttons["audioRow_UI Test.m4a"]
