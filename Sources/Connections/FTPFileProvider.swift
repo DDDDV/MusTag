@@ -10,7 +10,6 @@ struct FTPFileProvider: RemoteFileProvider {
 
     init(connection: RemoteConnection, password: String) throws {
         endpoint = try RemoteFilePaths.endpoint(connection.address, defaultScheme: "ftp", schemes: ["ftp"])
-        guard connection.allowsInsecureConnection else { throw RemoteTransportError.insecureConnection }
         root = try RemoteFilePaths.components(endpoint.path) + RemoteFilePaths.components(connection.rootPath)
         username = connection.username.isEmpty ? "anonymous" : connection.username
         self.password = connection.username.isEmpty && password.isEmpty ? "anonymous@" : password
@@ -27,7 +26,7 @@ struct FTPFileProvider: RemoteFileProvider {
         defer { active.remove(token); registry.cancelAll() }
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
-            let control = FTPControlSession(host: endpoint.host!, port: endpoint.port ?? 21, registry: registry)
+            let control = FTPControlSession(host: RemoteFilePaths.host(endpoint), port: endpoint.port ?? 21, registry: registry)
             try await control.login(username: username, password: password)
             return try await body(control)
         } onCancel: { registry.cancelAll() }

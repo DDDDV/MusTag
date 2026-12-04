@@ -24,7 +24,7 @@ actor MusicServerFileProvider: RemoteFileProvider {
         self.connection = connection
         self.password = password
         baseURL = try Self.normalizedURL(connection)
-        http = MusicServerHTTP(configuration: configuration)
+        http = try MusicServerHTTP(configuration: configuration, origin: baseURL, pin: connection.certificatePin)
     }
 
     func disconnect() async {
@@ -38,6 +38,12 @@ actor MusicServerFileProvider: RemoteFileProvider {
         feiniuAlbums = nil
         feiniuAlbumFiles = [:]
         http.disconnect()
+    }
+
+    func verifyConnection() async throws {
+        try checkActive()
+        if connection.kind == .feiniu { _ = try await authenticateFeiniu() }
+        else { _ = try await subsonicRequest("ping.view") }
     }
 
     func listDirectory(path: String) async throws -> [RemoteFile] {
@@ -148,6 +154,7 @@ actor MusicServerFileProvider: RemoteFileProvider {
             guard let full = envelope["song"] as? [String: Any] else { throw MusicServerFailure.invalidResponse }
             return Self.subsonicFileValue(full, id: id)
         } catch is CancellationError { throw CancellationError() }
+        catch let error as ServerCertificateError { throw error }
         catch {
             var unavailable = initial
             unavailable.unavailableReason = error.localizedDescription
@@ -229,6 +236,7 @@ actor MusicServerFileProvider: RemoteFileProvider {
                         let metadata = try await feiniuRequest("track/metadata", parameters: ["guid": guid])
                         file = Self.feiniuFile(metadata["track"] as? [String: Any] ?? metadata, guid: guid)
                     } catch is CancellationError { throw CancellationError() }
+                    catch let error as ServerCertificateError { throw error }
                     catch { file.unavailableReason = error.localizedDescription }
                 }
                 groups[albumPath, default: []].append(file)
@@ -379,7 +387,7 @@ actor MusicServerFileProvider: RemoteFileProvider {
               components.host?.isEmpty == false, components.user == nil, components.password == nil,
               components.port.map({ (1...65535).contains($0) }) ?? true,
               components.query == nil, components.fragment == nil else { throw MusicServerFailure.invalidAddress }
-        if scheme == "http", !connection.allowsInsecureConnection { throw MusicServerFailure.insecureHTTP }
+        _ = try RemoteFilePaths.components(components.path)
         components.scheme = scheme
         var path = components.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let suffixes = connection.kind == .feiniu ? ["music/api/v1", "music"] : ["rest"]

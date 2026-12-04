@@ -2,6 +2,18 @@ import Foundation
 import Security
 
 enum ConnectionProviderFactory {
+    static func verify(_ connection: RemoteConnection, password: String) async throws {
+        let provider = try make(connection, password: password)
+        do {
+            try await provider.verifyConnection()
+            try Task.checkCancellation()
+        } catch {
+            await provider.disconnect()
+            throw error
+        }
+        await provider.disconnect()
+    }
+
     static func make(_ connection: RemoteConnection, password: String) throws -> any RemoteFileProvider {
         switch connection.kind {
         case .webDAV: return try WebDAVFileProvider(connection: connection, password: password)
@@ -65,6 +77,13 @@ final class ConnectionStore: ObservableObject {
     private var canWrite = false
 
     init(directory: URL? = nil) {
+        var directory = directory
+        #if DEBUG
+        if directory == nil, ProcessInfo.processInfo.arguments.contains("--ui-testing"),
+           let id = ProcessInfo.processInfo.environment["MUSTAG_UI_TEST_CONNECTIONS_ID"].flatMap(UUID.init(uuidString:)) {
+            directory = FileManager.default.temporaryDirectory.appendingPathComponent("ConnectionTests-" + id.uuidString)
+        }
+        #endif
         let root = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("MusTag", isDirectory: true)
         fileURL = root.appendingPathComponent("connections.json")

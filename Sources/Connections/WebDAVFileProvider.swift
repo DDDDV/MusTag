@@ -8,11 +8,9 @@ final class WebDAVFileProvider: RemoteFileProvider, @unchecked Sendable {
 
     init(connection: RemoteConnection, password: String) throws {
         let address = try RemoteFilePaths.endpoint(connection.address, defaultScheme: "https", schemes: ["http", "https"])
-        guard address.scheme?.lowercased() != "http" || connection.allowsInsecureConnection else {
-            throw RemoteTransportError.insecureConnection
-        }
         root = try Self.rootURL(address: address, rootPath: connection.rootPath)
-        delegate = WebDAVSessionDelegate(origin: address, username: connection.username, password: password)
+        let trust = try ServerTrustPolicy(origin: address, pin: connection.certificatePin)
+        delegate = WebDAVSessionDelegate(trust: trust, origin: address, username: connection.username, password: password)
         session = URLSession(configuration: Self.configuration(), delegate: delegate, delegateQueue: nil)
     }
 
@@ -20,6 +18,7 @@ final class WebDAVFileProvider: RemoteFileProvider, @unchecked Sendable {
         let config = URLSessionConfiguration.ephemeral
         config.urlCredentialStorage = nil
         config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
         config.urlCache = nil
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.timeoutIntervalForRequest = 30
@@ -51,14 +50,22 @@ final class WebDAVFileProvider: RemoteFileProvider, @unchecked Sendable {
     }
 
     func listDirectory(path: String) async throws -> [RemoteFile] {
+        try delegate.trust.checkSession()
         let target = try url(for: path, directory: true)
         var request = URLRequest(url: target)
         request.httpMethod = "PROPFIND"
         request.setValue("1", forHTTPHeaderField: "Depth")
         request.setValue("application/xml; charset=utf-8", forHTTPHeaderField: "Content-Type")
         request.httpBody = Data("<?xml version=\"1.0\" encoding=\"utf-8\"?><d:propfind xmlns:d=\"DAV:\"><d:prop><d:resourcetype/><d:getcontentlength/><d:getlastmodified/></d:prop></d:propfind>".utf8)
-        let (temporary, response) = try await session.download(for: request, delegate: delegate)
+        let temporary: URL
+        let response: URLResponse
+        do { (temporary, response) = try await session.download(for: request, delegate: delegate) }
+        catch {
+            try Task.checkCancellation()
+            throw delegate.transportError(error)
+        }
         defer { try? FileManager.default.removeItem(at: temporary) }
+        try delegate.trust.checkSession()
         try Self.validate(response)
         let length = try temporary.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         guard length <= 8 * 1024 * 1024 else { throw RemoteTransportError.invalidResponse }
@@ -68,17 +75,19 @@ final class WebDAVFileProvider: RemoteFileProvider, @unchecked Sendable {
 
     func download(_ file: RemoteFile, to destination: URL,
                   progress: @escaping @Sendable (Int64, Int64?) -> Void) async throws {
+        try delegate.trust.checkSession()
         guard !file.isDirectory else { throw RemoteTransportError.invalidPath }
         try RemoteDownloadStage.checkDestination(destination)
         var request = URLRequest(url: try url(for: file.id))
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         progress(0, file.size)
-        let transfer = WebDAVDownloadOperation(origin: delegate.origin, username: delegate.username,
+        let transfer = WebDAVDownloadOperation(trust: delegate.trust, origin: delegate.origin, username: delegate.username,
                                                password: delegate.password, progress: progress, expectedSize: file.size)
         let token = transfers.add { transfer.cancel() }
         defer { transfers.remove(token); transfer.cancel() }
         let (temporary, response) = try await transfer.run(request)
         defer { try? FileManager.default.removeItem(at: temporary) }
+        try delegate.trust.checkSession()
         try Self.validate(response)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw RemoteTransportError.invalidResponse }
         let values = try temporary.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
@@ -120,14 +129,23 @@ final class WebDAVFileProvider: RemoteFileProvider, @unchecked Sendable {
         }
     }
 
-    static func parseListing(_ data: Data, requestURL: URL, rootURL: URL) throws -> [RemoteFile] {
-        guard !String(decoding: data, as: UTF8.self).localizedCaseInsensitiveContains("<!DOCTYPE") else {
-            throw RemoteTransportError.invalidResponse
+    static func containsDocumentType(_ data: Data) -> Bool {
+        // XML markup is case-sensitive. Also check UTF-16/32 so encoding the declaration
+        // differently cannot make the parser accept document types or their entities.
+        let encodings: [String.Encoding] = [.utf8, .utf16LittleEndian, .utf16BigEndian, .utf32LittleEndian, .utf32BigEndian]
+        return encodings.contains { encoding in
+            guard let marker = "<!DOCTYPE".data(using: encoding) else { return false }
+            return data.range(of: marker) != nil
         }
+    }
+
+    static func parseListing(_ data: Data, requestURL: URL, rootURL: URL) throws -> [RemoteFile] {
+        guard !Self.containsDocumentType(data) else { throw RemoteTransportError.invalidResponse }
         let delegate = WebDAVListingParser()
         let parser = XMLParser(data: data)
         parser.shouldProcessNamespaces = true
         parser.shouldResolveExternalEntities = false
+        parser.externalEntityResolvingPolicy = .never
         parser.delegate = delegate
         guard parser.parse(), delegate.sawMultistatus else { throw RemoteTransportError.invalidResponse }
         let rootParts = try decodedComponents(rootURL)
@@ -147,15 +165,22 @@ final class WebDAVFileProvider: RemoteFileProvider, @unchecked Sendable {
 }
 
 private class WebDAVSessionDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    let trust: ServerTrustPolicy
     let origin: URL
     let username: String
     let password: String
     private let progress: (@Sendable (Int64, Int64?) -> Void)?
     private let expectedSize: Int64?
-    init(origin: URL, username: String, password: String,
+    init(trust: ServerTrustPolicy, origin: URL, username: String, password: String,
          progress: (@Sendable (Int64, Int64?) -> Void)? = nil, expectedSize: Int64? = nil) {
+        self.trust = trust
         self.origin = origin; self.username = username; self.password = password
         self.progress = progress; self.expectedSize = expectedSize
+    }
+    func transportError(_ error: Error) -> Error {
+        if let failure = trust.certificateFailure { return failure }
+        if (error as? URLError)?.code == .userCancelledAuthentication { return RemoteTransportError.authentication }
+        return error
     }
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) { }
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
@@ -166,14 +191,20 @@ private class WebDAVSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(nil)
     }
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        if !trust.handle(challenge, completion: completionHandler) { completionHandler(.performDefaultHandling, nil) }
+    }
     func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
                     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        if trust.handle(challenge, completion: completionHandler) { return }
         let space = challenge.protectionSpace
         let passwordMethods = [NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodHTTPDigest, NSURLAuthenticationMethodDefault]
         guard passwordMethods.contains(space.authenticationMethod) else {
             completionHandler(.performDefaultHandling, nil); return
         }
-        guard challenge.previousFailureCount == 0, space.host.lowercased() == origin.host?.lowercased(),
+        guard trust.certificateFailure == nil, challenge.previousFailureCount == 0, !space.isProxy(),
+              space.host.trimmingCharacters(in: CharacterSet(charactersIn: "[]")).lowercased() == RemoteFilePaths.host(origin).lowercased(),
               space.port == (origin.port ?? (origin.scheme?.lowercased() == "https" ? 443 : 80)),
               space.protocol?.lowercased() == origin.scheme?.lowercased() else {
             completionHandler(.cancelAuthenticationChallenge, nil); return
@@ -223,6 +254,7 @@ private final class WebDAVDownloadOperation: WebDAVSessionDelegate, @unchecked S
     func checkCancellation() throws {
         try Task.checkCancellation()
         if lock.withLock({ cancelled }) { throw CancellationError() }
+        try trust.checkSession()
     }
 
     override func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
@@ -240,7 +272,7 @@ private final class WebDAVDownloadOperation: WebDAVSessionDelegate, @unchecked S
         lock.lock()
         let waiting = continuation; continuation = nil
         let local = downloadedURL; downloadedURL = nil
-        let failure = cancelled ? CancellationError() : (error ?? fileError)
+        let failure: Error? = cancelled ? CancellationError() : (error.map(transportError) ?? fileError)
         downloadTask = nil; activeSession = nil
         lock.unlock()
         session.finishTasksAndInvalidate()
@@ -272,9 +304,16 @@ private final class WebDAVListingParser: NSObject, XMLParserDelegate {
     private var text = ""
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName: String?, attributes: [String: String]) {
         text = ""
+        if !sawMultistatus {
+            guard elementName == "multistatus", namespaceURI == "DAV:" || namespaceURI == nil else {
+                parser.abortParsing()
+                return
+            }
+            sawMultistatus = true
+            return
+        }
         guard namespaceURI == "DAV:" || namespaceURI == nil else { return }
         switch elementName {
-        case "multistatus": sawMultistatus = true
         case "response": current = Entry(); accepted = false
         case "propstat": prop = Entry(); status = ""; inPropstat = true
         case "collection": if inPropstat { prop.isDirectory = true }

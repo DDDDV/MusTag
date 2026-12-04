@@ -30,6 +30,27 @@ final class ConnectionDownloadTests: XCTestCase {
         }
     }
 
+    func testSettingsEditStillFindsDownloadInAnExistingManifest() async throws {
+        let saved = RemoteConnection(kind: .smb, name: "Studio", address: "NAS.local:1445/My%20Music",
+                                     username: "listener", rootPath: "Library/", domain: "HOME")
+        let file = RemoteFile(id: "/Track.mp3", name: "Track.mp3", isDirectory: false)
+        let repository = repository()
+        let local = try await repository.accept(stage(Data(contentsOf: fixture())), connection: saved, file: file)
+
+        var edited = saved
+        edited.name = "Home"
+        edited.address = try ServerParameters(connection: saved).endpoint()
+        edited.rootPath = "/Library"
+        edited.preserveEquivalentLocation(from: saved)
+        let existing = try await repository.existingFile(connection: edited, file: file)
+        XCTAssertEqual(existing, local)
+
+        edited.address = "smb://nas.local:1445/Other"
+        edited.preserveEquivalentLocation(from: saved)
+        let other = try await repository.existingFile(connection: edited, file: file)
+        XCTAssertNil(other)
+    }
+
     func testManifestSurvivesRelaunchAndNeverOverwritesEditedLocalCopy() async throws {
         let source = try fixture()
         let original = try Data(contentsOf: source)

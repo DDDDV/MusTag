@@ -103,7 +103,6 @@ final class MusTagUITests: XCTestCase {
         let importNavigation = app.navigationBars["Import music"]
         XCTAssertTrue(importNavigation.waitForExistence(timeout: 3),
                       "Welcome import must open the source list even when Connections has a nested page")
-        let list = app.collectionViews.firstMatch
         capture("welcome-import-sources")
 
         for identifier in ["connectionFilesButton", "connectionFolderButton"] {
@@ -132,19 +131,14 @@ final class MusTagUITests: XCTestCase {
         localNavigation.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(importNavigation.waitForExistence(timeout: 3))
 
-        for (service, title) in [("webDAV", "WebDAV"), ("smb", "SMB"), ("ftp", "FTP"),
-                                 ("subsonic", "Subsonic"), ("navidrome", "Navidrome"),
-                                 ("feiniu", "FeiNiu Music")] {
-            let row = app.buttons["connectionService_\(service)"]
-            for _ in 0..<4 where !row.isHittable { list.swipeUp() }
-            XCTAssertTrue(row.isHittable, service)
-            row.tap()
-            let editorNavigation = app.navigationBars[title]
-            XCTAssertTrue(editorNavigation.waitForExistence(timeout: 3), service)
-            XCTAssertTrue(app.textFields["connectionAddressField"].exists, service)
-            editorNavigation.buttons["Cancel"].tap()
-            XCTAssertTrue(importNavigation.waitForExistence(timeout: 3))
-        }
+        app.buttons["addServerButton"].tap()
+        allowLocalNetworkIfRequested()
+        XCTAssertTrue(app.textFields["discoveryAddressField"].waitForExistence(timeout: 3))
+        app.buttons["manualServiceButton"].tap()
+        XCTAssertTrue(app.textFields["connectionHostField"].waitForExistence(timeout: 3))
+        app.navigationBars["Configure service"].buttons.element(boundBy: 0).tap()
+        app.navigationBars["Add NAS or server"].buttons["Cancel"].tap()
+        XCTAssertTrue(importNavigation.waitForExistence(timeout: 3))
 
         app.buttons["importSourcesDoneButton"].tap()
         XCTAssertTrue(welcome.waitForExistence(timeout: 3))
@@ -166,7 +160,7 @@ final class MusTagUITests: XCTestCase {
         app.tabBars.buttons["Connections"].tap()
         XCTAssertTrue(app.navigationBars["Connections"].waitForExistence(timeout: 3))
         let list = app.collectionViews.firstMatch
-        for title in ["Local", "Add NAS or server"] {
+        for title in ["Local sources", "NAS & servers"] {
             let header = app.staticTexts.matching(NSPredicate(format: "label ==[c] %@", title)).firstMatch
             XCTAssertTrue(header.exists, title)
         }
@@ -185,41 +179,28 @@ final class MusTagUITests: XCTestCase {
             XCTAssertTrue(app.tabBars.buttons["Connections"].isSelected)
         }
 
-        for (service, title) in [("webDAV", "WebDAV"), ("smb", "SMB"), ("ftp", "FTP"),
-                                 ("subsonic", "Subsonic"), ("navidrome", "Navidrome"),
-                                 ("feiniu", "FeiNiu Music")] {
-            let row = app.buttons["connectionService_\(service)"]
-            for _ in 0..<4 where !row.isHittable { list.swipeUp() }
-            XCTAssertTrue(row.isHittable, service)
-            row.tap()
-            XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 3), service)
-            let address = app.textFields["connectionAddressField"]
-            XCTAssertTrue(address.exists, service)
-            XCTAssertTrue(app.textFields["Username"].exists, service)
-            XCTAssertTrue(app.secureTextFields["Password"].exists, service)
-            let connect = app.buttons["saveConnectionButton"]
-            XCTAssertTrue(connect.exists, service)
-            XCTAssertFalse(connect.isEnabled, "An empty server address cannot be connected")
-            if service == "smb" {
-                XCTAssertTrue(app.textFields["Domain (optional)"].exists)
-                XCTAssertTrue(app.textFields["Starting folder (optional)"].exists)
-            } else {
-                let insecure = app.switches["Allow unencrypted connection"]
-                XCTAssertTrue(insecure.exists, service)
-                XCTAssertEqual(insecure.value as? String, "0", "Unencrypted access must require an explicit choice")
-            }
-            XCTAssertFalse(app.staticTexts.matching(NSPredicate(
-                format: "label CONTAINS %@", "Connections are not available yet.")).firstMatch.exists)
-            capture("14-connection-form-\(service)")
-            if service == "webDAV" {
-                address.tap()
-                address.typeText("https://example.invalid")
-                XCTAssertTrue(connect.isEnabled, "A configured address should enable checking the connection")
-            }
-            app.navigationBars[title].buttons["Cancel"].tap()
-            XCTAssertTrue(app.navigationBars["Connections"].waitForExistence(timeout: 3))
-            XCTAssertTrue(row.exists, service)
+        XCTAssertFalse(app.buttons["connectionService_webDAV"].exists)
+        app.buttons["addServerButton"].tap()
+        allowLocalNetworkIfRequested()
+        let manual = app.buttons["manualServiceButton"]
+        XCTAssertTrue(manual.waitForExistence(timeout: 5))
+        capture("connection-discovery")
+        manual.tap()
+        let picker = app.buttons["connectionKindPicker"]
+        let connect = app.buttons["saveConnectionButton"]
+        XCTAssertFalse(connect.isEnabled)
+        for service in ["SMB", "FTP", "Navidrome", "Subsonic", "FeiNiu Music", "WebDAV"] {
+            picker.tap()
+            app.buttons[service].tap()
+            XCTAssertTrue(app.textFields["connectionHostField"].exists)
+            XCTAssertTrue(app.textFields["connectionPortField"].exists)
+            XCTAssertTrue(app.textFields["connectionPathField"].exists)
+            XCTAssertEqual(app.segmentedControls["connectionSchemePicker"].exists, !["SMB", "FTP"].contains(service))
+            if service == "SMB" { XCTAssertTrue(app.textFields["connectionDomainField"].exists) }
         }
+        capture("connection-manual-webdav")
+        app.navigationBars["Configure service"].buttons.element(boundBy: 0).tap()
+        app.navigationBars["Add NAS or server"].buttons["Cancel"].tap()
 
         XCTAssertFalse(app.buttons["connectionCloudButton"].exists)
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label ==[c] %@", "Cloud storage")).firstMatch.exists)
@@ -235,6 +216,95 @@ final class MusTagUITests: XCTestCase {
         app.navigationBars["Wi-Fi Transfer"].buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.navigationBars["Connections"].waitForExistence(timeout: 3))
         XCTAssertTrue(app.tabBars.buttons["Connections"].isSelected)
+    }
+
+    private func allowLocalNetworkIfRequested() {
+        let alert = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
+        if alert.waitForExistence(timeout: 1.5) {
+            let allow = alert.buttons.matching(NSPredicate(format: "label IN %@", ["Allow", "允许", "OK", "好"])).firstMatch
+            if allow.exists { allow.tap() }
+        }
+    }
+
+    func testManualWebDAVValidatesSavesAndEditsSavedEndpoint() throws {
+        let server = try WebDAVUITestServer()
+        try server.start()
+        defer { server.stop() }
+        app.launchEnvironment["MUSTAG_UI_TEST_CONNECTIONS_ID"] = UUID().uuidString
+        app.launch()
+        app.tabBars.buttons["Connections"].tap()
+        app.buttons["addServerButton"].tap()
+        allowLocalNetworkIfRequested()
+        app.buttons["manualServiceButton"].tap()
+        let host = app.textFields["connectionHostField"]
+        XCTAssertTrue(host.waitForExistence(timeout: 5))
+        host.tap()
+        host.typeText("http://127.0.0.1:\(server.port)/dav\n")
+        XCTAssertEqual(app.textFields["connectionHostField"].value as? String, "127.0.0.1")
+        XCTAssertEqual(app.textFields["connectionPortField"].value as? String, String(server.port))
+        XCTAssertEqual(app.textFields["connectionPathField"].value as? String, "/dav")
+        app.buttons["saveConnectionButton"].tap()
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "savedConnection_")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        XCTAssertTrue(app.staticTexts["This folder is empty."].waitForExistence(timeout: 5))
+
+        app.terminate()
+        app.launch()
+        app.tabBars.buttons["Connections"].tap()
+        row.press(forDuration: 0.8)
+        app.buttons["Edit connection"].tap()
+        XCTAssertTrue(app.navigationBars["Edit connection"].waitForExistence(timeout: 3))
+        XCTAssertEqual(app.textFields["connectionPathField"].value as? String, "/dav")
+        let name = app.textFields["connectionNameField"]
+        name.tap()
+        name.typeText(" Studio")
+        app.buttons["saveConnectionButton"].tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        XCTAssertTrue(row.label.contains("Studio"))
+        capture("connection-saved")
+    }
+
+    func testAccessibilityAuditPreservesManualConnectionDraft() throws {
+        app.tabBars.buttons["Connections"].tap()
+        app.buttons["addServerButton"].tap()
+        allowLocalNetworkIfRequested()
+        app.buttons["manualServiceButton"].tap()
+        let host = app.textFields["connectionHostField"]
+        XCTAssertTrue(host.waitForExistence(timeout: 5))
+        host.tap()
+        host.typeText("studio.local\n")
+        try app.performAccessibilityAudit(for: .textClipped)
+        XCTAssertTrue(app.navigationBars["Configure service"].exists)
+        XCTAssertEqual(host.value as? String, "studio.local")
+    }
+
+    func testBonjourDeviceStreamsWebDAVResultInChineseDarkMode() throws {
+        let appearance = XCUIDevice.shared.appearance
+        defer { XCUIDevice.shared.appearance = appearance }
+        let server = try WebDAVUITestServer(advertise: true)
+        try server.start()
+        defer { server.stop() }
+        app.launchArguments = ["--ui-testing", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        XCUIDevice.shared.appearance = .dark
+        app.tabBars.buttons["连接"].tap()
+        app.buttons["addServerButton"].tap()
+        allowLocalNetworkIfRequested()
+        let device = app.buttons["bonjourDevice_" + (try server.advertisedHost())]
+        XCTAssertTrue(device.waitForExistence(timeout: 12))
+        capture("connection-bonjour-zh-dark")
+        device.tap()
+        let result = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@",
+                                                     "discoveredService_webDAV|", String(server.port))).firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 15))
+        capture("connection-scan-result-zh-dark")
+        result.tap()
+        XCTAssertTrue(app.navigationBars["配置服务"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.textFields["connectionHostField"].exists)
+        capture("connection-discovered-config-zh-dark")
+        app.buttons["serverDetailsDisclosure"].tap()
+        XCTAssertEqual(app.textFields["connectionPortField"].value as? String, String(server.port))
     }
 
     func testImportedFoldersSeparateFilesAndOpenNestedTracks() {
@@ -1182,7 +1252,7 @@ final class MusTagUITests: XCTestCase {
         app.buttons["trackReviewButton"].tap()
         app.buttons["reviewMoreOptionsButton"].tap()
         app.buttons["reviewFilenameMenu"].tap()
-        app.buttons["reviewFilenamePolicy_trackTitle"].tap()
+        app.buttons["Track number - Title"].tap()
         XCTAssertTrue(app.staticTexts[expectedName].waitForExistence(timeout: 5))
         app.buttons["confirmSaveButton"].tap()
         XCTAssertTrue(app.navigationBars["Edit tags"].waitForExistence(timeout: 10))
@@ -1205,7 +1275,7 @@ final class MusTagUITests: XCTestCase {
         XCTAssertFalse(toggle.exists)
         app.buttons["reviewMoreOptionsButton"].tap()
         app.buttons["reviewFilenameMenu"].tap()
-        app.buttons["reviewFilenamePolicy_title"].tap()
+        app.buttons["Title"].tap()
         XCTAssertTrue(app.staticTexts[name].waitForExistence(timeout: 5))
         toggle.tap()
         XCTAssertFalse(app.staticTexts[name].exists)

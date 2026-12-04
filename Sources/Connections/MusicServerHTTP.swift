@@ -3,10 +3,22 @@ import Foundation
 /// Every music-server request stays at its configured origin. In particular, neither
 /// Subsonic URL tokens nor FN Music login bodies/cookies are replayed to redirects.
 final class MusicServerRedirectDelegate: NSObject, URLSessionTaskDelegate, URLSessionDownloadDelegate, @unchecked Sendable {
+    private let trust: ServerTrustPolicy?
     private let progress: @Sendable (Int64, Int64?) -> Void
 
-    init(progress: @escaping @Sendable (Int64, Int64?) -> Void = { _, _ in }) {
+    init(trust: ServerTrustPolicy? = nil, progress: @escaping @Sendable (Int64, Int64?) -> Void = { _, _ in }) {
+        self.trust = trust
         self.progress = progress
+    }
+
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        if trust?.handle(challenge, completion: completionHandler) != true { completionHandler(.performDefaultHandling, nil) }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        self.urlSession(session, didReceive: challenge, completionHandler: completionHandler)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask,
@@ -27,7 +39,7 @@ final class MusicServerRedirectDelegate: NSObject, URLSessionTaskDelegate, URLSe
 }
 
 enum MusicServerFailure: LocalizedError {
-    case invalidAddress, insecureHTTP, invalidResponse, incompletePage, repeatedPage
+    case invalidAddress, invalidResponse, incompletePage, repeatedPage
     case authentication, server(Int), network(Int), redirected, missingFilename
     case unavailable, cue, changedFile, invalidAudio, invalidPath
 
@@ -35,8 +47,6 @@ enum MusicServerFailure: LocalizedError {
         switch self {
         case .invalidAddress:
             return L10n.text("Enter a valid music server address without embedded credentials.", "请输入不含账号密码的有效音乐服务器地址。")
-        case .insecureHTTP:
-            return L10n.text("Enable the insecure HTTP option for this connection, or use HTTPS.", "请为此连接明确开启不安全 HTTP 选项，或使用 HTTPS。")
         case .invalidResponse:
             return L10n.text("The music server returned an invalid response.", "音乐服务器返回了无效响应。")
         case .incompletePage:
@@ -69,9 +79,12 @@ enum MusicServerFailure: LocalizedError {
 
 final class MusicServerHTTP: @unchecked Sendable {
     private let session: URLSession
-    private let redirectDelegate = MusicServerRedirectDelegate()
+    private let redirectDelegate: MusicServerRedirectDelegate
+    private let trust: ServerTrustPolicy
 
-    init(configuration: URLSessionConfiguration) {
+    init(configuration: URLSessionConfiguration, origin: URL, pin: ServerCertificatePin?) throws {
+        trust = try ServerTrustPolicy(origin: origin, pin: pin)
+        redirectDelegate = MusicServerRedirectDelegate(trust: trust)
         let isolated = configuration.copy() as! URLSessionConfiguration
         isolated.httpCookieStorage = nil
         isolated.httpShouldSetCookies = false
@@ -89,26 +102,33 @@ final class MusicServerHTTP: @unchecked Sendable {
 
     func json(_ request: URLRequest) async throws -> [String: Any] {
         try Task.checkCancellation()
+        try trust.checkSession()
         do {
             let (data, response) = try await session.data(for: request, delegate: redirectDelegate)
             try Task.checkCancellation()
+            try trust.checkSession()
             try Self.validate(response)
             guard let dictionary = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 throw MusicServerFailure.invalidResponse
             }
             return dictionary
-        } catch { throw Self.sanitized(error) }
+        } catch {
+            try Task.checkCancellation()
+            throw trust.certificateFailure ?? Self.sanitized(error)
+        }
     }
 
     func download(_ request: URLRequest, to destination: URL, expectedSize: Int64?,
                   progress: @escaping @Sendable (Int64, Int64?) -> Void) async throws {
         try Task.checkCancellation()
-        let delegate = MusicServerRedirectDelegate(progress: progress)
+        try trust.checkSession()
+        let delegate = MusicServerRedirectDelegate(trust: trust, progress: progress)
         do {
             progress(0, expectedSize)
             let (temporary, response) = try await session.download(for: request, delegate: delegate)
             defer { try? FileManager.default.removeItem(at: temporary) }
             try Task.checkCancellation()
+            try trust.checkSession()
             try Self.validate(response)
             let values = try temporary.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
             guard values.isRegularFile == true, values.isSymbolicLink == false, let count = values.fileSize.map(Int64.init),
@@ -127,9 +147,15 @@ final class MusicServerHTTP: @unchecked Sendable {
             guard !text.hasPrefix("<"), !text.hasPrefix("{"), !text.hasPrefix("[") else {
                 throw MusicServerFailure.invalidAudio
             }
-            try RemoteDownloadStage.commitDownloadedFile(temporary, to: destination, byteCount: count)
+            try RemoteDownloadStage.commitDownloadedFile(temporary, to: destination, byteCount: count) {
+                try Task.checkCancellation()
+                try self.trust.checkSession()
+            }
             progress(count, expectedSize ?? count)
-        } catch { throw Self.sanitized(error) }
+        } catch {
+            try Task.checkCancellation()
+            throw trust.certificateFailure ?? Self.sanitized(error)
+        }
     }
 
     private static func validate(_ response: URLResponse) throws {

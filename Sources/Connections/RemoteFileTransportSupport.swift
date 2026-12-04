@@ -1,13 +1,12 @@
 import Foundation
 
 enum RemoteTransportError: LocalizedError, Equatable {
-    case invalidAddress, invalidPath, insecureConnection, invalidResponse, authentication, notFound
+    case invalidAddress, invalidPath, invalidResponse, authentication, notFound
     case server(Int)
     var errorDescription: String? {
         switch self {
         case .invalidAddress: L10n.text("Enter a valid server address without embedded credentials.", "请输入有效的服务器地址，账号密码请单独填写。")
         case .invalidPath: L10n.text("The server returned an invalid file path.", "服务器文件路径无效。")
-        case .insecureConnection: L10n.text("Confirm the unencrypted connection before continuing.", "请先确认允许未加密连接。")
         case .invalidResponse: L10n.text("The server returned an invalid or incomplete response.", "服务器响应无效或不完整。")
         case .authentication: L10n.text("Authentication failed. Check the username and password.", "认证失败，请检查账号和密码。")
         case .notFound: L10n.text("The remote file or folder was not found.", "未找到远程文件或文件夹。")
@@ -40,6 +39,10 @@ enum RemoteFilePaths {
         _ = try components(url.path)
         return url
     }
+    static func host(_ url: URL) -> String {
+        (url.host(percentEncoded: false) ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+    }
+
     static func sorted(_ files: [RemoteFile]) -> [RemoteFile] {
         files.sorted { lhs, rhs in
             if lhs.isDirectory != rhs.isDirectory { return lhs.isDirectory }

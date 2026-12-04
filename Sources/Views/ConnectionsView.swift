@@ -9,51 +9,56 @@ struct ConnectionsView: View {
     @State private var picker: AudioPickerMode?
     @State private var editing: RemoteConnection?
     @State private var removing: RemoteConnection?
+    @State private var addingServer = false
+
+    private var busy: Bool { downloads.isRunning || model.isImportingLocalFiles || model.isWorking }
 
     var body: some View {
         NavigationStack {
             List {
                 Section {
-                    importButton(.files, title: L10n.text("Import files", "导入文件"), icon: "doc.fill")
-                    importButton(.folder, title: L10n.text("Import folder", "导入文件夹"), icon: "folder.fill")
-                    NavigationLink { WiFiImportView() } label: {
-                        Label(L10n.text("Wi-Fi Transfer", "WiFi 传歌"), systemImage: "wifi")
-                    }.accessibilityIdentifier("connectionWiFiButton")
-                    NavigationLink { LocalMusicFilesView() } label: {
-                        Label(L10n.text("Local music folder", "本机音乐文件夹"), systemImage: "internaldrive")
-                    }.accessibilityIdentifier("connectionLocalFolderButton")
-                } header: { Text(L10n.text("Local", "本地")) }
-                footer: { Text(L10n.text("Files are copied to this device before editing. Find saved music in Files → On My iPhone/iPad → MusTag.", "所有文件先复制到本机再编辑。保存后的音乐位于“文件”→“我的 iPhone/iPad”→ MusTag。")) }
-                if !store.connections.isEmpty {
-                    Section(L10n.text("Saved connections", "已保存的连接")) {
-                        ForEach(store.connections) { connection in
-                            NavigationLink { RemoteBrowserView(connection: connection, downloads: downloads) } label: {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(connection.name)
-                                    Text(connection.kind.title + " · " + connection.address).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                }
-                            }
-                            .swipeActions {
-                                Button(L10n.text("Remove", "移除"), role: .destructive) { removing = connection }
-                                Button(L10n.text("Edit", "编辑")) { editing = connection }.tint(.blue)
-                            }
-                            .contextMenu {
-                                Button(L10n.text("Edit connection", "编辑连接")) { editing = connection }
-                                Button(L10n.text("Remove connection", "移除连接"), role: .destructive) { removing = connection }
-                            }
-                            .disabled(downloads.isRunning)
+                    ForEach(store.connections) { connection in
+                        NavigationLink { RemoteBrowserView(connection: connection, downloads: downloads) } label: {
+                            SavedConnectionLabel(connection: connection)
+                        }
+                        .accessibilityIdentifier("savedConnection_\(connection.id)")
+                        .swipeActions {
+                            Button(L10n.text("Remove", "移除"), role: .destructive) { removing = connection }
+                            Button(L10n.text("Edit", "编辑")) { editing = connection }
+                        }
+                        .contextMenu {
+                            Button(L10n.text("Edit connection", "编辑连接")) { editing = connection }
+                            Button(L10n.text("Remove connection", "移除连接"), role: .destructive) { removing = connection }
                         }
                     }
-                }
-                Section(L10n.text("Add NAS or server", "添加 NAS 或服务器")) {
-                    ForEach(ConnectionKind.allCases) { kind in
-                        Button { editing = RemoteConnection(kind: kind, name: kind.title, address: "", username: "") } label: {
-                            Label(kind.title, systemImage: kind.isMusicServer ? "music.note.house" : "server.rack")
-                        }.accessibilityIdentifier("connectionService_\(kind.rawValue)").disabled(downloads.isRunning)
+                    Button(L10n.text("Add NAS or server", "添加 NAS 或服务器")) { addingServer = true }
+                        .accessibilityIdentifier("addServerButton")
+                } header: {
+                    Text(L10n.text("NAS & servers", "NAS 与服务器"))
+                } footer: {
+                    if store.connections.isEmpty {
+                        Text(L10n.text("Connect to browse and download your music.", "连接后即可浏览和下载音乐。"))
                     }
+                }
+                Section {
+                    importButton(.files, title: L10n.text("Import files", "导入文件"))
+                    importButton(.folder, title: L10n.text("Import folder", "导入文件夹"))
+                    NavigationLink { WiFiImportView() } label: {
+                        Text(L10n.text("Wi-Fi Transfer", "Wi-Fi 传歌"))
+                    }.accessibilityIdentifier("connectionWiFiButton")
+                    NavigationLink { LocalMusicFilesView() } label: {
+                        Text(L10n.text("Local music folder", "本机音乐文件夹"))
+                    }.accessibilityIdentifier("connectionLocalFolderButton")
+                } header: { Text(L10n.text("Local sources", "本地来源")) }
+                footer: {
+                    let device = UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
+                    Text(L10n.text("Files are copied here for editing. Find them in Files → On My \(device) → MusTag.",
+                                   "导入后仅编辑本机副本。文件位于“文件”→“我的 \(device)”→ MusTag。"))
                 }
                 if let error = store.error { Text(error).foregroundStyle(.red).font(.footnote) }
             }
+            .listStyle(.insetGrouped)
+            .disabled(busy)
             .navigationTitle(isImportSheet ? L10n.text("Import music", "导入音乐") : L10n.text("Connections", "连接"))
             .toolbar {
                 if isImportSheet {
@@ -66,7 +71,15 @@ struct ConnectionsView: View {
             .sheet(item: $picker) { mode in
                 AudioDocumentPicker(mode: mode, onPick: { urls in model.importFiles(urls); picker = nil }, onCancel: { picker = nil })
             }
-            .sheet(item: $editing) { ConnectionEditorView(connection: $0, store: store) }
+            .sheet(isPresented: $addingServer) {
+                ServerDiscoveryView(store: store) { addingServer = false }
+            }
+            .sheet(item: $editing) { connection in
+                NavigationStack {
+                    ServerConfigurationView(existing: connection, store: store) { editing = nil }
+                }
+                .tint(.blue)
+            }
             .confirmationDialog(L10n.text("Remove this connection?", "移除此连接？"), isPresented: Binding(
                 get: { removing != nil }, set: { if !$0 { removing = nil } }
             ), titleVisibility: .visible, presenting: removing) { connection in
@@ -82,105 +95,45 @@ struct ConnectionsView: View {
                     .padding(.vertical, 8)
             }
         }
+        .tint(.blue)
         .localDeletionConfirmation(isEnabled: isImportSheet)
         .libraryNotice(isEnabled: isImportSheet)
     }
 
-    private func importButton(_ mode: AudioPickerMode, title: String, icon: String) -> some View {
-        Button { picker = mode } label: { Label(title, systemImage: icon) }
-            .disabled(model.isWorking)
+    private func importButton(_ mode: AudioPickerMode, title: String) -> some View {
+        Button(title) { picker = mode }
+            .foregroundStyle(.primary)
             .accessibilityIdentifier(mode == .files ? "connectionFilesButton" : "connectionFolderButton")
     }
 }
 
-private struct ConnectionEditorView: View {
-    @Environment(\.dismiss) private var dismiss
-    @State var connection: RemoteConnection
-    @ObservedObject var store: ConnectionStore
-    @State private var password = ""
-    @State private var error: String?
-    @State private var checking = false
-    @State private var task: Task<Void, Never>?
+private struct SavedConnectionLabel: View {
+    let connection: RemoteConnection
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    TextField(L10n.text("Name", "名称"), text: $connection.name)
-                    TextField(addressHint, text: $connection.address)
-                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                        .accessibilityIdentifier("connectionAddressField")
-                    TextField(L10n.text("Username", "用户名"), text: $connection.username).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    SecureField(L10n.text("Password", "密码"), text: $password)
-                    if !connection.kind.isMusicServer {
-                        TextField(L10n.text("Starting folder (optional)", "起始文件夹（可选）"), text: $connection.rootPath)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    }
-                    if connection.kind == .smb {
-                        TextField(L10n.text("Domain (optional)", "域（可选）"), text: $connection.domain)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    }
-                } footer: { Text(L10n.text("Only browsing and downloading are supported. Server files remain unchanged.", "连接仅用于浏览和下载，服务器文件不会被修改。")) }
-                if connection.kind != .smb {
-                    Section {
-                        Toggle(L10n.text("Allow unencrypted connection", "允许未加密连接"), isOn: $connection.allowsInsecureConnection)
-                    } footer: {
-                        Text(connection.kind == .ftp
-                             ? L10n.text("Supports ftp:// only. Account and file transfers are unencrypted. Enable only on a trusted network.", "支持 ftp://，账号与文件传输不加密。请仅在信任的网络中启用。")
-                             : L10n.text("HTTPS is recommended. Enable only if your trusted server uses http://.", "建议使用 HTTPS。仅当信任的服务器使用 http:// 时启用。"))
-                    }
-                }
-                if let error { Text(error).foregroundStyle(.red) }
-                if checking { ProgressView(L10n.text("Checking connection…", "正在检查连接…")) }
-            }
-            .disabled(checking)
-            .navigationTitle(connection.kind.title).navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(L10n.text("Cancel", "取消")) { task?.cancel(); dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(L10n.text("Connect", "连接")) { connect() }
-                        .disabled(checking || connection.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        .accessibilityIdentifier("saveConnectionButton")
-                }
-            }
-            .onAppear {
-                if store.connections.contains(where: { $0.id == connection.id }) {
-                    do { password = try ConnectionPasswordStore.password(for: connection.id) }
-                    catch { self.error = error.localizedDescription }
-                }
-            }
-            .onDisappear { task?.cancel() }
+        let endpoint = try? ConnectionAddress.parse(connection.address)
+        VStack(alignment: .leading, spacing: 3) {
+            Text(connection.name).foregroundStyle(.primary)
+            let note = ConnectionSecurityText.note(kind: connection.kind, scheme: endpoint?.scheme,
+                                                   host: endpoint?.host, customTrust: connection.certificatePin != nil)
+            Text([subtitle(endpoint), note].compactMap { $0 }.joined(separator: " · "))
+                .font(.subheadline).foregroundStyle(.secondary)
         }
+        .accessibilityElement(children: .combine)
     }
 
-    private var addressHint: String {
-        switch connection.kind {
-        case .smb: "smb://192.168.1.10/Music"
-        case .ftp: "ftp://192.168.1.10:21"
-        case .feiniu: "http://192.168.1.10:5666"
-        default: "https://music.example.com"
+    private func subtitle(_ endpoint: ConnectionAddress?) -> String {
+        guard let endpoint else { return connection.kind.title }
+        let host = endpoint.host.contains(":") ? "[\(endpoint.host)]" : endpoint.host
+        let address = host + (endpoint.port.map { ":\($0)" } ?? "") + (endpoint.path == "/" ? "" : endpoint.path)
+        if connection.name == endpoint.host + " · " + connection.kind.title {
+            let scheme = endpoint.scheme ?? ""
+            return [scheme.uppercased() == connection.kind.title ? nil : ConnectionSecurityText.transport(scheme, host: endpoint.host),
+                    (endpoint.port ?? ConnectionAddress.standardPort(for: scheme)).map(String.init),
+                    endpoint.path.isEmpty || endpoint.path == "/" ? nil : endpoint.path]
+                .compactMap { $0 }.joined(separator: " · ")
         }
-    }
-
-    private func connect() {
-        checking = true; error = nil
-        connection.address = connection.address.trimmingCharacters(in: .whitespacesAndNewlines)
-        connection.name = connection.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if connection.name.isEmpty { connection.name = connection.kind.title }
-        task = Task {
-            defer { checking = false }
-            do {
-                let provider = try ConnectionProviderFactory.make(connection, password: password)
-                do { _ = try await provider.listDirectory(path: "/") }
-                catch { await provider.disconnect(); throw error }
-                await provider.disconnect()
-                try Task.checkCancellation()
-                try store.save(connection, password: password)
-                dismiss()
-            } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
-        }
+        return connection.name == connection.kind.title ? address : connection.kind.title + " · " + address
     }
 }
 
@@ -279,7 +232,7 @@ private struct RemoteBrowserView: View {
     }
     private func entryLabel(_ file: RemoteFile) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: file.isDirectory ? "folder.fill" : "music.note").foregroundStyle(file.isDirectory ? Color.orange : Color.indigo)
+            Image(systemName: file.isDirectory ? "folder.fill" : "music.note").foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 3) {
                 Text(file.name).foregroundStyle(.primary).lineLimit(2)
                 if let reason = file.unavailableReason { Text(reason).font(.caption).foregroundStyle(.secondary) }

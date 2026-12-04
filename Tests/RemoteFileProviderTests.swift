@@ -1,9 +1,144 @@
 import Foundation
 import Network
+import Security
 import XCTest
 @testable import MusTag
 
 final class RemoteFileProviderTests: XCTestCase {
+    func testExistingConnectionsDecodeAndRetainKeychainIdentity() throws {
+        for kind in ConnectionKind.allCases {
+            let id = UUID()
+            let old = """
+            {"id":"\(id.uuidString)","kind":"\(kind.rawValue)","name":"NAS","address":"nas.local",
+             "username":"listener","rootPath":"/音楽","domain":"HOME","allowsInsecureConnection":true}
+            """
+            var connection = try JSONDecoder().decode(RemoteConnection.self, from: Data(old.utf8))
+            XCTAssertEqual(connection.id, id)
+            XCTAssertNil(connection.certificatePin)
+            XCTAssertEqual(connection.rootPath, "/音楽")
+            XCTAssertEqual(connection.domain, "HOME")
+            connection.name = "My NAS"
+            let updated = try JSONEncoder().encode(connection)
+            XCTAssertEqual(try JSONDecoder().decode(RemoteConnection.self, from: updated), connection)
+            XCTAssertNil(try XCTUnwrap(JSONSerialization.jsonObject(with: updated) as? [String: Any])["password"])
+        }
+    }
+
+    @MainActor
+    func testEditingLegacyConnectionKeepsItsExistingKeychainPassword() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let id = UUID()
+        let file = directory.appendingPathComponent("connections.json")
+        let legacy = """
+        [{"id":"\(id.uuidString)","kind":"webDAV","name":"Home","address":"https://nas.local/dav",
+          "username":"listener","rootPath":"/Music","domain":"","allowsInsecureConnection":false}]
+        """
+        try Data(legacy.utf8).write(to: file)
+        try ConnectionPasswordStore.set("test-only-keychain-password", for: id)
+        defer { try? ConnectionPasswordStore.remove(id) }
+        let store = ConnectionStore(directory: directory)
+        var edited = try XCTUnwrap(store.connections.first)
+        let password = try ConnectionPasswordStore.password(for: edited.id)
+        XCTAssertEqual(password, "test-only-keychain-password")
+        edited.name = "Updated"
+        try store.save(edited, password: password)
+        XCTAssertEqual(ConnectionStore(directory: directory).connections, [edited])
+        XCTAssertEqual(try ConnectionPasswordStore.password(for: id), password)
+        XCTAssertFalse(try String(contentsOf: file, encoding: .utf8).contains(password))
+    }
+
+    func testUntrustedHTTPSRequiresApprovalAndPinsAllFourHTTPServices() async throws {
+        let server = try await RemoteProtocolTestServer.start(mode: .http, parameters: tlsParameters())
+        defer { server.stop() }
+        let origin = URL(string: "https://127.0.0.1:\(server.port)")!
+        var scannedCertificate: ServerCertificateInfo?
+        for await service in ServerDiscoveryScanner().scan(host: "127.0.0.1", port: Int(server.port), scheme: "https") {
+            if service.kind == .webDAV {
+                scannedCertificate = service.certificate
+                break
+            }
+        }
+        XCTAssertNotNil(scannedCertificate)
+        for kind in [ConnectionKind.webDAV, .subsonic, .navidrome, .feiniu] {
+            var connection = RemoteConnection(kind: kind, name: "TLS test", address: origin.absoluteString, username: "tester")
+            let certificate: ServerCertificateInfo
+            do {
+                try await ConnectionProviderFactory.verify(connection, password: "test")
+                XCTFail("Unapproved certificate accepted by \(kind)")
+                return
+            } catch ServerCertificateError.untrusted(let info) {
+                certificate = info
+            }
+            XCTAssertEqual(scannedCertificate?.sha256, certificate.sha256)
+            XCTAssertTrue(certificate.subject.contains("MusTag Loopback Test"))
+            XCTAssertTrue(certificate.issuer.contains("MusTag Loopback Test"))
+            XCTAssertNotNil(certificate.validFrom)
+            XCTAssertNotNil(certificate.validUntil)
+            XCTAssertEqual(certificate.sha256.split(separator: ":").count, 32)
+            let pin = certificate.pin(for: origin)
+            XCTAssertFalse(pin.matchesOrigin(URL(string: "https://localhost:\(server.port)")!))
+            XCTAssertFalse(pin.matchesOrigin(URL(string: "https://127.0.0.1:1")!))
+            XCTAssertFalse(pin.matchesOrigin(URL(string: "http://127.0.0.1:\(server.port)")!))
+            connection.certificatePin = pin
+            let persisted = try JSONDecoder().decode(RemoteConnection.self, from: JSONEncoder().encode(connection))
+            try await ConnectionProviderFactory.verify(persisted, password: "test")
+
+            connection.certificatePin = ServerCertificatePin(host: pin.host, port: pin.port, sha256: "changed")
+            do {
+                try await ConnectionProviderFactory.verify(connection, password: "test")
+                XCTFail("Changed certificate accepted by \(kind)")
+            } catch ServerCertificateError.changed(let replacement) {
+                XCTAssertEqual(replacement.sha256, certificate.sha256)
+            }
+            let policy = try ServerTrustPolicy(origin: origin, pin: connection.certificatePin)
+            XCTAssertThrowsError(try policy.check(certificate, systemTrusted: true))
+            XCTAssertThrowsError(try ServerTrustPolicy(origin: URL(string: "https://another.example")!, pin: pin))
+        }
+    }
+
+    func testWebDAVDownloadAppliesPinBeforeWritingAnyBytes() async throws {
+        let server = try await RemoteProtocolTestServer.start(mode: .http, parameters: tlsParameters())
+        defer { server.stop() }
+        let dir = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let address = URL(string: "https://127.0.0.1:\(server.port)/dav")!
+        var connection = RemoteConnection(kind: .webDAV, name: "TLS", address: address.absoluteString, username: "")
+        let file = RemoteFile(id: "/track.mp3", name: "track.mp3", isDirectory: false)
+        let destination = dir.appendingPathComponent(file.name)
+        let initial = try WebDAVFileProvider(connection: connection, password: "")
+        do {
+            try await initial.download(file, to: destination) { _, _ in }
+            XCTFail("Unexpected unpinned download")
+            return
+        } catch ServerCertificateError.untrusted(let info) {
+            connection.certificatePin = info.pin(for: address)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+        let pinned = try WebDAVFileProvider(connection: connection, password: "")
+        try await pinned.download(file, to: destination) { _, _ in }
+        XCTAssertEqual(try Data(contentsOf: destination), RemoteProtocolTestServer.audio)
+        await initial.disconnect()
+        await pinned.disconnect()
+    }
+
+    private func tlsParameters() throws -> NWParameters {
+        // Generated exclusively for the loopback XCTest peer, never included in the app target.
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "loopback-test-identity.p12", withExtension: "base64", subdirectory: "Fixtures"))
+        let options = [kSecImportExportPassphrase as String: "loopback-only"] as CFDictionary
+        var items: CFArray?
+        let identityData = try XCTUnwrap(Data(base64Encoded: Data(contentsOf: url), options: .ignoreUnknownCharacters))
+        let status = SecPKCS12Import(identityData as CFData, options, &items)
+        XCTAssertEqual(status, errSecSuccess)
+        let entries = try XCTUnwrap(items as? [[String: Any]])
+        let identity = try XCTUnwrap(entries.first?[kSecImportItemIdentity as String]) as! SecIdentity
+        let tls = NWProtocolTLS.Options()
+        sec_protocol_options_set_local_identity(tls.securityProtocolOptions, try XCTUnwrap(sec_identity_create(identity)))
+        let parameters = NWParameters(tls: tls)
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        return parameters
+    }
+
     func testRemoteAudioRegistryAcceptsAliasesAndRejectsVideoAndModules() {
         for ext in AudioFormats.fileExtensions {
             XCTAssertTrue(RemoteFile(id: ext, name: "Track." + ext.uppercased(), isDirectory: false).isSupportedAudio, ext)
@@ -47,6 +182,11 @@ final class RemoteFileProviderTests: XCTestCase {
         let root = URL(string: "https://example.com/")!
         XCTAssertThrowsError(try WebDAVFileProvider.parseListing(Data("<!DOCTYPE x><x/>".utf8), requestURL: root, rootURL: root))
         XCTAssertThrowsError(try WebDAVFileProvider.parseListing(Data("<html/>".utf8), requestURL: root, rootURL: root))
+        let nested = Data(#"<html><d:multistatus xmlns:d="DAV:"/></html>"#.utf8)
+        XCTAssertThrowsError(try WebDAVFileProvider.parseListing(nested, requestURL: root, rootURL: root))
+        let documentType = #"<!DOCTYPE multistatus><multistatus xmlns="DAV:"/>"#
+        let utf16 = documentType.data(using: .utf16)!
+        XCTAssertThrowsError(try WebDAVFileProvider.parseListing(utf16, requestURL: root, rootURL: root))
     }
 
     func testFTPListingPreservesNamesAndSkipsTraversalAndSymlinks() {
@@ -67,14 +207,13 @@ final class RemoteFileProviderTests: XCTestCase {
         XCTAssertNil(FTPPassiveReply.pasvPort("227 (192,0,2,1,300,1)"))
     }
 
-    func testConfigurationRejectsCleartextWithoutConsentAndEmbeddedCredentials() throws {
+    func testConfiguredCleartextWorksAndEmbeddedCredentialsAndControlCharactersAreRejected() throws {
         var config = RemoteConnection(kind: .ftp, name: "FTP", address: "ftp://localhost", username: "user")
-        XCTAssertThrowsError(try FTPFileProvider(connection: config, password: "p"))
-        config.allowsInsecureConnection = true
+        XCTAssertNoThrow(try FTPFileProvider(connection: config, password: "p"))
         config.username = "user\r\nDELE track.mp3"
         XCTAssertThrowsError(try FTPFileProvider(connection: config, password: "p"))
         config = RemoteConnection(kind: .webDAV, name: "DAV", address: "http://localhost", username: "user")
-        XCTAssertThrowsError(try WebDAVFileProvider(connection: config, password: "p"))
+        XCTAssertNoThrow(try WebDAVFileProvider(connection: config, password: "p"))
         config.address = "https://user:secret@localhost/"
         XCTAssertThrowsError(try WebDAVFileProvider(connection: config, password: "p"))
     }
@@ -393,14 +532,14 @@ private final class RemoteProtocolTestServer: @unchecked Sendable {
         init(control: NWConnection) { self.control = control }
     }
     var port: UInt16 { listener.port!.rawValue }
-    private init(mode: Mode, heldDownloadCount: Int) throws {
+    private init(mode: Mode, heldDownloadCount: Int, parameters: NWParameters) throws {
         self.mode = mode
         holdsDownloads = heldDownloadCount > 0
-        listener = try NWListener(using: .tcp, on: .any)
+        listener = try NWListener(using: parameters, on: .any)
         downloadStarted.expectedFulfillmentCount = max(1, heldDownloadCount)
     }
-    static func start(mode: Mode, heldDownloadCount: Int = 0) async throws -> RemoteProtocolTestServer {
-        let server = try RemoteProtocolTestServer(mode: mode, heldDownloadCount: heldDownloadCount)
+    static func start(mode: Mode, heldDownloadCount: Int = 0, parameters: NWParameters = .tcp) async throws -> RemoteProtocolTestServer {
+        let server = try RemoteProtocolTestServer(mode: mode, heldDownloadCount: heldDownloadCount, parameters: parameters)
         server.listener.newConnectionHandler = { [weak server] connection in
             guard let server else { connection.cancel(); return }
             server.connections.append(connection)
@@ -464,7 +603,26 @@ private final class RemoteProtocolTestServer: @unchecked Sendable {
                     let target = fields.count == 3 ? String(fields[1]) : ""
                     let base = URL(string: "http://127.0.0.1:\(self.port)/")!
                     let path = URL(string: target, relativeTo: base)?.path
-                    print("WebDAV loopback request: \(requestLine)")
+                    if fields.first == "OPTIONS", path == "/" {
+                        let reply = "HTTP/1.1 200 OK\r\nDAV: 1, 2\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        connection.send(content: Data(reply.utf8), contentContext: .finalMessage, isComplete: true,
+                                        completion: .contentProcessed { _ in })
+                        return
+                    }
+                    let verificationBody: String?
+                    switch (fields.first, path) {
+                    case ("PROPFIND", "/"): verificationBody = #"<d:multistatus xmlns:d="DAV:"/>"#
+                    case ("GET", "/rest/ping.view"): verificationBody = #"{"subsonic-response":{"status":"ok"}}"#
+                    case ("POST", "/music/api/v1/user/password-login"):
+                        verificationBody = #"{"code":0,"data":{"userToken":"loopback"}}"#
+                    default: verificationBody = nil
+                    }
+                    if let body = verificationBody {
+                        let response = "HTTP/1.1 200 OK\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n" + body
+                        connection.send(content: Data(response.utf8), contentContext: .finalMessage, isComplete: true,
+                                        completion: .contentProcessed { _ in })
+                        return
+                    }
                     if self.mode == .httpStall, path == "/dav/stall.mp3" {
                         self.send("HTTP/1.1 200 OK\r\nContent-Length: 1024\r\nConnection: close\r\n\r\n", to: connection)
                         self.downloadStarted.fulfill()

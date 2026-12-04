@@ -62,21 +62,23 @@ struct MainTabView: View {
     private var tabs: some View {
         let state = banner
         return Group {
-            if #available(iOS 26.1, *), usesNativeAccessory {
-                tabView.tabViewBottomAccessory(isEnabled: state != nil) {
+            // Keep the navigation stacks alive when Dynamic Type changes the banner placement.
+            if #available(iOS 26.1, *) {
+                tabView.tabViewBottomAccessory(isEnabled: usesNativeAccessory && state != nil) {
                     if let state { ActiveTaskBanner(state: state, floating: false) }
                 }
             } else {
-                tabView.overlay {
-                    if let state, let bottom = tabBottoms[model.selectedTab] {
-                        GeometryReader { geometry in
-                            ActiveTaskBanner(state: state)
-                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bannerHeight = $0 }
-                                .padding(.horizontal, 16)
-                                .padding(.bottom, max(0, geometry.frame(in: .global).maxY - bottom) + 8)
-                                .frame(maxHeight: .infinity, alignment: .bottom)
-                        }
-                    }
+                tabView
+            }
+        }
+        .overlay {
+            if !usesNativeAccessory, let state, let bottom = tabBottoms[model.selectedTab] {
+                GeometryReader { geometry in
+                    ActiveTaskBanner(state: state)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bannerHeight = $0 }
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, max(0, geometry.frame(in: .global).maxY - bottom) + 8)
+                        .frame(maxHeight: .infinity, alignment: .bottom)
                 }
             }
         }

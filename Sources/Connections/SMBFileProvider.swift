@@ -23,7 +23,7 @@ struct SMBFileProvider: RemoteFileProvider {
     }
 
     private func perform<T: Sendable>(_ body: (SMBReadSession) async throws -> T) async throws -> T {
-        let box = try SMBReadSession(host: endpoint.host!, port: endpoint.port ?? 445)
+        let box = try SMBReadSession(host: RemoteFilePaths.host(endpoint), port: endpoint.port ?? 445)
         let token = active.add { box.cancel() }
         defer { active.remove(token); box.cancel() }
         return try await withTaskCancellationHandler {

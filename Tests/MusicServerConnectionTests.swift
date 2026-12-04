@@ -208,10 +208,8 @@ final class MusicServerConnectionTests: XCTestCase {
         await provider.disconnect()
     }
 
-    func testHTTPRequiresExplicitOptInAndEmbeddedCredentialsAreRejected() throws {
-        XCTAssertThrowsError(try provider(.subsonic, address: "http://music.example")) { error in
-            guard case MusicServerFailure.insecureHTTP = error else { return XCTFail("Unexpected error: \(error)") }
-        }
+    func testConfiguredHTTPWorksAndEmbeddedCredentialsAreRejected() throws {
+        XCTAssertNoThrow(try provider(.subsonic, address: "http://music.example"))
         XCTAssertThrowsError(try provider(.subsonic, address: "https://user:secret@music.example"))
         XCTAssertNoThrow(try provider(.feiniu, address: "http://music.example:5666", allowsHTTP: true))
         XCTAssertNoThrow(try provider(.navidrome, address: "music.example/library/rest/"))

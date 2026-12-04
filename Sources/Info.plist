@@ -33,10 +33,15 @@
 	<string>Use Apple Music to look up album, release date, track and disc details for songs recognized by Shazam. 使用 Apple Music 补全 Shazam 识别歌曲的专辑、发行日期、曲序和碟号。</string>
 	<key>NSBonjourServices</key>
 	<array>
+		<string>_smb._tcp</string>
+		<string>_webdav._tcp</string>
+		<string>_webdavs._tcp</string>
+		<string>_ftp._tcp</string>
 		<string>_http._tcp</string>
+		<string>_https._tcp</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Browse and download music from your NAS or receive files over Wi-Fi. 浏览并下载 NAS 音乐，或通过 WiFi 接收文件。</string>
+	<string>Discover nearby NAS and servers, download music, or receive files over Wi-Fi. 发现局域网中的 NAS 和服务器、下载音乐，或通过 Wi-Fi 接收文件。</string>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
 	<key>UIFileSharingEnabled</key>

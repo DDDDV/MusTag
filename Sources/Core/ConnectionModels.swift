@@ -25,7 +25,9 @@ struct RemoteConnection: Codable, Equatable, Identifiable, Sendable {
     var username: String
     var rootPath: String = "/"
     var domain: String = ""
+    // Kept for existing archives. Choosing Connect now confirms the displayed transport.
     var allowsInsecureConnection = false
+    var certificatePin: ServerCertificatePin? = nil
 }
 
 struct RemoteFile: Identifiable, Equatable, Sendable {
@@ -42,6 +44,7 @@ struct RemoteFile: Identifiable, Equatable, Sendable {
 
 /// Deliberately read-only: there is no remote upload, rename, delete, or metadata API.
 protocol RemoteFileProvider: Sendable {
+    func verifyConnection() async throws
     func listDirectory(path: String) async throws -> [RemoteFile]
     func download(_ file: RemoteFile, to destination: URL,
                   progress: @escaping @Sendable (Int64, Int64?) -> Void) async throws
@@ -49,6 +52,7 @@ protocol RemoteFileProvider: Sendable {
 }
 
 extension RemoteFileProvider {
+    func verifyConnection() async throws { _ = try await listDirectory(path: "/") }
     func disconnect() async { }
 }
 
