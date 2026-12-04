@@ -19,8 +19,7 @@ actor LocalDownloadRepository {
          readMetadata: @escaping @Sendable (URL) throws -> AudioSnapshot = { try NativeMetadataCodec.readMetadata(fromValidatedFile: $0) }) {
         self.libraryDirectory = libraryDirectory.standardizedFileURL
         self.readMetadata = readMetadata
-        let state = stateDirectory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("MusTag", isDirectory: true)
+        let state = stateDirectory ?? AudioFileStore.defaultStorageDirectory
         stateURL = state.appendingPathComponent(DownloadManifest.filename)
     }
 
@@ -134,6 +133,7 @@ actor LocalDownloadRepository {
     }
 
     private func commitWiFi(_ staged: StagedFile, name: String, folders: ArraySlice<String>) throws -> URL {
+        try Task.checkCancellation()
         let parent = try directory([LocalLibraryNames.wifiFolder] + folders)
         return try LocalLibraryNames.claim(ConnectionPaths.component(name), in: parent, write: staged.move)
     }
@@ -188,6 +188,7 @@ actor LocalDownloadRepository {
     }
 
     private func directory(_ components: [String]) throws -> URL {
+        if components.first?.caseInsensitiveCompare(".Trash") == .orderedSame { throw invalidPath() }
         try rejectSymlink(libraryDirectory)
         try manager.createDirectory(at: libraryDirectory, withIntermediateDirectories: true)
         try rejectSymlink(libraryDirectory)
@@ -208,6 +209,7 @@ actor LocalDownloadRepository {
 
     private func resolved(_ relative: String) throws -> URL {
         let components = try ConnectionPaths.validateRelativePath(relative)
+        if components.first?.caseInsensitiveCompare(".Trash") == .orderedSame { throw invalidPath() }
         try rejectSymlink(libraryDirectory)
         var url = libraryDirectory
         for component in components {

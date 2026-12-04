@@ -317,6 +317,25 @@ final class WiFiImportTests: XCTestCase {
         XCTAssertTrue(running.events.imported.isEmpty)
     }
 
+    func testRejectedUploadReleasesItsStagingBeforeClientReadsTheReply() async throws {
+        let initial = wifiStagingFiles()
+        let running = try await startServer()
+        defer { running.server.stop() }
+        let client = WiFiTestTCPClient(port: running.port)
+        defer { client.cancel() }
+        try await client.connect()
+        let bytes = Data(repeating: 0x41, count: 4096)
+        try await client.send(uploadHeader(running, path: "Invalid.mp3", length: bytes.count) + bytes.prefix(100))
+        try await waitUntil("Partial upload did not start") { !self.wifiStagingFiles().subtracting(initial).isEmpty }
+        try await client.send(Data(bytes.dropFirst(100)))
+        try await waitUntil("Rejecting the completed body must release its disk copy") {
+            self.wifiStagingFiles().subtracting(initial).isEmpty
+        }
+        let reply = try await client.readToEnd()
+        XCTAssertTrue(String(decoding: reply, as: UTF8.self).contains("400 Bad Request"))
+        XCTAssertTrue(audioFiles().isEmpty)
+    }
+
     func testStoppingServerCancelsAllConcurrentUploadsAndRemovesStaging() async throws {
         let bytes = try Data(contentsOf: fixture())
         let initialStaging = wifiStagingFiles()

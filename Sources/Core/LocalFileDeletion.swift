@@ -25,25 +25,38 @@ struct LocalDeletionEntry: Codable, Sendable {
     let relativePath: String
     let isDirectory: Bool
     let identity: LocalFileIdentity?
+    var expectedHash: String? = nil
+}
+
+struct LocalFileObjectID: Codable, Hashable, Sendable {
+    let device: UInt64
+    let inode: UInt64
+    let birthSeconds: Int64
+    let birthNanoseconds: Int64
+
+    init(_ info: stat) {
+        device = UInt64(bitPattern: Int64(info.st_dev))
+        inode = UInt64(info.st_ino)
+        birthSeconds = Int64(info.st_birthtimespec.tv_sec)
+        birthNanoseconds = Int64(info.st_birthtimespec.tv_nsec)
+    }
 }
 
 struct LocalFileIdentity: Codable, Equatable, Sendable {
-    let device: UInt64
-    let inode: UInt64
+    let objectID: LocalFileObjectID
     let size: Int64
     let modifiedSeconds: Int64
     let modifiedNanoseconds: Int64
 
     init(_ information: stat) {
-        device = UInt64(bitPattern: Int64(information.st_dev))
-        inode = UInt64(information.st_ino)
+        objectID = LocalFileObjectID(information)
         size = Int64(information.st_size)
         modifiedSeconds = Int64(information.st_mtimespec.tv_sec)
         modifiedNanoseconds = Int64(information.st_mtimespec.tv_nsec)
     }
 
     func matches(_ other: LocalFileIdentity, isDirectory: Bool) -> Bool {
-        device == other.device && inode == other.inode
+        objectID == other.objectID
             && (isDirectory || (size == other.size && modifiedSeconds == other.modifiedSeconds
                                && modifiedNanoseconds == other.modifiedNanoseconds))
     }

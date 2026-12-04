@@ -86,16 +86,14 @@ enum ScrapeStatus: String, Codable, Sendable {
 struct AudioDocument: Identifiable, Codable, Sendable {
     var id = UUID()
     var url: URL
-    var bookmark: Data?
     var original: AudioTags
     var draft: AudioTags
     var duration: Double
     var error: String?
     var sourceHash: String = ""
+    var localFileID: LocalFileObjectID? = nil
     var originalArtwork: ArtworkReference? = nil
     var draftArtwork: ArtworkReference? = nil
-    // Missing on pre-artwork library entries; populated on their first refresh.
-    var artworkVersion: Int? = 1
     // Missing on older entries and empty for individually imported files.
     var importFolderIDs: Set<String>? = nil
     var originalShazamAttribution: ShazamAttribution? = nil
@@ -129,8 +127,7 @@ struct AudioDocument: Identifiable, Codable, Sendable {
         }
     }
     var isMissingArtwork: Bool {
-        // A legacy entry's cover is unknown until its first successful refresh.
-        artworkVersion != nil && (draftArtwork?.byteCount ?? 0) == 0
+        (draftArtwork?.byteCount ?? 0) == 0
     }
 }
 
@@ -139,6 +136,7 @@ struct AudioFolder: Identifiable, Codable, Hashable, Sendable {
     var sourceURL: URL? = nil
     var libraryRelativePath: String? = nil
     var persistentID: String? = nil
+    var localFileID: LocalFileObjectID? = nil
     var id: String { persistentID ?? (sourceURL ?? url).standardizedFileURL.absoluteString }
     var name: String { url.lastPathComponent }
 }
@@ -279,6 +277,9 @@ struct BackupRecord: Identifiable, Codable, Equatable, Sendable {
     var originalShazamAttribution: ShazamAttribution? = nil
     var originalScrapeStatus: ScrapeStatus? = nil
     var backupHash: String
+    var originalFileSize: UInt64? = nil
+    var writtenFileSize: UInt64? = nil
+    var committedFileID: LocalFileObjectID? = nil
     var libraryRelativePath: String? = nil
     var writtenLibraryRelativePath: String? = nil
     // Only present while the journaled content write and directory rename are in flight.
@@ -364,8 +365,7 @@ struct LibraryImportMerge: Sendable {
             self.library.documents[index] = refreshed
             refreshedIDs.insert(existing.id)
 
-            // Remove stale aliases when a legacy file moves into the local library.
-            // Sets preserve the first-match behavior even for duplicate legacy paths.
+            // A reimport can change paths. Keep the remaining aliases for other entries.
             for key in documentKeys[index] {
                 indices[key]?.remove(index)
                 if indices[key]?.isEmpty == true { indices.removeValue(forKey: key) }

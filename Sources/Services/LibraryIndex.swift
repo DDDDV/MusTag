@@ -19,21 +19,14 @@ struct ArtworkReference: Codable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey { case digest, mimeType, byteCount }
-    static let migrateKey = CodingUserInfoKey(rawValue: "storeInlineArtwork")!
-
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
-        if !fields.contains(.digest),
-           let migrate = decoder.userInfo[Self.migrateKey] as? ((AudioArtwork) throws -> ArtworkReference) {
-            self = try autoreleasepool { try migrate(AudioArtwork(from: decoder)) }
-        } else {
-            digest = try fields.decode(String.self, forKey: .digest)
-            mimeType = try fields.decode(String.self, forKey: .mimeType)
-            byteCount = try fields.decode(Int.self, forKey: .byteCount)
-            guard SHA256.isDigest(digest), byteCount >= 0 else {
-                throw DecodingError.dataCorruptedError(forKey: .digest, in: fields,
-                                                       debugDescription: "Invalid artwork reference")
-            }
+        digest = try fields.decode(String.self, forKey: .digest)
+        mimeType = try fields.decode(String.self, forKey: .mimeType)
+        byteCount = try fields.decode(Int.self, forKey: .byteCount)
+        guard SHA256.isDigest(digest), byteCount >= 0 else {
+            throw DecodingError.dataCorruptedError(forKey: .digest, in: fields,
+                                                   debugDescription: "Invalid artwork reference")
         }
     }
 }
@@ -71,7 +64,8 @@ struct LibraryDirectory: Codable {
 /// The first line contains just the directory. The entire file remains one JSON
 /// object and one atomic replacement, so a crash cannot publish a stale directory.
 enum LibraryIndex {
-    private static let prefix = Data("{\"directory\":".utf8)
+    static let schemaVersion = 1
+    private static let prefix = Data("{\"schemaVersion\":\(schemaVersion),\"directory\":".utf8)
 
     static func encode(_ library: AudioLibrary) throws -> Data {
         let encoder = JSONEncoder()
@@ -79,56 +73,28 @@ enum LibraryIndex {
         var data = prefix
         data.append(try encoder.encode(LibraryDirectory(library)))
         data.append(contentsOf: ",\n".utf8)
-        data.append(try encoder.encode(library).dropFirst()) // omit the opening brace
+        data.append(try encoder.encode(library).dropFirst())
         return data
     }
 
-    static func hasDirectory(_ data: Data) -> Bool { data.starts(with: prefix) }
+    private struct Header: Decodable { let schemaVersion: Int }
+    private struct Summary: Decodable { let directory: LibraryDirectory }
+
+    static func validateVersion(_ data: Data) throws {
+        if data.starts(with: prefix) { return }
+        guard (try? JSONDecoder().decode(Header.self, from: data).schemaVersion) == schemaVersion else {
+            throw MusTagError.message(L10n.text(
+                "The library index is unreadable or uses another format. Open it with the matching app version. To start fresh, first copy your music out of MusTag using Files, then reinstall and import the copies.",
+                "资料库索引无法读取或版本不匹配。请使用匹配的 App 版本打开。若要重新开始，请先用“文件”将音乐复制到 MusTag 之外，再重新安装并导入副本。"))
+        }
+    }
 
     static func directory(in data: Data) throws -> LibraryDirectory {
-        if hasDirectory(data), let newline = data.firstIndex(of: 10),
+        try validateVersion(data)
+        if data.starts(with: prefix), let newline = data.firstIndex(of: 10),
            newline > prefix.count, data[newline - 1] == 44 {
             return try JSONDecoder().decode(LibraryDirectory.self, from: data[prefix.count..<newline - 1])
         }
-        return try JSONDecoder().decode(LegacyDirectory.self, from: data).directory
-    }
-
-    static func isArray(_ data: Data) -> Bool {
-        data.first { ![9, 10, 13, 32].contains($0) } == 91
-    }
-
-    // Old indexes have no directory. Project just the membership and change state
-    // before migrating. Compare encoded covers one row at a time without creating
-    // a library-sized array of decoded image bytes.
-    private struct LegacyDirectory: Decodable {
-        var directory: LibraryDirectory
-        enum Keys: CodingKey { case folders, documents }
-        init(from decoder: Decoder) throws {
-            var rows: UnkeyedDecodingContainer
-            if let container = try? decoder.container(keyedBy: Keys.self) {
-                directory = LibraryDirectory(AudioLibrary(documents: [], folders: try container.decode([AudioFolder].self, forKey: .folders)))
-                rows = try container.nestedUnkeyedContainer(forKey: .documents)
-            } else {
-                directory = LibraryDirectory(AudioLibrary(documents: [], folders: []))
-                rows = try decoder.unkeyedContainer()
-            }
-            while !rows.isAtEnd {
-                let row = try autoreleasepool { try rows.decode(LegacyRow.self) }
-                directory.include(row.ids, changed: row.changed)
-            }
-        }
-    }
-
-    private struct LegacyRow: Decodable {
-        let ids: Set<String>?
-        let changed: Bool
-        enum Keys: CodingKey { case importFolderIDs, original, draft, originalArtwork, draftArtwork }
-        struct Cover: Decodable, Equatable { let mimeType: String; let data: String?; let digest: String? }
-        init(from decoder: Decoder) throws {
-            let row = try decoder.container(keyedBy: Keys.self)
-            ids = try row.decodeIfPresent(Set<String>.self, forKey: .importFolderIDs)
-            changed = try row.decode(AudioTags.self, forKey: .original) != row.decode(AudioTags.self, forKey: .draft)
-                || row.decodeIfPresent(Cover.self, forKey: .originalArtwork) != row.decodeIfPresent(Cover.self, forKey: .draftArtwork)
-        }
+        return try JSONDecoder().decode(Summary.self, from: data).directory
     }
 }

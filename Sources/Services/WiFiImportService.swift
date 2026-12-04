@@ -236,14 +236,16 @@ private final class WiFiUploadConnection: @unchecked Sendable {
         done = true; timeout?.cancel()
         let pending = work
         pending?.cancel()
+        let lease = activityLease
         activityLease = nil
         try? handle?.close(); handle = nil
         let staging = temporary
         temporary = nil
         connection.cancel(); finished()
-        Task { [spaceBudget, reservationID] in
-            // The repository may still be validating this file. Its task retains
-            // the library lease until the final write has stopped.
+        Task { [spaceBudget, reservationID, lease] in
+            // Include descriptor close and staging removal in the transfer's
+            // lifetime; startup maintenance must observe the whole cleanup.
+            defer { withExtendedLifetime(lease) {} }
             await pending?.value
             if let staging { try? FileManager.default.removeItem(at: staging) }
             await spaceBudget.release(reservationID)
@@ -289,8 +291,8 @@ private final class WiFiUploadConnection: @unchecked Sendable {
                         do {
                             let url = FileManager.default.temporaryDirectory.appendingPathComponent("MusTag-wifi-" + UUID().uuidString)
                                 .appendingPathExtension((relative as NSString).pathExtension)
-                            guard FileManager.default.createFile(atPath: url.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
-                            self.temporary = url; self.handle = try FileHandle(forWritingTo: url)
+                            self.handle = try FileHandle.createTransferFile(at: url)
+                            self.temporary = url
                             self.processing = false
                             try self.write(body)
                             self.receive()
@@ -323,6 +325,21 @@ private final class WiFiUploadConnection: @unchecked Sendable {
     private func respond(status: Int, text: String, html: Bool = false) {
         guard !done else { return }
         processing = true; timeout?.cancel()
+        // Validation has returned (or receiving the body failed). Free a rejected
+        // body before sending the error, even if the peer never reads the reply.
+        if status >= 400, let temporary {
+            try? handle?.close()
+            handle = nil
+            do {
+                try FileManager.default.removeItem(at: temporary)
+                self.temporary = nil
+            } catch { /* cancel() retries after the pending work has finished. */ }
+        }
+        // A peer may stop reading without closing its socket. Bound the final
+        // send just like the request body so a rejected upload cannot linger.
+        let expiry = DispatchWorkItem { [weak self] in self?.cancel() }
+        timeout = expiry
+        queue.asyncAfter(deadline: .now() + 60, execute: expiry)
         let body = Data(text.utf8)
         let header = "HTTP/1.1 \(status) \(status == 200 ? "OK" : "Bad Request")\r\nContent-Type: \(html ? "text/html" : "text/plain"); charset=utf-8\r\nContent-Length: \(body.count)\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\r\n"
         connection.send(content: Data(header.utf8) + body, completion: .contentProcessed { [weak self] _ in self?.cancel() })

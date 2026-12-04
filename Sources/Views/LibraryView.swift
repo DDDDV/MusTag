@@ -152,7 +152,7 @@ private struct LibraryContentsView: View {
             titleVisibility: .visible,
             presenting: removalIDs
         ) { ids in
-            Button(L10n.text("Remove from list", "从列表移除"), role: .destructive) {
+            Button(L10n.text("Remove from list only", "仅从列表移除"), role: .destructive) {
                 guard !model.isWorking else { return }
                 model.remove(ids.intersection(scopeIDs))
                 selected = []
@@ -326,7 +326,7 @@ private struct LibraryContentsView: View {
                 }
                 .disabled(!model.canDeleteLocalFiles)
                 Button { model.removeFolder(folder) } label: {
-                    Label(L10n.text("Remove from list", "从列表移除"), systemImage: "minus.circle")
+                    Label(L10n.text("Remove from list only", "仅从列表移除"), systemImage: "minus.circle")
                 }
                 .disabled(model.isWorking || model.isPreparingDeletion)
             }
@@ -370,7 +370,7 @@ private struct LibraryContentsView: View {
                 }
                 .disabled(!model.canDeleteLocalFiles)
                 Button { removalIDs = [document.id] } label: {
-                    Label(L10n.text("Remove from list", "从列表移除"), systemImage: "minus.circle")
+                    Label(L10n.text("Remove from list only", "仅从列表移除"), systemImage: "minus.circle")
                 }
                 .disabled(model.isWorking || model.isPreparingDeletion)
             }
@@ -395,7 +395,7 @@ private struct LibraryContentsView: View {
                     }
                     Spacer()
                     Button { removalIDs = targets } label: {
-                        Label(L10n.text("Remove from list", "从列表移除"), systemImage: "minus.circle")
+                        Label(L10n.text("Remove from list only", "仅从列表移除"), systemImage: "minus.circle")
                     }
                     .font(.caption)
                     .disabled(targets.isEmpty || model.isPreparingDeletion)
@@ -404,7 +404,7 @@ private struct LibraryContentsView: View {
                 Button(role: .destructive) {
                     model.prepareDeletion(documentIDs: selected.intersection(scopeIDs), folderIDs: selectedFolders)
                 } label: {
-                    Label(L10n.text("Delete selected items", "删除所选文件与文件夹"), systemImage: "trash")
+                    Label(L10n.text("Permanently delete from device…", "从本机永久删除…"), systemImage: "trash")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)

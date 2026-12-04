@@ -1,6 +1,13 @@
+import Darwin
 import Foundation
 
 extension FileHandle {
+    static func createTransferFile(at url: URL) throws -> FileHandle {
+        let fd = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    }
+
     /// A save hashes and copies the same recording several times within one
     /// synchronous operation. Drain Foundation's read/write buffers after each
     /// chunk, including inside a file coordinator's accessor.

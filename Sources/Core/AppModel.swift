@@ -88,6 +88,7 @@ final class AppModel: ObservableObject {
     private var pendingExternalCheck = false
     private var externalCheckTask: Task<Void, Never>?
     @Published private var isReconciling = false
+    @Published private(set) var isCleaningHistory = false
     // Bound the entire pipeline, including decoding, metadata and artwork, per file.
     // This is an app resource limit, not a published Shazam service quota.
     private static let shazamRecognitionConcurrency = 3
@@ -219,7 +220,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    var isWorking: Bool { operation != nil || isPreparingDeletion || deletionPlan != nil || isReconciling }
+    var isWorking: Bool { operation != nil || isPreparingDeletion || deletionPlan != nil || isReconciling || isCleaningHistory }
     var localLibraryDirectory: URL { fileStore.libraryDirectory }
     var canDeleteLocalFiles: Bool { libraryLoadState == .ready && !isWorking && deletionLease == nil }
     var canCancelOperation: Bool { operation != nil && !isDeletingLocalFiles }
@@ -283,6 +284,11 @@ final class AppModel: ObservableObject {
             let loaded = try await fileStore.loadLibrary(from: startup)
             pendingExternalCheck = false
             let checked = try await fileStore.reconcileExternalRemovals(in: loaded)
+            var maintenanceWarning = checked.historyWarning
+            do { try await fileStore.sweepInterruptedFiles(holding: lease) }
+            catch {
+                maintenanceWarning = [maintenanceWarning, error.localizedDescription].compactMap { $0 }.joined(separator: "\n")
+            }
             var library = checked.library
             let directory = checked.changed ? LibraryDirectory(library) : startup.directory
             if let directory, !directory.folders.isEmpty || directory.standalone.files > 0 {
@@ -387,6 +393,9 @@ final class AppModel: ObservableObject {
                 localFilesRevision += 1
                 notice = cleanupNotice(checked)
             }
+            if let maintenanceWarning {
+                notice = [notice, maintenanceWarning].compactMap { $0 }.joined(separator: "\n")
+            }
             lease.release()
             drainLocalImports()
             await refreshBackups()
@@ -432,7 +441,8 @@ final class AppModel: ObservableObject {
                     needsArtworkCollection = false
                     notice = cleanupNotice(checked)
                 }
-                await refreshMissingBackupAudio()
+                if let warning = checked.historyWarning { notice = warning }
+                await refreshBackups()
             } catch { notice = error.localizedDescription }
         }
     }
@@ -460,10 +470,7 @@ final class AppModel: ObservableObject {
     /// Resolve model IDs to owned paths before presenting a snapshot for confirmation.
     func prepareDeletion(documentIDs: Set<UUID> = [], folderIDs: Set<String> = [], urls: [URL] = []) {
         guard canDeleteLocalFiles else { return }
-        var targets = urls
-        targets += documents.filter { documentIDs.contains($0.id) }.map(\.url)
-        targets += folders.filter { folderIDs.contains($0.id) }.map(\.url)
-        guard !targets.isEmpty else { return }
+        guard !urls.isEmpty || !documentIDs.isEmpty || !folderIDs.isEmpty else { return }
         do { deletionLease = try LocalLibraryAccess.shared.acquire(localLibraryDirectory, deleting: true) }
         catch { notice = error.localizedDescription; return }
         notice = nil
@@ -475,7 +482,7 @@ final class AppModel: ObservableObject {
             do {
                 try await fileStore.persistLibrary(AudioLibrary(documents: documents, folders: folders))
                 let plan = try await withFileProgress(.checking, requestID: requestID) { progress in
-                    try await self.fileStore.prepareDeletion(urls: targets, progress: progress)
+                    try await self.fileStore.prepareDeletion(urls: urls, documentIDs: documentIDs, folderIDs: folderIDs, progress: progress)
                 }
                 guard deletionRequestID == requestID, !Task.isCancelled else { return }
                 isPreparingDeletion = false
@@ -1083,7 +1090,35 @@ final class AppModel: ObservableObject {
     }
 
     func previewRestore(_ backup: BackupRecord) async throws -> RestorePreview {
-        try await fileStore.previewRestore(backup)
+        let lease = try LocalLibraryAccess.shared.acquire(localLibraryDirectory)
+        defer { lease.release() }
+        return try await fileStore.previewRestore(backup)
+    }
+
+    func storageUsage() async -> StorageUsage { await fileStore.storageUsage() }
+
+    func recentlyDeletedBytes() async -> Int64? { await fileStore.recentlyDeletedBytes() }
+
+    func cleanBackupHistory(clearAll: Bool) async {
+        guard canDeleteLocalFiles else {
+            notice = L10n.text("History cleanup could not start. Try again after the current file operation finishes.",
+                               "撤销历史清理未执行。请在当前文件操作结束后重试。")
+            return
+        }
+        let lease: LocalLibraryAccess.Lease
+        do { lease = try LocalLibraryAccess.shared.acquire(localLibraryDirectory, deleting: true) }
+        catch { notice = error.localizedDescription; return }
+        isCleaningHistory = true
+        defer {
+            lease.release()
+            isCleaningHistory = false
+            if revision != persistedRevision || needsArtworkCollection { schedulePersistence() }
+            drainLocalImports()
+            startPendingExternalCheck()
+        }
+        do { try await fileStore.cleanBackupHistory(clearAll: clearAll) }
+        catch { notice = error.localizedDescription }
+        await refreshBackups()
     }
 
     func refreshBackups() async {
@@ -1183,7 +1218,7 @@ final class AppModel: ObservableObject {
         // Recheck after earlier scene/debounce writes finish. A delayed older
         // snapshot must never replace a newer draft or race a deletion.
         while let activeWrite { await activeWrite.value }
-        guard canPersist, deletionLease == nil, !isDeletingLocalFiles, !isReconciling else { return }
+        guard canPersist, deletionLease == nil, !isDeletingLocalFiles, !isReconciling, !isCleaningHistory else { return }
         let currentRevision = revision
         let collect = operation == nil
         guard currentRevision != persistedRevision || (collect && needsArtworkCollection) else { return }

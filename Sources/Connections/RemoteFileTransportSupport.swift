@@ -68,9 +68,7 @@ final class RemoteDownloadStage {
         try Self.checkDestination(destination)
         self.destination = destination
         url = destination.deletingLastPathComponent().appendingPathComponent(".mustag-download-\(UUID().uuidString)")
-        guard FileManager.default.createFile(atPath: url.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
-        do { handle = try FileHandle(forWritingTo: url) }
-        catch { try? FileManager.default.removeItem(at: url); throw error }
+        handle = try FileHandle.createTransferFile(at: url)
     }
     deinit { try? handle.close(); try? FileManager.default.removeItem(at: url) }
     func finish(checkCancellation: () throws -> Void = Task.checkCancellation) throws {

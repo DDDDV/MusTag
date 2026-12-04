@@ -1,7 +1,7 @@
 import SwiftUI
 
 private enum SettingsDestination: Hashable {
-    case matchingRules, filename, backups, licenses
+    case matchingRules, filename, backups, storage, licenses
     case license(String)
 }
 
@@ -95,6 +95,10 @@ struct SettingsView: View {
                         Label(L10n.text("Undo saved changes", "撤销已保存的修改"), systemImage: "clock.arrow.circlepath")
                     }
                     .accessibilityIdentifier("backupHistoryButton")
+                    NavigationLink(value: SettingsDestination.storage) {
+                        Label(L10n.text("Storage", "存储空间"), systemImage: "internaldrive")
+                    }
+                    .accessibilityIdentifier("storageSettingsButton")
                 } footer: {
                     Text(L10n.text("Before each save, MusTag keeps the original tags and covers on this device. Undo requires the local audio file and app data. Deleting the file or uninstalling MusTag makes undo unavailable.", "每次保存前，MusTag 都会在本机保留原标签和封面。撤销需要保留对应的本地音频文件和 App 数据。删除音频或卸载 MusTag 后将无法撤销。"))
                 }
@@ -129,11 +133,110 @@ struct SettingsView: View {
                 case .filename: FilenameSettingsView()
                 case .matchingRules: MatchingRulesView()
                 case .backups: BackupHistoryView()
+                case .storage: StorageSettingsView()
                 case .licenses: LicenseView()
                 case .license(let name): LicenseTextView(name: name)
                 }
             }
         }
+    }
+}
+
+struct RecentlyDeletedNotice: View {
+    let bytes: Int64
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label(L10n.text("Recently Deleted", "最近删除"), systemImage: "trash.circle")
+                .font(.headline).foregroundStyle(.orange)
+            let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+            Text(L10n.text(
+                "These files still occupy " + size + " on this device. In Files → Browse → Recently Deleted, you can recover them for 30 days or permanently delete selected items to free space.",
+                "这些文件仍占用本应用 " + size + " 空间。请前往系统「文件」App → 浏览 → 最近删除，可在 30 天内恢复，或选择要永久删除的项目以释放空间。"))
+                .font(.subheadline)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("recentlyDeletedNotice")
+    }
+}
+
+private struct StorageSettingsView: View {
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var usage: StorageUsage?
+    @State private var confirmation: Cleanup?
+
+    private enum Cleanup: String, Identifiable {
+        case unused, all
+        var id: Self { self }
+        var title: String {
+            switch self {
+            case .unused: L10n.text("Clean up unused undo history", "清理已失效和已恢复的历史")
+            case .all: L10n.text("Clear all undo history", "清空全部撤销历史")
+            }
+        }
+        var message: String {
+            switch self {
+            case .unused: L10n.text("Remove unused backups and completed records. History needed to undo remaining edits will be kept.",
+                                    "移除不再使用的备份及已完成的记录，保留撤销其他修改所需的历史。")
+            case .all: L10n.text("This permanently deletes every undo record and backup. Your audio files stay on this device. Saved edits can no longer be undone.",
+                                 "将永久删除所有撤销记录及备份。音频文件仍保留在本机，此前保存的修改将无法撤销。")
+            }
+        }
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                if let usage {
+                    row(L10n.text("Visible local audio", "可见本地音频"), bytes: usage.music)
+                    row(L10n.text("Other visible files", "其他可见文件"), bytes: usage.otherVisibleFiles)
+                    row(L10n.text("Undo backups and history", "撤销备份与历史"), bytes: usage.undo)
+                    row(L10n.text("Stored covers", "封面文件"), bytes: usage.artwork)
+                    row(L10n.text("Recently Deleted", "最近删除"), bytes: usage.recentlyDeleted)
+                } else {
+                    ProgressView(L10n.text("Measuring storage…", "正在统计存储空间…"))
+                }
+            } footer: {
+                Text(L10n.text("File sizes include items removed from the library list. iPhone Storage may also include system and temporary data.",
+                               "按文件大小统计，包括仅从资料库列表移除的文件。iPhone 储存空间还可能计入系统和临时数据。"))
+            }
+            if let bytes = usage?.recentlyDeleted, bytes > 0 {
+                Section { RecentlyDeletedNotice(bytes: bytes) }
+            }
+            Section {
+                Button(Cleanup.unused.title) { confirmation = .unused }
+                    .accessibilityIdentifier("cleanUnusedUndoButton")
+                Button(Cleanup.all.title, role: .destructive) { confirmation = .all }
+                    .accessibilityIdentifier("clearAllUndoButton")
+            }
+            .disabled(!model.canDeleteLocalFiles)
+        }
+        .navigationTitle(L10n.text("Storage", "存储空间"))
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: model.isWorking) {
+            if !model.isWorking { await refresh() }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await refresh() } }
+        }
+        .refreshable { await refresh() }
+        .alert(item: $confirmation) { action in
+            Alert(title: Text(action.title), message: Text(action.message),
+                  primaryButton: .destructive(Text(action == .all ? L10n.text("Clear history", "清空历史") : L10n.text("Clean up", "清理"))) {
+                      Task { await model.cleanBackupHistory(clearAll: action == .all); await refresh() }
+                  }, secondaryButton: .cancel(Text(L10n.text("Cancel", "取消"))))
+        }
+    }
+
+    private func row(_ name: String, bytes: Int64?) -> some View {
+        LabeledContent(name, value: bytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
+                       ?? L10n.text("Unavailable", "无法读取"))
+    }
+
+    private func refresh() async {
+        let result = await model.storageUsage()
+        if !Task.isCancelled { usage = result }
     }
 }
 

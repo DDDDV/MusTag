@@ -271,14 +271,18 @@ struct LocalMusicFilesView: View {
     @State private var selecting = false
     @State private var loading = true
     @State private var loadError: String?
+    @State private var trashBytes: Int64?
     private var currentDirectory: URL { directory ?? model.localLibraryDirectory }
     private var allIDs: Set<String> { Set(entries.map(\.id)) }
 
     var body: some View {
         List {
             if directory == nil {
+                if let trashBytes, trashBytes > 0 {
+                    Section { RecentlyDeletedNotice(bytes: trashBytes) }
+                }
                 Section {
-                    Text(L10n.text("Browse all local files, including items removed from the library list. Select files or folders to delete them from this device.", "这里显示全部本地文件，包括已从资料库列表移除的项目。可选择文件或文件夹，从本机删除。"))
+                    Text(L10n.text("Browse local files, including audio removed from the library list. Deleting a file here permanently removes the local copy.", "这里也能找到仅从资料库列表移除的音频。在此删除文件会永久移除本地副本。"))
                         .font(.subheadline).foregroundStyle(.secondary)
                     Button(L10n.text("Refresh local files", "刷新本地文件")) {
                         model.enqueueLocalImports([model.localLibraryDirectory])
@@ -427,5 +431,9 @@ struct LocalMusicFilesView: View {
             loadError = nil
         } catch { loadError = error.localizedDescription }
         loading = false
+        if directory == nil {
+            let bytes = await model.recentlyDeletedBytes()
+            if !Task.isCancelled { trashBytes = bytes }
+        }
     }
 }

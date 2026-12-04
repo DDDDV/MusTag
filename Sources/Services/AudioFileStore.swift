@@ -12,9 +12,14 @@ actor AudioFileStore {
     private let payloadHasher: PayloadHasher
     private let payloadRanges: PayloadRanges
     private let storageDirectory: URL
+    private let temporaryDirectory: URL
     nonisolated let libraryDirectory: URL
     nonisolated static var defaultLibraryDirectory: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    }
+    nonisolated static var defaultStorageDirectory: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("MusTag", isDirectory: true)
     }
     private let manager = FileManager.default
 
@@ -22,17 +27,18 @@ actor AudioFileStore {
         codec: any AudioMetadataCodec,
         storageDirectory: URL? = nil,
         libraryDirectory: URL? = nil,
+        temporaryDirectory: URL? = nil,
         payloadHasher: @escaping PayloadHasher = { try NativeAudio.payloadHash(url: $0) },
         payloadRanges: @escaping PayloadRanges = { try NativeAudio.payloadRanges(url: $0) }
     ) {
         self.codec = codec
         self.payloadHasher = payloadHasher
         self.payloadRanges = payloadRanges
-        self.storageDirectory = (storageDirectory ?? FileManager.default.urls(
-            for: .applicationSupportDirectory, in: .userDomainMask
-        )[0].appendingPathComponent("MusTag", isDirectory: true)).standardizedFileURL
+        self.storageDirectory = (storageDirectory ?? Self.defaultStorageDirectory).standardizedFileURL
         self.libraryDirectory = (libraryDirectory ?? storageDirectory?.appendingPathComponent("Music", isDirectory: true)
             ?? Self.defaultLibraryDirectory).standardizedFileURL
+        self.temporaryDirectory = (temporaryDirectory ?? storageDirectory?.appendingPathComponent("tmp", isDirectory: true)
+            ?? FileManager.default.temporaryDirectory).standardizedFileURL
     }
 
     private var artworkDirectory: URL { storageDirectory.appendingPathComponent("Artworks", isDirectory: true) }
@@ -60,7 +66,7 @@ actor AudioFileStore {
     /// when an old library contains overlapping source and local identities.
     private struct ImportLibraryIndex {
         private enum Key: Hashable {
-            case relativePath(String), localURL(URL), sourceURL(URL), legacyURL(URL)
+            case relativePath(String), localURL(URL), sourceURL(URL)
             case localFolder([String]), sourceFolder([String])
         }
 
@@ -74,7 +80,6 @@ actor AudioFileStore {
                 let url = document.url.standardizedFileURL
                 var keys: [Key] = [.localURL(url)]
                 if let path = document.libraryRelativePath { keys.append(.relativePath(path)) }
-                else { keys.append(.legacyURL(url)) }
                 if let source = document.sourceURL { keys.append(.sourceURL(source.standardizedFileURL)) }
                 for key in keys where documents[key] == nil { documents[key] = index }
             }
@@ -92,7 +97,7 @@ actor AudioFileStore {
         func document(relativePath: String, local: URL, source: URL) -> AudioDocument? {
             let source = source.standardizedFileURL
             let keys: [Key] = [.relativePath(relativePath), .localURL(local.standardizedFileURL),
-                               .sourceURL(source), .legacyURL(source)]
+                               .sourceURL(source)]
             guard let index = keys.compactMap({ documents[$0] }).min() else { return nil }
             return library.documents[index]
         }
@@ -245,8 +250,7 @@ actor AudioFileStore {
                           "请重新选择此文件，以便核对原文件后再保存。")
         }
 
-        let source = try ownedURL(for: document.url, relativePath: document.libraryRelativePath,
-                                  bookmark: document.bookmark)
+        let source = try ownedURL(for: document)
         let accessing = source.startAccessingSecurityScopedResource()
         defer { if accessing { source.stopAccessingSecurityScopedResource() } }
         let workspace = try makeWorkspace()
@@ -331,6 +335,8 @@ actor AudioFileStore {
             originalHash: originalHash, writtenHash: writtenHash,
             originalShazamAttribution: document.originalShazamAttribution,
             originalScrapeStatus: document.effectiveOriginalScrapeStatus, backupHash: backupHash,
+            originalFileSize: metadataBackup.originalFileSize,
+            writtenFileSize: try deletionIdentity(at: staged).map { UInt64($0.identity.size) },
             libraryRelativePath: try relativeLibraryPath(source),
             writtenLibraryRelativePath: renaming ? try relativeLibraryPath(target) : nil,
             renamePending: renaming ? true : nil,
@@ -356,17 +362,17 @@ actor AudioFileStore {
                 renameWarning = L10n.text("Tags saved. The file kept its original name.", "标签已保存，文件保留了原名。")
             }
             backup.renamePending = nil
-            do { try writeJournalRecord(backup, replacing: true) }
-            catch {
-                // The pending record remains usable at either verified path.
-                renameWarning = L10n.text("Tags saved. The undo record could not be finalized.",
-                                          "标签已保存，撤销记录未能完成更新。")
-            }
+        }
+        backup.committedFileID = try? deletionIdentity(at: target)?.identity.objectID
+        do { try writeJournalRecord(backup, replacing: true) }
+        catch {
+            // The pre-replacement journal remains usable at either verified path.
+            renameWarning = L10n.text("Tags saved. The undo record could not be finalized.",
+                                      "标签已保存，撤销记录未能完成更新。")
         }
         var updated = document
         updated.url = target
         updated.libraryRelativePath = backup.writtenPath
-        updated.bookmark = nil
         updated.original = verified.tags
         updated.draft = verified.tags
         updated.originalArtwork = verifiedCover
@@ -374,9 +380,9 @@ actor AudioFileStore {
         updated.originalShazamAttribution = document.draftShazamAttribution
         updated.originalScrapeStatus = document.effectiveScrapeStatus
         updated.draftScrapeStatus = document.effectiveScrapeStatus
-        updated.artworkVersion = 1
         updated.duration = verified.duration
         updated.sourceHash = writtenHash
+        updated.localFileID = backup.committedFileID
         updated.error = renameWarning
         // A failed library-index write must not conceal a successful audio-file write.
         do { try updatePersistedDocument(updated) } catch {
@@ -394,15 +400,28 @@ actor AudioFileStore {
 
     /// Walking the journal backwards resolves a whole batch of chains in one pass.
     /// A restored row is history, and cannot be a successor for a pending undo.
-    private func latestSaves(_ journal: [BackupRecord]) -> [UUID: BackupRecord] {
+    private func latestSaves(_ journal: [BackupRecord], onSuccessor: ((UUID, UUID) -> Void)? = nil) -> [UUID: BackupRecord] {
+        struct FileVersion: Hashable {
+            let path: String
+            let hash: String
+        }
         var next: [UUID: [String: BackupRecord]] = [:]
+        var reimported: [FileVersion: BackupRecord] = [:]
         var latest: [UUID: BackupRecord] = [:]
         let ordered = journal.sorted { $0.createdAt > $1.createdAt }
         for row in ordered {
             guard let before = row.libraryRelativePath, let after = row.writtenPath else { continue }
-            let end = next[row.documentID]?[row.restored ? before : after] ?? row
-            latest[row.id] = end
-            if !row.restored { next[row.documentID, default: [:]][before] = end }
+            let path = row.restored ? before : after
+            let version = FileVersion(path: path, hash: row.restored ? row.originalHash : row.writtenHash)
+            let successor = next[row.documentID]?[path] ?? reimported[version]
+            latest[row.id] = successor.flatMap { latest[$0.id] } ?? row
+            if let successor { onSuccessor?(row.id, successor.id) }
+            if !row.restored {
+                next[row.documentID, default: [:]][before] = row
+                // Re-import after list removal allocates a new document ID.
+                // Link across IDs only when both the original path and full bytes match.
+                reimported[FileVersion(path: before, hash: row.originalHash)] = row
+            }
         }
         // Undoing A → B after B → C also moves the audio for the already
         // restored second record. Walk restored links back to that earlier owner.
@@ -599,15 +618,25 @@ actor AudioFileStore {
         restored.originalURL = source
         restored.restored = true
         restored.renamePending = nil
+        restored.committedFileID = try? deletionIdentity(at: source)?.identity.objectID
         if pendingAtOriginal { restored.writtenLibraryRelativePath = nil }
         try writeJournalRecord(restored, replacing: true)
+        // Each archive belongs to its UUID alone. Rename chains use the journal's
+        // paths and hashes, never the archive of an already-restored record.
+        var warning = mappingWarning
+        do { try removeRestoredArchive(backup) }
+        catch {
+            let cleanup = L10n.text("Restored. The backup will be cleaned up on a later launch.",
+                                    "已恢复，未释放的备份将在下次启动时重新清理。")
+            warning = [warning, cleanup].compactMap { $0 }.joined(separator: " ")
+        }
         var document = AudioDocument(
             id: backup.documentID, url: source,
-            bookmark: nil,
             original: snapshot.tags, draft: snapshot.tags, duration: snapshot.duration,
-            error: mappingWarning, sourceHash: backup.originalHash,
+            error: warning, sourceHash: backup.originalHash,
             originalArtwork: restoredCover, draftArtwork: restoredCover
         )
+        document.localFileID = restored.committedFileID
         document.originalShazamAttribution = backup.originalShazamAttribution
         document.draftShazamAttribution = backup.originalShazamAttribution
         let scrapeStatus = backup.originalScrapeStatus
@@ -646,10 +675,8 @@ actor AudioFileStore {
         var directory = try LibraryIndex.directory(in: data)
         for index in directory.folders.indices {
             let old = directory.folders[index]
-            if let path = old.libraryRelativePath {
-                directory.folders[index].persistentID = old.id
-                directory.folders[index].url = try lexicalURL(path, directory: true)
-            }
+            guard let path = old.libraryRelativePath, !path.isEmpty else { throw localImportRequired() }
+            directory.folders[index].url = try lexicalURL(path, directory: true)
         }
         return StartupSnapshot(data: data, directory: directory)
     }
@@ -670,92 +697,16 @@ actor AudioFileStore {
     func loadLibrary(from snapshot: StartupSnapshot) throws -> AudioLibrary {
         guard let data = snapshot.data else { return AudioLibrary(documents: [], folders: []) }
         var library = try decodeLibrary(data)
-        var dirty = !LibraryIndex.hasDirectory(data)
-        let migratesLocations = library.folders.contains { $0.libraryRelativePath == nil }
-            || library.documents.contains { $0.libraryRelativePath == nil }
-        let libraryIndex = migratesLocations ? ImportLibraryIndex(library) : nil
-        var locations = migratesLocations ? try readImportLocations(library: library) : ImportLocations()
+        // A container UUID may change across installs. Only current-schema relative
+        // paths have authority in the Documents root. Never infer a path from a source URL.
         for index in library.folders.indices {
-            let old = library.folders[index]
-            if let path = old.libraryRelativePath {
-                let url = try lexicalURL(path, directory: true)
-                if !Self.sameFileLocation(old.url, url) || !old.url.hasDirectoryPath || old.persistentID == nil {
-                    library.folders[index].persistentID = old.id
-                    library.folders[index].url = url
-                    dirty = true
-                }
-            } else if let libraryIndex,
-                      var folder = try? localFolder(for: old.url, locations: &locations, libraryIndex: libraryIndex) {
-                folder.persistentID = old.id
-                folder.sourceURL = old.sourceURL ?? folder.sourceURL
-                library.folders[index] = folder
-                dirty = true
-            }
+            guard let path = library.folders[index].libraryRelativePath, !path.isEmpty else { throw localImportRequired() }
+            library.folders[index].url = try lexicalURL(path, directory: true)
         }
-        var storedCovers = Set<String>()
         for index in library.documents.indices {
-            let old = library.documents[index]
-            if let path = old.libraryRelativePath {
-                let url = try lexicalURL(path)
-                if old.url != url || old.bookmark != nil {
-                    library.documents[index].url = url
-                    library.documents[index].bookmark = nil
-                    dirty = true
-                }
-                if old.artworkVersion != nil { continue }
-            }
-            do {
-                let url: URL
-                if old.libraryRelativePath != nil || isLibraryLocation(old.url) {
-                    url = try ownedURL(for: old.url, relativePath: old.libraryRelativePath, bookmark: old.bookmark)
-                    library.documents[index].url = url
-                    library.documents[index].libraryRelativePath = try relativeLibraryPath(url)
-                    library.documents[index].bookmark = nil
-                } else if let libraryIndex {
-                    let external = try resolvedURL(for: old.url, bookmark: old.bookmark)
-                    let accessing = external.startAccessingSecurityScopedResource()
-                    defer { if accessing { external.stopAccessingSecurityScopedResource() } }
-                    var migrated: [AudioDocument] = []
-                    var seen: [String: Int] = [:]
-                    try importOne(external, folderID: old.importFolderIDs?.first, locations: &locations, libraryIndex: libraryIndex, storedCovers: &storedCovers, seen: &seen, documents: &migrated)
-                    guard var local = migrated.first else { throw localImportRequired() }
-                    local.id = old.id
-                    local.draft = old.draft
-                    local.importFolderIDs = old.importFolderIDs
-                    local.sourceURL = old.sourceURL ?? old.url
-                    local.originalShazamAttribution = old.originalShazamAttribution
-                    local.draftShazamAttribution = old.draftShazamAttribution
-                    local.originalScrapeStatus = old.originalScrapeStatus
-                    local.draftScrapeStatus = old.draftScrapeStatus
-                    if old.hasArtworkChanges { local.draftArtwork = old.draftArtwork }
-                    library.documents[index] = local
-                    url = local.url
-                    locations.files[old.url.standardizedFileURL.absoluteString] = local.libraryRelativePath
-                    try writeJSON(locations, to: importsURL)
-                } else { throw localImportRequired() }
-                if library.documents[index].artworkVersion == nil {
-                    let workspace = try makeWorkspace()
-                    defer { try? manager.removeItem(at: workspace) }
-                    let staged = workspace.appendingPathComponent("artwork").appendingPathExtension(url.pathExtension)
-                    try coordinatedCopy(from: url, to: staged)
-                    guard try Self.fileHash(staged) == old.sourceHash else { throw sourceChanged() }
-                    let cover = try codec.read(from: staged).artwork.map(storeArtwork)
-                    if !old.hasArtworkChanges { library.documents[index].draftArtwork = cover }
-                    library.documents[index].originalArtwork = cover
-                    library.documents[index].artworkVersion = 1
-                }
-                library.documents[index].error = nil
-                dirty = true
-            } catch {
-                let warning = L10n.text(
-                    "This file could not be copied into the local library. Select the source again to import it before editing.",
-                    "无法将此文件复制到本地资料库。请重新选择来源并导入后再编辑。"
-                )
-                dirty = dirty || old.error != warning || old.libraryRelativePath != library.documents[index].libraryRelativePath
-                library.documents[index].error = warning
-            }
+            guard let path = library.documents[index].libraryRelativePath else { throw localImportRequired() }
+            library.documents[index].url = try lexicalURL(path)
         }
-        if dirty { try writeLibrary(library) }
         return library
     }
 
@@ -797,6 +748,7 @@ actor AudioFileStore {
         var removedFiles = 0
         var removedFolders = 0
         var removedDrafts = 0
+        var historyWarning: String?
         var changed: Bool { removedFiles > 0 || removedFolders > 0 }
     }
 
@@ -820,7 +772,6 @@ actor AudioFileStore {
         result.library.documents = try library.documents.filter { document in
             let ids = document.importFolderIDs ?? []
             previouslyOccupied.formUnion(ids)
-            // A legacy external source awaiting its first local import has no owned path.
             if let path = localRecordPath(document.url, relativePath: document.libraryRelativePath),
                try type(at: path) != S_IFREG {
                 result.removedFiles += 1
@@ -861,19 +812,25 @@ actor AudioFileStore {
             if downloads != previous { try writeJSON(downloads, to: downloadsURL) }
         }
         if result.changed { try persistLibrary(result.library) }
+        // Preserve audio and history independently if a journal or the Files trash is unreadable.
+        do { try maintainBackupHistory() }
+        catch { result.historyWarning = error.localizedDescription }
         return result
     }
 
     private func indexedItemType(at path: String, root: Int32) throws -> mode_t {
-        guard root >= 0 else { return 0 }
-        if path.isEmpty { return S_IFDIR }
-        guard let components = Self.relativeComponents(path), let name = components.last else { return 0 }
+        if path.isEmpty { return root >= 0 ? S_IFDIR : 0 }
+        return try indexedItemStat(at: path, root: root).map { $0.st_mode & S_IFMT } ?? 0
+    }
+
+    private func indexedItemStat(at path: String, root: Int32) throws -> stat? {
+        guard root >= 0, let components = Self.relativeComponents(path), let name = components.last else { return nil }
         var parent = root
         defer { if parent != root { close(parent) } }
         // Pin each parent by descriptor. A directory replaced by a link between
         // two probes cannot redirect a descendant lookup outside the library.
-        func missingOrThrow(_ error: Int32) throws -> mode_t {
-            if error == ENOENT || error == ENOTDIR || error == ELOOP { return 0 }
+        func missingOrThrow(_ error: Int32) throws -> stat? {
+            if error == ENOENT || error == ENOTDIR || error == ELOOP { return nil }
             throw POSIXError(POSIXErrorCode(rawValue: error) ?? .EIO)
         }
         for component in components.dropLast() {
@@ -884,7 +841,7 @@ actor AudioFileStore {
         }
         var info = stat()
         guard fstatat(parent, String(name), &info, AT_SYMLINK_NOFOLLOW) == 0 else { return try missingOrThrow(errno) }
-        return info.st_mode & S_IFMT
+        return info
     }
 
     func missingBackupAudio(in records: [BackupRecord]) -> Set<UUID> {
@@ -909,13 +866,30 @@ actor AudioFileStore {
         return missing
     }
 
-    func prepareDeletion(urls: [URL], progress: ProgressHandler? = nil) throws -> LocalDeletionPlan {
+    func prepareDeletion(urls: [URL] = [], documentIDs: Set<UUID> = [], folderIDs: Set<String> = [],
+                         progress: ProgressHandler? = nil) throws -> LocalDeletionPlan {
         try prepareStorage()
         try recoverPendingDeletion()
         let library = try readLibrary()
         let knownFolders = Set(library.folders.compactMap { localRecordPath($0.url, relativePath: $0.libraryRelativePath) })
+        let songs = library.documents.filter { documentIDs.contains($0.id) }
+        let folders = library.folders.filter { folderIDs.contains($0.id) }
+        guard Set(songs.map(\.id)) == documentIDs, Set(folders.map(\.id)) == folderIDs else { throw indexMismatch() }
+
+        func indexedPath(_ path: String?, directory: Bool) throws -> URL {
+            guard let path, !path.isEmpty else { throw indexMismatch() }
+            return try libraryURL(relativePath: path, directory: directory)
+        }
+        let selected = try songs.map { try indexedPath($0.libraryRelativePath, directory: false) }
+            + folders.map { try indexedPath($0.libraryRelativePath, directory: true) }
+        let caseSensitive = try libraryDirectory.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+            .volumeSupportsCaseSensitiveNames
+        func key(_ path: String) -> String { caseSensitive == true ? path : path.lowercased() }
+        let checkedRoots = Set(try selected.map { key(try relativeLibraryPath($0)) })
+        let indexedSongs = selected.isEmpty ? [:] : Dictionary(grouping: library.documents) { $0.libraryRelativePath.map(key) }
+        let indexedFolders = selected.isEmpty ? [:] : Dictionary(grouping: library.folders) { $0.libraryRelativePath.map(key) }
         let libraryPath = Self.filePathComponents(libraryDirectory)
-        let targets = try urls.map { url in
+        let targets = try (urls + selected).map { url in
             let local = try validatedLibraryURL(url)
             return (url: local, path: Self.filePathComponents(local))
         }.sorted { $0.path.count < $1.path.count }
@@ -927,7 +901,7 @@ actor AudioFileStore {
         }
         guard !roots.isEmpty else { throw deletionError() }
         var entries: [LocalDeletionEntry] = []
-        func snapshot(_ url: URL) throws {
+        func snapshot(_ url: URL, insideListSelection: Bool = false) throws {
             try Task.checkCancellation()
             progress?(FileProgress(url: url))
             let local = try validatedLibraryURL(url)
@@ -939,15 +913,36 @@ actor AudioFileStore {
                                                   identity: nil))
                 return
             }
-            entries.append(LocalDeletionEntry(relativePath: path, isDirectory: item.isDirectory, identity: item.identity))
+            var entry = LocalDeletionEntry(relativePath: path, isDirectory: item.isDirectory, identity: item.identity)
+            let pathKey = key(path)
+            let checked = insideListSelection || checkedRoots.contains(pathKey)
+            if checked, let folders = indexedFolders[pathKey] {
+                guard item.isDirectory, folders.allSatisfy({ $0.localFileID == item.identity.objectID }) else {
+                    throw indexMismatch()
+                }
+            }
+            if checked, let songs = indexedSongs[pathKey], let expected = songs.first?.sourceHash {
+                guard !item.isDirectory, SHA256.isDigest(expected),
+                      songs.allSatisfy({ $0.localFileID == item.identity.objectID && $0.sourceHash == expected }) else {
+                    throw indexMismatch()
+                }
+                entry.expectedHash = expected
+            }
+            entries.append(entry)
             if item.isDirectory {
                 for child in try manager.contentsOfDirectory(at: local, includingPropertiesForKeys: nil) {
-                    try snapshot(child)
+                    try snapshot(child, insideListSelection: checked)
                 }
             }
         }
         for root in roots { try snapshot(root.url) }
         guard let identity = try deletionIdentity(at: libraryDirectory), identity.isDirectory else { throw deletionError() }
+        if !selected.isEmpty {
+            let folders = Dictionary(uniqueKeysWithValues: entries.filter(\.isDirectory).map { ($0.relativePath, $0) })
+            for entry in entries where entry.expectedHash != nil {
+                try checkOrDeleteSnapshot(entry, rootIdentity: identity.identity, directories: folders, deleting: false)
+            }
+        }
         return LocalDeletionPlan(roots: roots.map(\.url), rootIdentity: identity.identity, entries: entries)
     }
 
@@ -960,6 +955,7 @@ actor AudioFileStore {
         _ = try readLibrary()
         _ = try readStoredImportLocations()
         _ = try readDownloadLocations()
+        _ = try readJournal(forCleanup: true)
         try writeJSON(plan, to: deletionURL)
         return try executeDeletion(plan, progress: progress)
     }
@@ -992,6 +988,7 @@ actor AudioFileStore {
         var locations = try readStoredImportLocations()
         var downloads = try readDownloadLocations()
         var deleted = Set<String>()
+        var unlinkedFiles = Set<LocalFileObjectID>()
         var deletedDirectories = Set<String>()
         var deletedFileCount = 0
         var deletedFolderCount = 0
@@ -1008,7 +1005,8 @@ actor AudioFileStore {
         for entry in entries {
             progress?(FileProgress(url: libraryDirectory.appendingPathComponent(entry.relativePath), completed: deleted.count))
             do {
-                try coordinatedDelete(entry, rootIdentity: plan.rootIdentity, directories: directorySnapshots)
+                let removedLastLink = try coordinatedDelete(entry, rootIdentity: plan.rootIdentity, directories: directorySnapshots)
+                if removedLastLink, let id = entry.identity?.objectID { unlinkedFiles.insert(id) }
                 deleted.insert(entry.relativePath)
                 if entry.isDirectory { deletedDirectories.insert(entry.relativePath); deletedFolderCount += 1 }
                 else { deletedFileCount += 1 }
@@ -1038,6 +1036,8 @@ actor AudioFileStore {
         try writeLibrary(library)
         try writeJSON(locations, to: importsURL)
         try writeJSON(downloads, to: downloadsURL)
+        let deletedFiles = entries.filter { !$0.isDirectory && deleted.contains($0.relativePath) }
+        try maintainBackupHistory(deletedFiles: deletedFiles, unlinkedFiles: unlinkedFiles)
         try manager.removeItem(at: deletionURL)
         collectUnusedArtwork(in: library)
         return LocalDeletionResult(library: library, deletedPaths: deleted,
@@ -1075,25 +1075,26 @@ actor AudioFileStore {
     }
 
     private func coordinatedDelete(_ entry: LocalDeletionEntry, rootIdentity: LocalFileIdentity,
-                                   directories: [String: LocalDeletionEntry]) throws {
+                                   directories: [String: LocalDeletionEntry]) throws -> Bool {
         let url = try libraryURL(relativePath: entry.relativePath, directory: entry.isDirectory)
         // A disappeared folder/file is a successful cleanup, but a replaced
         // ancestor must not redirect the request into a different tree.
         var coordinationError: NSError?
-        var result: Result<Void, Error>?
+        var result: Result<Bool, Error>?
         NSFileCoordinator().coordinate(writingItemAt: url, options: .forDeleting, error: &coordinationError) { coordinated in
             result = Result {
                 guard Self.sameFileLocation(coordinated, url) else { throw deletionError() }
-                try unlinkSnapshot(entry, rootIdentity: rootIdentity, directories: directories)
+                return try checkOrDeleteSnapshot(entry, rootIdentity: rootIdentity, directories: directories, deleting: true)
             }
         }
         if let coordinationError { throw coordinationError }
         guard let result else { throw deletionError() }
-        try result.get()
+        return try result.get()
     }
 
-    private func unlinkSnapshot(_ entry: LocalDeletionEntry, rootIdentity: LocalFileIdentity,
-                                directories: [String: LocalDeletionEntry]) throws {
+    @discardableResult
+    private func checkOrDeleteSnapshot(_ entry: LocalDeletionEntry, rootIdentity: LocalFileIdentity,
+                                       directories: [String: LocalDeletionEntry], deleting: Bool) throws -> Bool {
         _ = try validatedLibraryURL(libraryDirectory)
         var descriptor = open(libraryDirectory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
         guard descriptor >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
@@ -1106,7 +1107,7 @@ actor AudioFileStore {
         for part in parts.dropLast() {
             let next = openat(descriptor, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
             guard next >= 0 else {
-                if errno == ENOENT { return }
+                if errno == ENOENT { return false }
                 if errno == ENOTDIR || errno == ELOOP { throw deletionChanged() }
                 throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
             }
@@ -1122,17 +1123,43 @@ actor AudioFileStore {
         guard let name = parts.last else { throw deletionError() }
         var information = stat()
         guard fstatat(descriptor, name, &information, AT_SYMLINK_NOFOLLOW) == 0 else {
-            if errno == ENOENT { return }
+            if errno == ENOENT { return false }
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
         }
         let expectedType = entry.isDirectory ? S_IFDIR : S_IFREG
         guard information.st_mode & S_IFMT == expectedType, let previous = entry.identity,
               previous.matches(LocalFileIdentity(information), isDirectory: entry.isDirectory) else { throw deletionChanged() }
+        if entry.expectedHash != nil {
+            try verifyDeletionContents(at: descriptor, name: name, entry: entry)
+        }
+        guard deleting else { return false }
         guard unlinkat(descriptor, name, entry.isDirectory ? AT_REMOVEDIR : 0) == 0 else {
-            if errno == ENOENT { return }
+            if errno == ENOENT { return false }
             if errno == ENOTEMPTY { throw deletionChanged() }
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
         }
+        return !entry.isDirectory && information.st_nlink == 1
+    }
+
+    // Use the open file both for hashing and identity checks. Recheck the
+    // directory entry after reading, while the writer still holds file coordination.
+    private func verifyDeletionContents(at parent: Int32, name: String, entry: LocalDeletionEntry) throws {
+        guard let expected = entry.expectedHash, let identity = entry.identity else { throw indexMismatch() }
+        let fd = openat(parent, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { throw indexMismatch() }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? file.close() }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              identity.matches(LocalFileIdentity(info), isDirectory: false),
+              try Self.fileHash(file, checkingCancellation: true) == expected,
+              fstatat(parent, name, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_mode & S_IFMT == S_IFREG,
+              identity.matches(LocalFileIdentity(info), isDirectory: false) else { throw indexMismatch() }
+    }
+
+    private func indexMismatch() -> MusTagError {
+        message("The item on disk no longer matches the library entry. Reimport it to review the current file before deleting.",
+                "磁盘项目与资料库记录不一致。请重新导入并核对当前文件后再删除。")
     }
 
     private func deletionError() -> MusTagError {
@@ -1207,9 +1234,9 @@ actor AudioFileStore {
         let cover = try snapshot.artwork.map { try storeArtwork($0, verified: &storedCovers) }
         documents.append(AudioDocument(
             id: previous?.id ?? UUID(),
-            url: local, bookmark: nil,
+            url: local,
             original: snapshot.tags, draft: snapshot.tags, duration: snapshot.duration,
-            error: nil, sourceHash: hash,
+            error: nil, sourceHash: hash, localFileID: try deletionIdentity(at: local)?.identity.objectID,
             originalArtwork: cover, draftArtwork: cover,
             importFolderIDs: folderID.map { Set([$0]) },
             sourceURL: isLibraryLocation(source) ? previous?.sourceURL : source.standardizedFileURL,
@@ -1217,6 +1244,111 @@ actor AudioFileStore {
         ))
         seen[identity] = documents.count - 1
         seen[local.standardizedFileURL.absoluteString] = documents.count - 1
+    }
+
+    /// The startup caller holds this lease across deletion recovery, library
+    /// reconciliation and collection. Never sweep a workspace owned by another task.
+    func sweepInterruptedFiles(holding lease: LocalLibraryAccess.Lease,
+                               temporaryFilesPredating cutoff: Date? = AudioFileStore.processStart) throws {
+        guard LocalLibraryAccess.shared.holdsExclusiveLease(lease, for: libraryDirectory) else {
+            throw POSIXError(.EBUSY)
+        }
+        let library = try readLibrary()
+        let retained = Set(library.documents.flatMap { [$0.originalArtwork?.digest, $0.draftArtwork?.digest].compactMap { $0 } })
+        try sweepDirectory(stagingDirectory, root: storageDirectory) { _, _ in true }
+        try sweepDirectory(artworkDirectory, root: storageDirectory) { name, info in
+            guard info.st_mode & S_IFMT == S_IFREG else { return false }
+            return !retained.contains(name)
+        }
+        guard let cutoff else {
+            throw message("Could not determine when this session started. Temporary downloads were kept.",
+                          "无法确定本次启动时间，已保留临时下载文件。")
+        }
+        if Self.sameFileLocation(storageDirectory, Self.defaultStorageDirectory) {
+            try sweepDirectory(storageDirectory, root: storageDirectory) { name, info in
+                isUnregisteredSupportFile(name, info: info, predating: cutoff)
+            }
+        }
+        try sweepDirectory(temporaryDirectory, root: temporaryDirectory, protectingFilesSince: cutoff) { name, info in
+            guard Self.wasCreatedBefore(info, cutoff) else { return false }
+            return Self.isInterruptedTemporaryItem(name, type: info.st_mode & S_IFMT)
+        }
+    }
+
+    /// The private app-support root is shared with the server configuration
+    /// writer. Keep its atomic auxiliaries from this process and all directories.
+    func isUnregisteredSupportFile(_ name: String, info: stat, predating cutoff: Date) -> Bool {
+        guard info.st_mode & S_IFMT == S_IFREG, Self.wasCreatedBefore(info, cutoff) else { return false }
+        let durable = [documentsURL, journalURL, importsURL, deletionURL, downloadsURL].map(\.lastPathComponent)
+        return !(durable + [ConnectionStore.filename]).contains { $0.caseInsensitiveCompare(name) == .orderedSame }
+    }
+
+    // The first sweep may run well after launch if a transfer owns the library.
+    // SDK requests (including directory listings) can also create CFNetwork files.
+    // Use the actual process birth time, never the start time of the sweep.
+    static let processStart: Date? = {
+        var keys = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+        var info = kinfo_proc()
+        var length = MemoryLayout<kinfo_proc>.size
+        guard sysctl(&keys, 4, &info, &length, nil, 0) == 0, length == MemoryLayout<kinfo_proc>.size else { return nil }
+        let start = info.kp_proc.p_un.__p_starttime
+        guard start.tv_sec > 0 else { return nil }
+        return Date(timeIntervalSince1970: Double(start.tv_sec) + Double(start.tv_usec) / 1_000_000)
+    }()
+
+    private static func wasCreatedBefore(_ info: stat, _ cutoff: Date) -> Bool {
+        // ctime also protects a file renamed or touched by this process.
+        [info.st_birthtimespec, info.st_ctimespec, info.st_mtimespec].allSatisfy {
+            $0.tv_sec > 0 && Double($0.tv_sec) + Double($0.tv_nsec) / 1_000_000_000 < cutoff.timeIntervalSince1970
+        }
+    }
+
+    private static func isInterruptedTemporaryItem(_ name: String, type: mode_t) -> Bool {
+        func uuid(after prefix: String, in stem: String) -> Bool {
+            stem.hasPrefix(prefix) && UUID(uuidString: String(stem.dropFirst(prefix.count))) != nil
+        }
+        // Foundation uses a six-character mkstemp suffix for both on iOS.
+        func generatedName(_ stem: String, prefix: String) -> Bool {
+            guard stem.hasPrefix(prefix) else { return false }
+            let suffix = stem.dropFirst(prefix.count).utf8
+            return suffix.count == 6 && suffix.allSatisfy { (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) }
+        }
+        if type == S_IFDIR {
+            return uuid(after: "MusTag-recognition-", in: name) || generatedName(name, prefix: "NSIRD_MusTag_")
+        }
+        guard type == S_IFREG else { return false }
+        if uuid(after: "MusTag-WebDAV-", in: name) || uuid(after: ".mustag-download-", in: name) { return true }
+        let file = name as NSString
+        let stem = file.deletingPathExtension
+        if file.pathExtension == "tmp" && generatedName(stem, prefix: "CFNetworkDownload_") { return true }
+        return AudioFormats.supports(file.pathExtension)
+            && (uuid(after: "MusTag-download-", in: stem) || uuid(after: "MusTag-wifi-", in: stem))
+    }
+
+    private func sweepDirectory(_ directory: URL, root: URL, protectingFilesSince cutoff: Date? = nil,
+                                matching: (String, stat) -> Bool) throws {
+        _ = try validatedOwnedURL(directory, root: root)
+        let path = Self.filePathComponents(directory), library = Self.filePathComponents(libraryDirectory)
+        guard !path.starts(with: library), !library.starts(with: path) else { throw localImportRequired() }
+        let fd = LocalFileTree.openReadOnly(directory, flags: O_DIRECTORY)
+        guard fd >= 0 else {
+            if errno == ENOENT { return }
+            throw LocalFileTree.posixError()
+        }
+        defer { close(fd) }
+        try LocalFileTree.removeContents(in: fd) { name, info in
+            guard matching(name, info) else { return false }
+            guard let cutoff, info.st_mode & S_IFMT == S_IFDIR else { return true }
+            // Editing an existing child can leave the parent directory's times
+            // unchanged. Retain a whole temporary operation if any file is new.
+            var predatesLaunch = true
+            try LocalFileTree.withChildDirectory(in: fd, name: name, expected: info) { child in
+                try LocalFileTree.walk(child) { _, _, file, _ in
+                    if !Self.wasCreatedBefore(file, cutoff) { predatesLaunch = false }
+                }
+            }
+            return predatesLaunch
+        }
     }
 
     private func prepareStorage() throws {
@@ -1261,7 +1393,8 @@ actor AudioFileStore {
         let previous = libraryIndex.folder(relativePath: relativePath, local: local, source: source)
         return AudioFolder(url: local,
                            sourceURL: isLibraryLocation(source) ? previous?.sourceURL : source.standardizedFileURL,
-                           libraryRelativePath: relativePath, persistentID: previous?.id ?? identity)
+                           libraryRelativePath: relativePath, persistentID: previous?.id ?? identity,
+                           localFileID: try deletionIdentity(at: local)?.identity.objectID)
     }
 
     private func mappedFolder(for source: URL, locations: ImportLocations) throws -> URL? {
@@ -1338,20 +1471,23 @@ actor AudioFileStore {
         return Self.filePathComponents(local).dropFirst(Self.filePathComponents(libraryDirectory).count).joined(separator: "/")
     }
 
-    private func ownedURL(for url: URL, relativePath: String?, bookmark: Data?) throws -> URL {
-        let candidate = try relativePath.map { try libraryURL(relativePath: $0) }
-            ?? resolvedURL(for: url, bookmark: bookmark)
-        return try validatedLibraryURL(candidate, requireRegularFile: true)
+    private func ownedURL(for document: AudioDocument) throws -> URL {
+        guard let path = document.libraryRelativePath else { throw localImportRequired() }
+        return try validatedLibraryURL(lexicalURL(path), requireRegularFile: true)
     }
 
     func recognitionURL(_ document: AudioDocument) throws -> URL {
-        try ownedURL(for: document.url, relativePath: document.libraryRelativePath, bookmark: document.bookmark)
+        try ownedURL(for: document)
     }
 
     /// Check both lexical containment and every component below the trusted root.
     /// A library subfolder replaced by a symlink must never redirect a save.
     private func validatedLibraryURL(_ url: URL, requireRegularFile: Bool = false) throws -> URL {
-        try validatedOwnedURL(url, root: libraryDirectory, requireRegularFile: requireRegularFile)
+        let root = Self.filePathComponents(libraryDirectory)
+        let path = Self.filePathComponents(url)
+        if path.starts(with: root), let top = path.dropFirst(root.count).first,
+           top.caseInsensitiveCompare(".Trash") == .orderedSame { throw localImportRequired() }
+        return try validatedOwnedURL(url, root: libraryDirectory, requireRegularFile: requireRegularFile)
     }
 
     private func validatedOwnedURL(_ url: URL, root: URL, requireRegularFile: Bool = false) throws -> URL {
@@ -1406,13 +1542,6 @@ actor AudioFileStore {
            available < Int64(size) * 2 + 8 * 1_024 * 1_024 {
             throw message("Not enough device storage to safely stage this operation.", "设备空间不足，无法安全暂存文件以完成操作。")
         }
-    }
-
-    private func resolvedURL(for original: URL, bookmark: Data?) throws -> URL {
-        guard let bookmark else { return original }
-        var stale = false
-        return try URL(resolvingBookmarkData: bookmark, options: [.withoutUI],
-                       relativeTo: nil, bookmarkDataIsStale: &stale)
     }
 
     private func coordinatedCopy(from source: URL, to destination: URL) throws {
@@ -1482,12 +1611,7 @@ actor AudioFileStore {
                     throw MusTagError.message(RestoreState.destinationOccupied.message)
                 }
                 _ = try validatedLibraryURL(target)
-                // Foundation can return /var or /tmp even after resolving symlinks.
-                // Expand only those system aliases so open still rejects a link
-                // anywhere in the library path, including the root itself.
-                let prefix = parent.pathComponents.dropFirst().first
-                let physicalPath = prefix == "var" || prefix == "tmp" ? "/private" + parent.path : parent.path
-                let fd = open(physicalPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
+                let fd = LocalFileTree.openReadOnly(parent, flags: O_DIRECTORY)
                 guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
                 defer { close(fd) }
                 let sourceFD = openat(fd, source.lastPathComponent, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
@@ -1603,15 +1727,26 @@ actor AudioFileStore {
         }
     }
 
-    private func readJournal() throws -> [BackupRecord] {
+    private func readJournal(forCleanup: Bool = false) throws -> [BackupRecord] {
         _ = try validatedOwnedURL(journalURL, root: storageDirectory)
-        guard manager.fileExists(atPath: journalURL.path) else { return [] }
-        let rows = try JSONDecoder().decode([JournalRow].self, from: Data(contentsOf: journalURL))
+        let data: Data
+        do { data = try Data(contentsOf: journalURL) }
+        catch let error as CocoaError where [.fileNoSuchFile, .fileReadNoSuchFile].contains(error.code) { return [] }
+        let rows = try JSONDecoder().decode([JournalRow].self, from: data)
         var seen = Set<UUID>()
         let ambiguous = Set(rows.compactMap { row -> UUID? in
             guard let id = row.id, !seen.insert(id).inserted else { return nil }
             return id
         })
+        if forCleanup {
+            guard ambiguous.isEmpty, rows.allSatisfy({ row in
+                guard let record = row.record else { return false }
+                return SHA256.isDigest(record.backupHash) && SHA256.isDigest(record.originalHash)
+                    && SHA256.isDigest(record.writtenHash)
+                    && record.backupURL.lastPathComponent == record.id.uuidString + ".mustagbackup"
+                    && (try? restorePaths(record)) != nil
+            }) else { throw invalidUndoRecord() }
+        }
         // Rebase paths to the current container. An invalid relative path remains
         // invalid and is rejected by restoreSource before touching an audio file.
         return rows.compactMap { row in
@@ -1621,6 +1756,154 @@ actor AudioFileStore {
             if let path = record.libraryRelativePath, let url = try? lexicalURL(path) { record.originalURL = url }
             return record
         }
+    }
+
+    /// The caller holds the exclusive library lease. Restored rows are display-only:
+    /// latestSaves never adds a restored row as the successor of a pending record.
+    func cleanBackupHistory(clearAll: Bool = false) throws {
+        try prepareStorage()
+        if clearAll {
+            // Explicit confirmation also permits discarding a journal which cannot be decoded.
+            try writeJSON([BackupRecord](), to: journalURL)
+            try synchronizeDirectory(storageDirectory)
+            try collectBackupFiles(keeping: [])
+        } else {
+            try maintainBackupHistory(removeRestoredRows: true)
+        }
+    }
+
+    private func maintainBackupHistory(removeRestoredRows: Bool = false, deletedFiles: [LocalDeletionEntry]? = nil,
+                                       unlinkedFiles: Set<LocalFileObjectID> = []) throws {
+        let records = try readJournal(forCleanup: true)
+        var successors: [UUID: UUID] = [:]
+        let latest = latestSaves(records) { earlier, later in successors[earlier] = later }
+        let missing: Set<UUID>
+        if let deletedFiles {
+            let paths = Set(deletedFiles.map(\.relativePath))
+            let identities = Set(deletedFiles.compactMap { $0.identity?.objectID })
+            var confirmed = Set<UUID>()
+            var uncertain: [UUID: BackupRecord] = [:]
+            for end in latest.values {
+                if let id = end.committedFileID, unlinkedFiles.contains(id) {
+                    confirmed.insert(end.id)
+                } else if end.committedFileID.map(identities.contains) == true
+                            || (end.restored ? end.libraryRelativePath : end.writtenPath).map(paths.contains) == true
+                            || (end.renamePending == true && end.libraryRelativePath.map(paths.contains) == true) {
+                    uncertain[end.id] = end
+                }
+            }
+            // Missing during replay, an externally replaced pathname or an additional
+            // hard link can leave the original in Recently Deleted. If that location
+            // cannot be checked, keep the uncertain histories for the next reconciliation.
+            missing = confirmed.union((try? unavailableBackupEndpoints(uncertain)) ?? [])
+        } else {
+            do { missing = try unavailableBackupEndpoints(latest) }
+            catch {
+                // Even if Recently Deleted is inaccessible, a valid journal
+                // still proves which archives were never published or already restored.
+                let registered = Set(records.filter { !$0.restored }.map { $0.backupURL.lastPathComponent })
+                try collectBackupFiles(keeping: registered)
+                throw error
+            }
+        }
+        var kept = records.filter { row in
+            if removeRestoredRows && row.restored { return false }
+            return !missing.contains(latest[row.id]?.id ?? row.id)
+        }
+        // A user-requested cleanup can check archive bytes. Routine reconciliation
+        // avoids hashing every potentially large cover archive on each foreground.
+        let invalid = removeRestoredRows ? try invalidArchiveIDs(in: kept) : []
+        if !invalid.isEmpty {
+            var required = Set(kept.filter { !invalid.contains($0.id) }.map(\.id))
+            for row in kept.sorted(by: { $0.createdAt < $1.createdAt }) where required.contains(row.id) {
+                if let successor = successors[row.id] { required.insert(successor) }
+            }
+            kept.removeAll { invalid.contains($0.id) && !required.contains($0.id) }
+        }
+        if kept.count != records.count {
+            try writeJSON(kept, to: journalURL)
+            try synchronizeDirectory(storageDirectory)
+        }
+        // A crash here leaves only unreferenced archives. The next sweep retries.
+        try collectBackupFiles(keeping: Set(kept.filter { !$0.restored && !invalid.contains($0.id) }.map { $0.backupURL.lastPathComponent }))
+    }
+
+    /// An absent path may mean the Files app moved the file to Recently Deleted
+    /// or renamed it. A single read-only pass resolves all uncertain endpoints.
+    /// Any permission or traversal failure stops the sweep before changing the journal.
+    private func unavailableBackupEndpoints(_ latest: [UUID: BackupRecord]) throws -> Set<UUID> {
+        guard !latest.isEmpty else { return [] }
+        _ = try validatedLibraryURL(libraryDirectory)
+        let root = LocalFileTree.openReadOnly(libraryDirectory, flags: O_DIRECTORY)
+        guard root >= 0 else { throw LocalFileTree.posixError() }
+        defer { close(root) }
+        var seen = Set<UUID>()
+        var absent = Set<UUID>()
+        var candidatesByID: [LocalFileObjectID: Set<UUID>] = [:]
+        var candidatesByHash: [String: Set<UUID>] = [:]
+        var sizes = Set<UInt64>()
+        var hasUnknownSize = false
+        for end in latest.values where seen.insert(end.id).inserted {
+            guard let preferred = end.restored ? end.libraryRelativePath : end.writtenPath else { throw invalidUndoRecord() }
+            if let expected = end.committedFileID,
+               let info = try indexedItemStat(at: preferred, root: root),
+               info.st_mode & S_IFMT == S_IFREG, expected == LocalFileObjectID(info) { continue }
+            absent.insert(end.id)
+            if let objectID = end.committedFileID { candidatesByID[objectID, default: []].insert(end.id) }
+            for (hash, size) in [(end.writtenHash, end.writtenFileSize), (end.originalHash, end.originalFileSize)] {
+                candidatesByHash[hash, default: []].insert(end.id)
+                if let size { sizes.insert(size) } else { hasUnknownSize = true }
+            }
+        }
+        guard !candidatesByHash.isEmpty else { return absent }
+        try LocalFileTree.walk(root) { parent, name, info, _ in
+            if let matches = candidatesByID[LocalFileObjectID(info)] { absent.subtract(matches) }
+            guard !absent.isEmpty, info.st_size >= 0, hasUnknownSize || sizes.contains(UInt64(info.st_size)) else { return }
+            try Task.checkCancellation()
+            let fd = openat(parent, name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
+            guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            defer { try? handle.close() }
+            let identity = LocalFileIdentity(info)
+            var current = stat()
+            guard fstat(fd, &current) == 0, current.st_mode & S_IFMT == S_IFREG,
+                  identity.matches(LocalFileIdentity(current), isDirectory: false) else { throw deletionChanged() }
+            let hash = try Self.fileHash(handle, checkingCancellation: true)
+            guard fstat(fd, &current) == 0, identity.matches(LocalFileIdentity(current), isDirectory: false) else {
+                throw deletionChanged()
+            }
+            if let matches = candidatesByHash[hash] { absent.subtract(matches) }
+        }
+        return absent
+    }
+
+    private func invalidArchiveIDs(in records: [BackupRecord]) throws -> Set<UUID> {
+        let dir = LocalFileTree.openReadOnly(backupDirectory, flags: O_DIRECTORY)
+        guard dir >= 0 else { throw LocalFileTree.posixError() }
+        defer { close(dir) }
+        var invalid = Set<UUID>()
+        for row in records {
+            let name = row.backupURL.lastPathComponent
+            let fd = openat(dir, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+            guard fd >= 0 else {
+                if errno == ENOENT { invalid.insert(row.id); continue }
+                throw LocalFileTree.posixError()
+            }
+            let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            defer { try? handle.close() }
+            var info = stat()
+            guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { throw invalidUndoRecord() }
+            if try Self.fileHash(handle, checkingCancellation: true) != row.backupHash { invalid.insert(row.id) }
+        }
+        return invalid
+    }
+
+    private func collectBackupFiles(keeping: Set<String>) throws {
+        try sweepDirectory(backupDirectory, root: storageDirectory) { name, _ in !keeping.contains(name) }
+    }
+
+    private func removeRestoredArchive(_ backup: BackupRecord) throws {
+        try sweepDirectory(backupDirectory, root: storageDirectory) { name, _ in name == backup.backupURL.lastPathComponent }
     }
 
     // Update only the requested row. Preserve even unreadable rows on the next save or undo.
@@ -1659,21 +1942,13 @@ actor AudioFileStore {
     }
 
     private func decodeLibrary(_ data: Data) throws -> AudioLibrary {
-        let decoder = JSONDecoder()
-        if !LibraryIndex.hasDirectory(data) {
-            var storedCovers = Set<String>()
-            decoder.userInfo[ArtworkReference.migrateKey] = { (artwork: AudioArtwork) throws -> ArtworkReference in
-                try self.storeArtwork(artwork, verified: &storedCovers)
-            }
-        }
-        if LibraryIndex.isArray(data) {
-            return AudioLibrary(documents: try decoder.decode([AudioDocument].self, from: data), folders: [])
-        }
-        return try decoder.decode(AudioLibrary.self, from: data)
+        try LibraryIndex.validateVersion(data)
+        return try JSONDecoder().decode(AudioLibrary.self, from: data)
     }
 
     private func writeLibrary(_ library: AudioLibrary) throws {
         _ = try validatedOwnedURL(documentsURL, root: storageDirectory)
+        if let existing = try indexData() { try LibraryIndex.validateVersion(existing) }
         try LibraryIndex.encode(library).write(to: documentsURL, options: .atomic)
         try synchronizeFile(documentsURL)
         // Make the index rename durable before collecting blobs referenced by
@@ -1705,8 +1980,7 @@ actor AudioFileStore {
             }
         }
         try synchronizeDirectory(artworkDirectory)
-        // Verify the bytes before allowing an index (especially a legacy migration)
-        // to depend on them. Checking once per distinct image suffices for a batch.
+        // Verify each distinct cover once before the index can refer to it.
         _ = try readArtwork(ref)
         verified.insert(ref.digest)
         return ref
@@ -1728,7 +2002,7 @@ actor AudioFileStore {
     // Run only after a complete, durable snapshot and outside in-flight import
     // or recognition work. Backup packages carry their own original metadata.
     func collectUnusedArtworkFromDisk() {
-        guard let data = try? indexData(), LibraryIndex.hasDirectory(data),
+        guard let data = try? indexData(),
               let library = try? decodeLibrary(data) else { return }
         collectUnusedArtwork(in: library)
     }
@@ -1817,5 +2091,78 @@ actor AudioFileStore {
         var hasher = SHA256()
         try handle.streamAudioBytes(checkingCancellation: checkingCancellation) { hasher.update(data: $0) }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+struct StorageUsage: Equatable, Sendable {
+    var music: Int64?
+    var otherVisibleFiles: Int64?
+    var undo: Int64?
+    var artwork: Int64?
+    var recentlyDeleted: Int64?
+}
+
+extension AudioFileStore {
+    /// A missing directory is empty. An unreadable directory is unknown.
+    /// Each category is measured independently so a protected trash directory
+    /// never prevents browsing or measuring the rest of Documents.
+    func storageUsage() -> StorageUsage {
+        var usage = StorageUsage()
+        if let root = try? validatedLibraryURL(libraryDirectory) {
+            let fd = LocalFileTree.openReadOnly(root, flags: O_DIRECTORY)
+            if fd >= 0 {
+                defer { close(fd) }
+                usage.recentlyDeleted = try? Self.directoryBytes(".Trash", in: fd)
+                var music: Int64 = 0
+                var other: Int64 = 0
+                do {
+                    try LocalFileTree.walk(fd, includeHidden: false) { _, name, info, _ in
+                        if AudioFormats.supports((name as NSString).pathExtension) { music += info.st_size }
+                        else { other += info.st_size }
+                    }
+                    usage.music = music
+                    usage.otherVisibleFiles = other
+                } catch { /* Leave unavailable categories unset. */ }
+            }
+        }
+        if let root = try? validatedOwnedURL(storageDirectory, root: storageDirectory) {
+            let fd = LocalFileTree.openReadOnly(root, flags: O_DIRECTORY)
+            if fd >= 0 {
+                defer { close(fd) }
+                usage.artwork = try? Self.directoryBytes("Artworks", in: fd)
+                usage.undo = try? Self.directoryBytes("Backups", in: fd) + Self.regularBytes("backups.json", in: fd)
+            }
+        }
+        return usage
+    }
+
+    func recentlyDeletedBytes() -> Int64? {
+        guard let root = try? validatedLibraryURL(libraryDirectory) else { return nil }
+        let fd = LocalFileTree.openReadOnly(root, flags: O_DIRECTORY)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        return try? Self.directoryBytes(".Trash", in: fd)
+    }
+
+    private static func directoryBytes(_ name: String, in parent: Int32) throws -> Int64 {
+        let fd = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else {
+            if errno == ENOENT { return 0 }
+            throw LocalFileTree.posixError()
+        }
+        defer { close(fd) }
+        var bytes: Int64 = 0
+        try LocalFileTree.walk(fd) { _, _, info, _ in bytes += info.st_size }
+        return bytes
+    }
+
+    private static func regularBytes(_ name: String, in parent: Int32) throws -> Int64 {
+        var info = stat()
+        guard fstatat(parent, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else {
+            if errno == ENOENT { return 0 }
+            throw LocalFileTree.posixError()
+        }
+        guard info.st_mode & S_IFMT == S_IFREG else { throw POSIXError(.EINVAL) }
+        return info.st_size
     }
 }

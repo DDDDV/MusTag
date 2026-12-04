@@ -261,7 +261,7 @@ final class LibraryFlowTests: XCTestCase {
 
     func testImportMergeUsesEarliestMatchAndReplacesStaleAliasesWithinBatch() {
         func document(_ name: String, source: URL? = nil) -> AudioDocument {
-            AudioDocument(url: root.appendingPathComponent(name), bookmark: nil,
+            AudioDocument(url: root.appendingPathComponent(name),
                           original: .empty, draft: .empty, duration: 1, error: nil, sourceURL: source)
         }
         let source = root.appendingPathComponent("external.mp3")
@@ -286,7 +286,7 @@ final class LibraryFlowTests: XCTestCase {
 
     func testImportMergeRetainsOtherDocumentsSharingAnOldAlias() {
         let url = root.appendingPathComponent("shared.mp3")
-        let first = AudioDocument(url: url, bookmark: nil, original: .empty, draft: .empty, duration: 1, error: nil)
+        let first = AudioDocument(url: url, original: .empty, draft: .empty, duration: 1, error: nil)
         var second = first
         second.id = UUID()
         var moved = first
@@ -307,7 +307,7 @@ final class LibraryFlowTests: XCTestCase {
     func testImportMergeRebasesDraftAndRetainsCoverAttributionAndFolderMembership() {
         let cover = AudioArtwork(data: Data([1, 2, 3]), mimeType: "image/jpeg")
         let attribution = ShazamAttribution(title: "Recognized title", artist: "Recognized artist")
-        var existing = AudioDocument(url: root.appendingPathComponent("song.mp3"), bookmark: nil,
+        var existing = AudioDocument(url: root.appendingPathComponent("song.mp3"),
                                      original: AudioTags(title: "Original", artist: "Original artist"),
                                      draft: AudioTags(title: "My pending title", artist: "Original artist"),
                                      duration: 1, error: nil, sourceHash: "same",
@@ -347,7 +347,7 @@ final class LibraryFlowTests: XCTestCase {
 
     func testScrapeStatusDecodesLegacyDocumentsAndExplicitFailureOverridesAttribution() throws {
         let attribution = ShazamAttribution(title: "Recognized title", artist: "Recognized artist")
-        var document = AudioDocument(url: root.appendingPathComponent("song.mp3"), bookmark: nil,
+        var document = AudioDocument(url: root.appendingPathComponent("song.mp3"),
                                      original: AudioTags(title: "Existing title", artist: "Existing artist"),
                                      draft: AudioTags(title: "Existing title", artist: "Existing artist"),
                                      duration: 1, error: nil)
@@ -376,7 +376,7 @@ final class LibraryFlowTests: XCTestCase {
         let tags = AudioTags(title: "Title", artist: "Artist", album: "Album", albumArtist: "Album artist",
                              year: "2024", trackNumber: "3", discNumber: "1", genre: "Pop")
         let cover = AudioArtwork(data: Data([1, 2, 3]), mimeType: "image/jpeg")
-        var document = AudioDocument(url: root.appendingPathComponent("complete.mp3"), bookmark: nil,
+        var document = AudioDocument(url: root.appendingPathComponent("complete.mp3"),
                                      original: tags, draft: tags, duration: 1, error: nil,
                                      originalArtwork: ArtworkReference(cover), draftArtwork: ArtworkReference(cover))
         XCTAssertTrue(document.hasCompleteMetadata)
@@ -394,12 +394,9 @@ final class LibraryFlowTests: XCTestCase {
         }
         document.draft = tags
         document.draftScrapeStatus = nil
-        for version in [1, nil] as [Int?] {
-            document.artworkVersion = version
-            document.draftArtwork = nil
-            XCTAssertFalse(document.hasCompleteMetadata, "A missing or unknown cover does not establish completeness")
-            XCTAssertFalse(document.isScrapedOrComplete)
-        }
+        document.draftArtwork = nil
+        XCTAssertFalse(document.hasCompleteMetadata)
+        XCTAssertFalse(document.isScrapedOrComplete)
         document.draftArtwork = ArtworkReference(AudioArtwork(data: Data(), mimeType: "image/jpeg"))
         XCTAssertFalse(document.hasCompleteMetadata, "An empty artwork payload is not a cover")
 
@@ -450,7 +447,7 @@ final class LibraryFlowTests: XCTestCase {
     }
 
     func testImportMergeRetainsScrapeStateForUnchangedFilesAndRebasedDrafts() {
-        var existing = AudioDocument(url: root.appendingPathComponent("song.mp3"), bookmark: nil,
+        var existing = AudioDocument(url: root.appendingPathComponent("song.mp3"),
                                      original: AudioTags(title: "Original"), draft: AudioTags(title: "Original"),
                                      duration: 1, error: nil, sourceHash: "original",
                                      originalScrapeStatus: .matched, draftScrapeStatus: .failed)
@@ -721,41 +718,6 @@ final class LibraryFlowTests: XCTestCase {
     }
 
     @MainActor
-    func testReimportAfterFailedLegacyMigrationKeepsOneDocumentAndItsDraft() async throws {
-        let album = try directory("Legacy Album")
-        let source = try audio("Legacy Song", in: album)
-        let bytes = try Data(contentsOf: source)
-        let snapshot = try NativeMetadataCodec().read(from: source)
-        let folder = AudioFolder(url: album)
-        var legacy = AudioDocument(url: source, bookmark: nil, original: snapshot.tags, draft: snapshot.tags,
-                                   duration: snapshot.duration, error: nil, sourceHash: try AudioFileStore.fileHash(source),
-                                   originalArtwork: snapshot.artwork.map(ArtworkReference.init), draftArtwork: snapshot.artwork.map(ArtworkReference.init),
-                                   importFolderIDs: [folder.id])
-        legacy.draft.title = "Keep my pending draft"
-        let store = AudioFileStore(codec: NativeMetadataCodec(), storageDirectory: root.appendingPathComponent("State"))
-        try await store.persistLibrary(AudioLibrary(documents: [legacy], folders: [folder]))
-        try FileManager.default.removeItem(at: source)
-        let model = await loadedModel()
-        XCTAssertNotNil(model.documents.first?.error)
-        try bytes.write(to: source)
-
-        model.importFiles([album])
-        try await waitUntilIdle(model)
-
-        XCTAssertEqual(model.documents.count, 1)
-        XCTAssertEqual(model.folders.count, 1)
-        let recovered = try XCTUnwrap(model.documents.first)
-        XCTAssertEqual(recovered.id, legacy.id)
-        XCTAssertEqual(recovered.draft, legacy.draft)
-        XCTAssertEqual(recovered.importFolderIDs, legacy.importFolderIDs)
-        XCTAssertNotEqual(recovered.url, source)
-        XCTAssertNil(recovered.error)
-        let relaunched = await loadedModel()
-        XCTAssertEqual(relaunched.documents.first?.draft, legacy.draft)
-        XCTAssertEqual(relaunched.documents.count, 1)
-    }
-
-    @MainActor
     func testColdStartReconcilesMissingSongAndPreservesUndoHistory() async throws {
         let state = root.appendingPathComponent("State")
         let store = AudioFileStore(codec: NativeMetadataCodec(), storageDirectory: state)
@@ -911,6 +873,24 @@ final class LibraryFlowTests: XCTestCase {
     }
 
     @MainActor
+    func testListDeletionRefusesChangedAudioAndShowsReimportHint() async throws {
+        let model = await loadedModel()
+        let source = try audio("Safety", in: root)
+        model.importFiles([source])
+        try await waitUntilIdle(model)
+        let doc = try XCTUnwrap(model.documents.first)
+        let replaced = Data("Edited outside the app".utf8)
+        try replaced.write(to: doc.url, options: .atomic)
+        model.prepareDeletion(documentIDs: [doc.id])
+        try await waitUntilIdle(model)
+        XCTAssertNil(model.deletionPlan)
+        XCTAssertEqual(model.notice, L10n.text(
+            "The item on disk no longer matches the library entry. Reimport it to review the current file before deleting.",
+            "磁盘项目与资料库记录不一致。请重新导入并核对当前文件后再删除。"))
+        XCTAssertEqual(try Data(contentsOf: doc.url), replaced)
+    }
+
+    @MainActor
     func testBatchLocalDeletionRemovesSelectedFilesAndPreservesOtherPendingDraft() async throws {
         let first = try audio("First", in: root)
         let second = try audio("Second", in: root)
@@ -1043,7 +1023,7 @@ final class LibraryFlowTests: XCTestCase {
     }
 
     @MainActor
-    func testDeletingSavedSongRetainsBackupAndMarksItsAudioMissing() async throws {
+    func testDeletingSavedSongReclaimsHistoryAndItsArchive() async throws {
         let source = try audio("Saved song", in: root)
         let model = await loadedModel()
         model.importFiles([source])
@@ -1062,12 +1042,12 @@ final class LibraryFlowTests: XCTestCase {
         try await waitUntilIdle(model)
 
         XCTAssertTrue(model.documents.isEmpty)
-        XCTAssertEqual(model.backupRecords.map(\.id), [backup.id])
-        XCTAssertTrue(model.missingBackupAudioIDs.contains(backup.id))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: backup.backupURL.path))
+        XCTAssertTrue(model.backupRecords.isEmpty)
+        XCTAssertTrue(model.missingBackupAudioIDs.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: backup.backupURL.path))
         let reloaded = await loadedModel()
-        XCTAssertEqual(reloaded.backupRecords.map(\.id), [backup.id])
-        XCTAssertTrue(reloaded.missingBackupAudioIDs.contains(backup.id))
+        XCTAssertTrue(reloaded.backupRecords.isEmpty)
+        XCTAssertTrue(reloaded.missingBackupAudioIDs.isEmpty)
         XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
     }
 

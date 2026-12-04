@@ -352,6 +352,36 @@ final class ConnectionDownloadTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: outside), original)
     }
 
+    func testDownloadManifestCannotRedirectACommitIntoRecentlyDeleted() async throws {
+        let manager = FileManager.default
+        let bytes = try Data(contentsOf: fixture())
+        let repo = repository()
+        let connection = connection()
+        let album = folder("Album")
+        let song = RemoteFile(id: "/song", name: "Song.mp3", isDirectory: false)
+        _ = try await repo.accept(stage(bytes), connection: connection, file: song, topFolder: album)
+        let trash = library.appendingPathComponent(".Trash")
+        try manager.createDirectory(at: trash, withIntermediateDirectories: true)
+        let kept = trash.appendingPathComponent("Song.mp3")
+        try bytes.write(to: kept)
+        let url = state.appendingPathComponent(DownloadManifest.filename)
+        var manifest = try JSONDecoder().decode(DownloadManifest.self, from: Data(contentsOf: url))
+        manifest.files = manifest.files.mapValues { _ in ".Trash/Song.mp3" }
+        manifest.directories = manifest.directories.mapValues { _ in ".Trash" }
+        try JSONEncoder().encode(manifest).write(to: url)
+        let existing = try await repo.existingFile(connection: connection, file: song)
+        XCTAssertNil(existing)
+        let other = RemoteFile(id: "/other", name: "Other.mp3", isDirectory: false)
+        let incoming = try stage(bytes)
+        do {
+            _ = try await repo.accept(incoming, connection: connection, file: other, topFolder: album)
+            XCTFail("A persisted directory must not route a download into the system trash")
+        } catch { }
+        XCTAssertTrue(manager.fileExists(atPath: incoming.path))
+        XCTAssertEqual(try manager.contentsOfDirectory(atPath: trash.path), ["Song.mp3"])
+        XCTAssertEqual(try Data(contentsOf: kept), bytes)
+    }
+
     func testSymlinkedStagingFileIsRejectedWithoutChangingTarget() async throws {
         let original = try Data(contentsOf: fixture())
         let outside = root.appendingPathComponent("Source.mp3")

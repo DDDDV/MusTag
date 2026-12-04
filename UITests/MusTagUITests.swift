@@ -1049,6 +1049,46 @@ final class MusTagUITests: XCTestCase {
     }
 
     #if targetEnvironment(simulator)
+    func testStorageOverviewConfirmsHistoryCleanupAndKeepsRecentlyDeletedFiles() throws {
+        let id = UUID().uuidString
+        let temporary = FileManager.default.temporaryDirectory
+        let state = temporary.appendingPathComponent("MusTagUITests-" + id, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: state) }
+        let trash = state.appendingPathComponent("Music/.Trash", isDirectory: true)
+        try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
+        let specimen = trash.appendingPathComponent("recoverable.mp3")
+        let bytes = Data(repeating: 9, count: 100_000)
+        try bytes.write(to: specimen)
+        app.terminate()
+        app.launchEnvironment["MUSTAG_UI_TEST_LIBRARY_ID"] = id
+        app.launchEnvironment["MUSTAG_UI_TEST_TEMP_DIRECTORY"] = temporary.path
+        app.launchArguments += ["--ui-testing-with-audio", "--ui-testing-backup-history"]
+        app.launch()
+        app.tabBars.buttons["Connections"].tap()
+        app.buttons["connectionLocalFolderButton"].tap()
+        let hint = app.descendants(matching: .any).matching(identifier: "recentlyDeletedNotice").firstMatch
+        XCTAssertTrue(hint.waitForExistence(timeout: 10))
+
+        app.tabBars.buttons["Settings"].tap()
+        let storage = app.buttons["storageSettingsButton"]
+        for _ in 0..<4 where !storage.isHittable { app.swipeUp() }
+        storage.tap()
+        XCTAssertTrue(hint.waitForExistence(timeout: 10))
+        let clear = app.buttons["clearAllUndoButton"]
+        for _ in 0..<4 where !clear.isHittable { app.swipeUp() }
+        clear.tap()
+        app.alerts.buttons["Cancel"].tap()
+        let backups = state.appendingPathComponent("Backups")
+        XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: backups.path).isEmpty)
+        clear.tap()
+        app.alerts.buttons["Clear history"].tap()
+        app.navigationBars.buttons.firstMatch.tap()
+        app.buttons["backupHistoryButton"].tap()
+        XCTAssertTrue(app.staticTexts["No saved changes yet"].waitForExistence(timeout: 10))
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: backups.path).isEmpty)
+        XCTAssertEqual(try Data(contentsOf: specimen), bytes)
+    }
+
     func testForegroundExternalDeletionUpdatesReviewAndClosesMissingFolderAndEditor() throws {
         let id = UUID().uuidString
         let temporary = FileManager.default.temporaryDirectory
@@ -1802,7 +1842,7 @@ final class MusTagUITests: XCTestCase {
         assertNoBackupExportOrTypeLabels()
     }
 
-    func testMissingAudioDisablesUndoInChineseDarkMode() {
+    func testPermanentDeletionRemovesUndoHistoryInChineseDarkMode() {
         let appearance = XCUIDevice.shared.appearance
         XCUIDevice.shared.appearance = .dark
         defer { XCUIDevice.shared.appearance = appearance }
@@ -1823,17 +1863,10 @@ final class MusTagUITests: XCTestCase {
         let history = app.buttons["backupHistoryButton"]
         reveal(history)
         history.tap()
-        let missing = app.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH 'backupAudioMissing_'")).firstMatch
-        reveal(missing)
-        XCTAssertTrue(app.frame.contains(missing.frame))
-        let restore = app.buttons["恢复原文件"]
-        XCTAssertTrue(restore.exists)
-        XCTAssertFalse(restore.isEnabled)
+        XCTAssertTrue(app.staticTexts["尚无已保存的修改"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["恢复原文件"].exists)
         assertNoBackupExportOrTypeLabels()
-        capture("undo-missing-audio-zh-dark")
-        let restored = app.staticTexts["已恢复"]
-        reveal(restored)
-        XCTAssertTrue(app.frame.contains(restored.frame))
+        capture("undo-empty-after-permanent-deletion-zh-dark")
     }
 
     private func assertNoBackupExportOrTypeLabels(file: StaticString = #filePath, line: UInt = #line) {

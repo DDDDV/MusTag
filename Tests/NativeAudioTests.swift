@@ -506,16 +506,7 @@ final class NativeAudioTests: XCTestCase {
     }
 
     func testLargeOggCoverRepaginatesAndRestoresOriginalHeaders() throws {
-        var seed: UInt32 = 224
-        let pixels = Data((0..<(256 * 256 * 4)).map { _ -> UInt8 in
-            seed = seed &* 1664525 &+ 1013904223
-            return UInt8(seed >> 24)
-        })
-        let provider = try XCTUnwrap(CGDataProvider(data: pixels as CFData))
-        let image = try XCTUnwrap(CGImage(width: 256, height: 256, bitsPerComponent: 8, bitsPerPixel: 32,
-            bytesPerRow: 1024, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
-            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent))
-        let art = AudioArtwork(data: try XCTUnwrap(UIImage(cgImage: image).pngData()), mimeType: "image/png")
+        let art = try noisyArtwork(side: 256)
         XCTAssertGreaterThan(art.data.count, 130_050)
         for ext in ["ogg", "opus"] {
             let file = try audioCopy(ext)
@@ -698,57 +689,38 @@ final class NativeAudioTests: XCTestCase {
         XCTAssertEqual(snapshot.artwork, cover)
         let hash = try AudioFileStore.fileHash(source)
         let index = state.appendingPathComponent("documents.json")
-        let encoder = JSONEncoder()
-        let embedded = try JSONSerialization.jsonObject(with: encoder.encode(cover))
-        let alternate = try JSONSerialization.jsonObject(with: encoder.encode(replacement))
-        let folders = try encoder.encode([folder])
-        try (Data("{\"folders\":".utf8) + folders + Data(",\"documents\":[".utf8)).write(to: index)
-        let output = try FileHandle(forWritingTo: index)
-        try output.seekToEnd()
+        let originalRef = try await store.storeArtwork(cover)
+        let replacementRef = try await store.storeArtwork(replacement)
         let attribution = ShazamAttribution(title: "Matched", artist: "Artist")
-        for i in 0..<600 {
-            try autoreleasepool {
-                let name = "Track-\(i).mp3"
-                let url = folder.url.appendingPathComponent(name)
-                try FileManager.default.copyItem(at: source, to: url)
-                var doc = AudioDocument(url: url, bookmark: nil, original: snapshot.tags, draft: snapshot.tags,
-                                        duration: snapshot.duration, sourceHash: hash, importFolderIDs: [folder.id],
-                                        libraryRelativePath: "Album/" + name)
-                if i == 0 {
-                    doc.draft.title = "Pending"
-                    doc.draftScrapeStatus = .matched
-                    doc.draftShazamAttribution = attribution
-                }
-                var row = try XCTUnwrap(JSONSerialization.jsonObject(with: encoder.encode(doc)) as? [String: Any])
-                row["originalArtwork"] = embedded
-                row["draftArtwork"] = i == 0 ? alternate : embedded
-                if i > 0 { try output.write(contentsOf: Data(",".utf8)) }
-                try output.write(contentsOf: JSONSerialization.data(withJSONObject: row))
+        let documents = try (0..<600).map { i in
+            let name = "Track-\(i).mp3"
+            let url = folder.url.appendingPathComponent(name)
+            try FileManager.default.copyItem(at: source, to: url)
+            var doc = AudioDocument(url: url, original: snapshot.tags, draft: snapshot.tags,
+                                    duration: snapshot.duration, sourceHash: hash,
+                                    originalArtwork: originalRef, draftArtwork: i == 0 ? replacementRef : originalRef,
+                                    importFolderIDs: [folder.id], libraryRelativePath: "Album/" + name)
+            if i == 0 {
+                doc.draft.title = "Pending"
+                doc.draftScrapeStatus = .matched
+                doc.draftShazamAttribution = attribution
             }
+            return doc
         }
-        try output.write(contentsOf: Data("]}".utf8))
-        try output.close()
+        try await store.persistLibrary(AudioLibrary(documents: documents, folders: [folder]))
         func attributes() throws -> [FileAttributeKey: Any] {
             try FileManager.default.attributesOfItem(atPath: index.path)
         }
-        let size = try XCTUnwrap(attributes()[.size] as? Int)
-        let legacyStart = ContinuousClock.now
-        let legacy = try await store.startupSnapshot()
-        let legacyDirectoryTime = legacyStart.duration(to: .now)
-        XCTAssertEqual(legacy.directory?.folders, [folder])
-        XCTAssertEqual(legacy.directory?.counts[folder.id], LibraryCounts(files: 600, changes: 1))
-        let migrateStart = ContinuousClock.now
-        let library = try await store.loadLibrary(from: legacy)
-        let migrationTime = migrateStart.duration(to: .now)
-        let originalRef = ArtworkReference(cover)
-        let replacementRef = ArtworkReference(replacement)
+        let initial = try await store.startupSnapshot()
+        XCTAssertEqual(initial.directory?.folders, [folder])
+        XCTAssertEqual(initial.directory?.counts[folder.id], LibraryCounts(files: 600, changes: 1))
+        let library = try await store.loadLibrary(from: initial)
         XCTAssertEqual(library.documents.count, 600)
         XCTAssertEqual(Set(library.documents.map(\.id)).count, 600)
         for (i, document) in library.documents.enumerated() {
             XCTAssertEqual(document.originalArtwork, originalRef)
             XCTAssertEqual(document.draftArtwork, i == 0 ? replacementRef : originalRef)
             XCTAssertEqual(document.importFolderIDs, [folder.id])
-            XCTAssertNil(document.bookmark)
             XCTAssertEqual(document.draft.title, i == 0 ? "Pending" : document.original.title)
             XCTAssertEqual(document.draftScrapeStatus, i == 0 ? .matched : nil)
             XCTAssertEqual(document.draftShazamAttribution, i == 0 ? attribution : nil)
@@ -762,7 +734,6 @@ final class NativeAudioTests: XCTestCase {
         XCTAssertEqual(storedDraft, replacement)
 
         let bytes = try Data(contentsOf: index)
-        XCTAssertLessThan(bytes.count, size / 50)
         XCTAssertLessThan(bytes.count, 1_000_000)
         let previous = try attributes()
         let cold = AudioFileStore(codec: codec, storageDirectory: state)
@@ -771,7 +742,7 @@ final class NativeAudioTests: XCTestCase {
         let directoryTime = start.duration(to: .now)
         let loaded = try await cold.loadLibrary(from: startup)
         let coldTime = start.duration(to: .now)
-        print("600 covered MP3s: legacy=\(size) bytes, legacy directory=\(legacyDirectoryTime), migration=\(migrationTime), index=\(bytes.count) bytes, directory=\(directoryTime), directory+details=\(coldTime)")
+        print("600 covered MP3s: index=\(bytes.count) bytes, directory=\(directoryTime), directory+details=\(coldTime)")
         XCTAssertLessThan(coldTime, .milliseconds(200))
         XCTAssertEqual(loaded.documents.map(\.id), library.documents.map(\.id))
         let model = await AppModel(fileStore: cold)
@@ -794,11 +765,9 @@ final class NativeAudioTests: XCTestCase {
         await model.persistNow()
         let draft = await model.document(first.id)
         let (saved, backup) = try await cold.save(XCTUnwrap(draft))
-        XCTAssertNil(saved.bookmark)
         XCTAssertEqual(try codec.read(from: saved.url).artwork, replacement)
         XCTAssertEqual(saved.original, edited)
         let restored = try await cold.restore(backup)
-        XCTAssertNil(restored.bookmark)
         XCTAssertEqual(try AudioFileStore.fileHash(restored.url), hash)
         XCTAssertEqual(restored.importFolderIDs, [folder.id])
         XCTAssertEqual(restored.draftArtwork, originalRef)
@@ -814,7 +783,7 @@ final class NativeAudioTests: XCTestCase {
         XCTAssertTrue(empty.library.documents.isEmpty)
         XCTAssertTrue(empty.library.folders.isEmpty)
         XCTAssertTrue(try blobs().isEmpty)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: backup.backupURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: backup.backupURL.path))
         XCTAssertEqual(try AudioFileStore.fileHash(source), hash)
     }
 
@@ -865,6 +834,71 @@ final class NativeAudioTests: XCTestCase {
             let audio = current.subdata(in: Int(range.offset)..<Int(range.offset + range.length))
             XCTAssertNil(data.range(of: audio), "The persisted archive must omit the encoded audio", file: file, line: line)
         }
+    }
+
+    func testLargeCoverRenameCycleCanUndoAfterHistoryCleanupAndReclaimAllBytes() async throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? manager.removeItem(at: root) }
+        let state = root.appendingPathComponent("State")
+        let store = AudioFileStore(codec: NativeMetadataCodec(), storageDirectory: state)
+        let source = try audioCopy("mp3")
+        defer { try? manager.removeItem(at: source) }
+        let cover = try noisyArtwork(side: 640)
+        XCTAssertGreaterThan(cover.data.count, 1_000_000)
+        try NativeMetadataCodec().writeArtwork(cover, to: source)
+        let original = try Data(contentsOf: source)
+        let imported = try await store.importFiles(from: [source])
+        var doc = try XCTUnwrap(imported.documents.first)
+        try await store.persistDocuments([doc])
+        let originalName = doc.url.deletingPathExtension().lastPathComponent
+        var saves: [BackupRecord] = []
+        for name in ["First", "Second", originalName] {
+            doc.draft.title = name
+            let (saved, backup) = try await store.save(doc, policy: .title)
+            doc = saved
+            saves.append(backup)
+            XCTAssertGreaterThan(try Data(contentsOf: backup.backupURL).count, 1_000_000)
+        }
+        try await store.persistDocuments([])  // Remove from list without deleting the audio.
+        for index in saves.indices.reversed() {
+            try await store.cleanBackupHistory()
+            let pending = try await store.backups()
+            XCTAssertEqual(Set(pending.map(\.id)), Set(saves[...index].map(\.id)))
+            doc = try await store.restore(saves[index])
+            XCTAssertFalse(manager.fileExists(atPath: saves[index].backupURL.path))
+        }
+        XCTAssertEqual(try Data(contentsOf: doc.url), original)
+        let plan = try await store.prepareDeletion(urls: [doc.url])
+        let result = try await store.deleteLocalFiles(plan)
+        XCTAssertTrue(result.failures.isEmpty)
+        XCTAssertTrue(result.library.documents.isEmpty)
+        let orphan = state.appendingPathComponent("Backups/" + UUID().uuidString + ".mp3")
+        try original.write(to: orphan)
+        _ = try await store.reconcileExternalRemovals(in: result.library)
+        let history = try await store.backups()
+        XCTAssertTrue(history.isEmpty)
+        for directory in ["Artworks", "Backups", "Staging", "Music"] {
+            XCTAssertEqual(try manager.contentsOfDirectory(atPath: state.appendingPathComponent(directory).path), [])
+        }
+        let files = try manager.contentsOfDirectory(at: state, includingPropertiesForKeys: nil)
+        var bytes = 0
+        for file in files where file.pathExtension == "json" { bytes += try Data(contentsOf: file).count }
+        XCTAssertLessThan(bytes, 1024)
+        XCTAssertEqual(try Data(contentsOf: source), original)
+    }
+
+    private func noisyArtwork(side: Int) throws -> AudioArtwork {
+        var seed: UInt32 = 224
+        let pixels = Data((0..<(side * side * 4)).map { _ -> UInt8 in
+            seed = seed &* 1664525 &+ 1013904223
+            return UInt8(seed >> 24)
+        })
+        let provider = try XCTUnwrap(CGDataProvider(data: pixels as CFData))
+        let image = try XCTUnwrap(CGImage(width: side, height: side, bitsPerComponent: 8, bitsPerPixel: 32,
+            bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+        return AudioArtwork(data: try XCTUnwrap(UIImage(cgImage: image).pngData()), mimeType: "image/png")
     }
 
     private func artwork(color: UIColor, jpeg: Bool) throws -> AudioArtwork {

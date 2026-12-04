@@ -31,7 +31,6 @@ final class ReviewFlowTests: XCTestCase {
 
         let addedOnly = AudioDocument(
             url: root.appendingPathComponent("Added.m4a"),
-            bookmark: nil,
             original: AudioTags(title: "Song A"),
             draft: AudioTags(title: "Song A", artist: "Artist A", year: "2024"),
             duration: 120,
@@ -41,7 +40,6 @@ final class ReviewFlowTests: XCTestCase {
         )
         let overwritten = AudioDocument(
             url: root.appendingPathComponent("Overwritten.flac"),
-            bookmark: nil,
             original: AudioTags(title: "Old Title", artist: "Old Artist", genre: "Rock"),
             draft: AudioTags(title: "New Title", artist: "Old Artist", genre: ""),
             duration: 180,
@@ -51,7 +49,6 @@ final class ReviewFlowTests: XCTestCase {
         )
         let unchanged = AudioDocument(
             url: root.appendingPathComponent("Unchanged.mp3"),
-            bookmark: nil,
             original: AudioTags(title: "Same"),
             draft: AudioTags(title: "Same"),
             duration: 90,
@@ -59,7 +56,6 @@ final class ReviewFlowTests: XCTestCase {
         )
         let outOfScope = AudioDocument(
             url: root.appendingPathComponent("OutOfScope.m4a"),
-            bookmark: nil,
             original: AudioTags(title: "Before"),
             draft: AudioTags(title: "After"),
             duration: 60,
@@ -147,7 +143,6 @@ final class ReviewFlowTests: XCTestCase {
             )
             documents.append(AudioDocument(
                 url: root.appendingPathComponent("Track-\(index).m4a"),
-                bookmark: nil,
                 original: original,
                 draft: draft,
                 duration: 210,

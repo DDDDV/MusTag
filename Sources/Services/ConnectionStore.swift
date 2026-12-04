@@ -71,6 +71,7 @@ enum ConnectionPasswordStore {
 
 @MainActor
 final class ConnectionStore: ObservableObject {
+    nonisolated static let filename = "connections.json"
     @Published private(set) var connections: [RemoteConnection] = []
     @Published var error: String?
     private let fileURL: URL
@@ -84,9 +85,8 @@ final class ConnectionStore: ObservableObject {
             directory = FileManager.default.temporaryDirectory.appendingPathComponent("ConnectionTests-" + id.uuidString)
         }
         #endif
-        let root = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("MusTag", isDirectory: true)
-        fileURL = root.appendingPathComponent("connections.json")
+        let root = directory ?? AudioFileStore.defaultStorageDirectory
+        fileURL = root.appendingPathComponent(Self.filename)
         do {
             if FileManager.default.fileExists(atPath: fileURL.path) {
                 connections = try JSONDecoder().decode([RemoteConnection].self, from: Data(contentsOf: fileURL))

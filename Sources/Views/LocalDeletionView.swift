@@ -48,7 +48,7 @@ private struct LocalDeletionConfirmationView: View {
                         Text(L10n.text("Selected folders and all their subfolders and local files will be deleted, including artwork and other non-audio files.", "将删除所选文件夹及其所有子文件夹和本地文件，包括封面等非音频文件。"))
                     }
                     Text(L10n.text("Library entries and unsaved changes will also be removed. Files on your server and original import sources are unaffected.", "同时清除列表记录和未保存的修改。服务器及原导入来源的文件不受影响。"))
-                    Text(L10n.text("Deletion is permanent. Once the local audio file is gone, you can no longer undo its saved edits. To use the file again, download or import it again.", "删除后无法恢复，也无法撤销该音频文件已保存的修改。如需再次使用，请重新下载或导入。"))
+                    Text(L10n.text("This permanently deletes the local files and their unusable undo backups. To use the audio again, download or import it again.", "将永久删除本地文件并清理其失效的撤销备份。如需再次使用音频，请重新下载或导入。"))
                 }
                 .font(.subheadline)
                 Section(L10n.text("Selected items", "所选项目")) {

@@ -16,6 +16,116 @@ final class AudioFileStoreTests: XCTestCase {
         if let root { try? FileManager.default.removeItem(at: root) }
     }
 
+    func testColdSweepDeletesOwnedStagingAndOldDownloadsWithoutFollowingLinksOrRemovingLiveItems() async throws {
+        let fm = FileManager.default
+        let state = root.appendingPathComponent("State")
+        let docs = root.appendingPathComponent("Documents")
+        let tmp = root.appendingPathComponent("tmp")
+        let store = AudioFileStore(codec: NativeMetadataCodec(), storageDirectory: state,
+                                   libraryDirectory: docs, temporaryDirectory: tmp)
+        XCTAssertLessThanOrEqual(try XCTUnwrap(AudioFileStore.processStart), Date())
+        let id = UUID().uuidString
+        func write(_ path: String) throws -> URL {
+            let file = root.appendingPathComponent(path)
+            try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data([42]).write(to: file)
+            return file
+        }
+        let interrupted = try [
+            "State/Staging/\(id)/current.wav", "State/Staging/\(id)/original.wav", "State/Artworks/\(id).tmp",
+            "tmp/MusTag-recognition-\(id)/track.flac", "tmp/NSIRD_MusTag_ab2345/track.mp3",
+            "tmp/CFNetworkDownload_old123.tmp", "tmp/MusTag-download-\(id).aiff", "tmp/MusTag-wifi-\(id).wav",
+            "tmp/MusTag-WebDAV-\(id)", "tmp/.mustag-download-\(id)"
+        ].map(write)
+        let preserved = try [
+            "Documents/owned.wav", "Documents/.Trash/kept.wav", "tmp/other.tmp",
+            "State/injected-fixture.data",
+            "tmp/MusTag-wifi-not-an-id.mp3", "tmp/CFNetworkDownload_user-data.tmp",
+            "tmp/MusTag-download-\(id).txt", "tmp/another/\(id).mp3"
+        ].map(write)
+        try fm.createSymbolicLink(at: state.appendingPathComponent("Staging/\(id)/escape"), withDestinationURL: docs)
+        let foreign = tmp.appendingPathComponent("MusTag-recognition-" + UUID().uuidString)
+        try fm.createSymbolicLink(at: foreign, withDestinationURL: docs)
+        let current = try write("tmp/CFNetworkDownload_new123.tmp")
+        let stillWriting = try write("tmp/NSIRD_MusTag_NEW123/track.mp3")
+        // Simulate a previous launch boundary against fixture dates, including a
+        // download modified by a current SDK request independently of our lease.
+        let cutoff = Date().addingTimeInterval(1)
+        try fm.setAttributes([.modificationDate: cutoff.addingTimeInterval(3)], ofItemAtPath: current.path)
+        try fm.setAttributes([.modificationDate: cutoff.addingTimeInterval(3)], ofItemAtPath: stillWriting.path)
+        var oldFile = stat()
+        XCTAssertEqual(lstat(preserved[0].path, &oldFile), 0)
+        let obsolete = await store.isUnregisteredSupportFile("downloads.json", info: oldFile, predating: cutoff)
+        XCTAssertTrue(obsolete)
+        for reserved in ["documents.json", "backups.json", "imports.json", "connection-downloads.json",
+                         "pending-deletion.json", "connections.json", "CONNECTIONS.JSON"] {
+            let removed = await store.isUnregisteredSupportFile(reserved, info: oldFile, predating: cutoff)
+            XCTAssertFalse(removed, reserved)
+        }
+        var activeFile = stat()
+        XCTAssertEqual(lstat(current.path, &activeFile), 0)
+        let activeWrite = await store.isUnregisteredSupportFile("unknown-atomic-helper", info: activeFile, predating: cutoff)
+        XCTAssertFalse(activeWrite)
+        let live = try LocalLibraryAccess.shared.acquire(docs)
+        do {
+            try await store.sweepInterruptedFiles(holding: live, temporaryFilesPredating: cutoff)
+            XCTFail("A normal transfer lease cannot authorize collection")
+        } catch let error as POSIXError { XCTAssertEqual(error.code, .EBUSY) }
+        XCTAssertTrue(interrupted.allSatisfy { fm.fileExists(atPath: $0.path) })
+        live.release()
+        let exclusive = await LocalLibraryAccess.shared.exclusiveLeaseWhenIdle(docs)
+        defer { exclusive.release() }
+        try await store.sweepInterruptedFiles(holding: exclusive, temporaryFilesPredating: cutoff)
+        XCTAssertTrue(interrupted.allSatisfy { !fm.fileExists(atPath: $0.path) })
+        XCTAssertTrue((preserved + [current, foreign, stillWriting]).allSatisfy { fm.fileExists(atPath: $0.path) })
+        for file in preserved { XCTAssertEqual(try Data(contentsOf: file), Data([42])) }
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: state.appendingPathComponent("Staging").path), [])
+    }
+
+    @MainActor
+    func testStartupSweepWaitsForActiveWriterToReleaseItsLease() async throws {
+        let store = makeStore()
+        _ = try await store.importFiles(from: [])
+        let partial = root.appendingPathComponent("State/Staging/unfinished")
+        try Data([7]).write(to: partial)
+        let writer = try LocalLibraryAccess.shared.acquire(store.libraryDirectory)
+        let model = AppModel(fileStore: store)
+        let loading = Task { await model.load() }
+        await Task.yield()
+        XCTAssertEqual(try Data(contentsOf: partial), Data([7]))
+        writer.release()
+        await loading.value
+        XCTAssertEqual(model.libraryLoadState, .ready)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: partial.path))
+    }
+
+    func testVersionedIndexRejectsUnsupportedAndUnversionedDataWithoutWriting() async throws {
+        let store = makeStore()
+        let song = try fixture()
+        let doc = try await firstDocument(song, store: store)
+        let library = AudioLibrary(documents: [doc], folders: [])
+        try await store.persistLibrary(library)
+        let index = root.appendingPathComponent("State/documents.json")
+        let current = try Data(contentsOf: index)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: current) as? [String: Any])
+        XCTAssertEqual(json["schemaVersion"] as? Int, LibraryIndex.schemaVersion)
+        json["schemaVersion"] = LibraryIndex.schemaVersion + 1
+        let future = try JSONSerialization.data(withJSONObject: json)
+        json.removeValue(forKey: "schemaVersion")
+        let old = try JSONSerialization.data(withJSONObject: json)
+        for unsupported in [future, old, try JSONEncoder().encode([doc])] {
+            try unsupported.write(to: index)
+            do { _ = try await store.startupSnapshot(); XCTFail("Unsupported index exposed its directory") } catch { }
+            do { _ = try await store.loadLibrary(); XCTFail("Unsupported index was read") } catch { }
+            do { try await store.persistLibrary(library); XCTFail("Unsupported index was overwritten") } catch { }
+            XCTAssertEqual(try Data(contentsOf: index), unsupported)
+            XCTAssertEqual(try Data(contentsOf: doc.url), try Data(contentsOf: song))
+        }
+        try current.write(to: index)
+        let reloaded = try await store.loadLibrary()
+        XCTAssertEqual(reloaded.documents.map(\.id), [doc.id])
+    }
+
     func testStartupUsesLexicalPathsAndOperationsRevalidateOwnership() async throws {
         let state = root.appendingPathComponent("State")
         let store = makeStore()
@@ -25,9 +135,8 @@ final class AudioFileStoreTests: XCTestCase {
         var doc = try await firstDocument(song, store: store)
         let owned = doc.url
         doc.url = URL(fileURLWithPath: "/old-container/Music/song.mp3")
-        doc.bookmark = Data([1, 2, 3])
         try await store.persistDocuments([doc])
-        // A migrated library must not consult an unrelated import map.
+        // A current library must not consult an unrelated import map.
         try Data("{broken".utf8).write(to: state.appendingPathComponent("imports.json"))
         let parent = owned.deletingLastPathComponent()
         let moved = root.appendingPathComponent("Outside")
@@ -36,7 +145,6 @@ final class AudioFileStoreTests: XCTestCase {
         let library = try await store.loadLibrary()
         let loaded = try XCTUnwrap(library.documents.first)
         XCTAssertEqual(loaded.url, owned)
-        XCTAssertNil(loaded.bookmark)
         XCTAssertNil(loaded.error, "Startup must not follow or inspect the audio file")
         do {
             _ = try await store.recognitionURL(loaded)
@@ -50,37 +158,6 @@ final class AudioFileStoreTests: XCTestCase {
                 XCTFail("Invalid relative path was accepted")
             } catch { }
         }
-    }
-
-    func testFailedInlineArrayMigrationKeepsIndexAndRetryPreservesDraftOnlyCover() async throws {
-        let store = makeStore()
-        let doc = try await firstDocument(fixture(), store: store)
-        let original = AudioArtwork(data: Data("first cover".utf8), mimeType: "image/png")
-        let draft = AudioArtwork(data: Data("pending cover".utf8), mimeType: "image/jpeg")
-        let index = root.appendingPathComponent("State/documents.json")
-        var row = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(doc)) as? [String: Any])
-        row["originalArtwork"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(original))
-        row["draftArtwork"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(draft))
-        let legacy = try JSONSerialization.data(withJSONObject: [row])
-        try legacy.write(to: index)
-        let covers = root.appendingPathComponent("State/Artworks")
-        try FileManager.default.createDirectory(at: covers, withIntermediateDirectories: true)
-        let conflicting = covers.appendingPathComponent(ArtworkReference(draft).digest)
-        try Data("corrupt blob".utf8).write(to: conflicting)
-        do {
-            _ = try await store.loadLibrary()
-            XCTFail("An unverified cover must never replace the inline bytes in the index")
-        } catch { }
-        XCTAssertEqual(try Data(contentsOf: index), legacy)
-        try FileManager.default.removeItem(at: conflicting)
-        let migrated = try await store.loadLibrary()
-        let loaded = try XCTUnwrap(migrated.documents.first)
-        XCTAssertEqual(loaded.id, doc.id)
-        let recoveredOriginal = try await store.readArtwork(XCTUnwrap(loaded.originalArtwork))
-        let recoveredDraft = try await store.readArtwork(XCTUnwrap(loaded.draftArtwork))
-        XCTAssertEqual(recoveredOriginal, original)
-        XCTAssertEqual(recoveredDraft, draft)
-        XCTAssertTrue(loaded.hasArtworkChanges)
     }
 
     func testFolderScanAndPickerTypesCoverEverySupportedExtension() async throws {
@@ -153,7 +230,7 @@ final class AudioFileStoreTests: XCTestCase {
             let url = try fixture("track-\(index).mp3", directory: downloadedFolder)
             let snapshot = try FixtureCodec().read(from: url)
             documents.append(AudioDocument(
-                url: url, bookmark: nil, original: snapshot.tags, draft: snapshot.tags,
+                url: url, original: snapshot.tags, draft: snapshot.tags,
                 duration: snapshot.duration, error: nil, sourceHash: try AudioFileStore.fileHash(url),
                 importFolderIDs: [folder.id], sourceURL: root.appendingPathComponent("Source/track-\(index).mp3"),
                 libraryRelativePath: "Album/track-\(index).mp3"
@@ -302,33 +379,6 @@ final class AudioFileStoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: song), originalBytes)
     }
 
-    func testLegacyDocumentArrayLoadsAndMigratesWithoutInventingFolderOrigins() async throws {
-        let song = try fixture()
-        var document = try await firstDocument(song, store: makeStore())
-        document.draft.title = "Legacy draft"
-        document.url = song
-        document.bookmark = nil
-        document.sourceURL = nil
-        document.libraryRelativePath = nil
-        let indexURL = root.appendingPathComponent("State/documents.json")
-        try JSONEncoder().encode([document]).write(to: indexURL)
-
-        let store = makeStore()
-        let loaded = try await store.loadLibrary()
-        XCTAssertTrue(loaded.folders.isEmpty)
-        XCTAssertEqual(loaded.documents.count, 1)
-        XCTAssertEqual(loaded.documents[0].id, document.id)
-        XCTAssertEqual(loaded.documents[0].draft.title, "Legacy draft")
-        XCTAssertNil(loaded.documents[0].importFolderIDs)
-        XCTAssertNotEqual(loaded.documents[0].url, song)
-        XCTAssertEqual(loaded.documents[0].sourceURL, song)
-        XCTAssertNotNil(loaded.documents[0].libraryRelativePath)
-        try await store.persistLibrary(loaded)
-        let migrated = try JSONDecoder().decode(AudioLibrary.self, from: Data(contentsOf: indexURL))
-        XCTAssertEqual(migrated.documents[0].id, document.id)
-        XCTAssertTrue(migrated.folders.isEmpty)
-    }
-
     func testCoverOnlyDraftPersistsSavesAndRestores() async throws {
         let song = try fixture()
         let original = AudioArtwork(data: Data("original cover".utf8), mimeType: "image/png")
@@ -387,39 +437,6 @@ final class AudioFileStoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: document.url), bytes)
     }
 
-    func testLegacyLibraryLoadsEmbeddedArtworkWithoutLosingTextDraft() async throws {
-        let song = try fixture()
-        let artwork = AudioArtwork(data: Data("cover".utf8), mimeType: "image/png")
-        try FixtureCodec().writeArtwork(artwork, to: song)
-        let store = makeStore()
-        var document = try await firstDocument(song, store: store)
-        document.draft.title = "Pending text"
-        document.originalArtwork = nil
-        document.draftArtwork = nil
-        document.artworkVersion = nil
-        try await store.persistDocuments([document])
-        let loaded = try await makeStore().loadDocuments()
-        XCTAssertEqual(loaded[0].originalArtwork, ArtworkReference(artwork))
-        XCTAssertEqual(loaded[0].draftArtwork, ArtworkReference(artwork))
-        XCTAssertEqual(loaded[0].draft.title, "Pending text")
-        XCTAssertFalse(loaded[0].hasArtworkChanges)
-    }
-
-    func testDelayedLegacyMigrationKeepsDownloadedCoverDraft() async throws {
-        let song = try fixture()
-        let original = AudioArtwork(data: Data("original".utf8), mimeType: "image/png")
-        let downloaded = AudioArtwork(data: Data("downloaded".utf8), mimeType: "image/jpeg")
-        try FixtureCodec().writeArtwork(original, to: song)
-        let store = makeStore()
-        var document = try await firstDocument(song, store: store)
-        document.originalArtwork = nil
-        document.draftArtwork = try await store.storeArtwork(downloaded)
-        document.artworkVersion = nil
-        try await store.persistDocuments([document])
-        let loaded = try await makeStore().loadDocuments()
-        XCTAssertEqual(loaded[0].originalArtwork, ArtworkReference(original))
-        XCTAssertEqual(loaded[0].draftArtwork, ArtworkReference(downloaded))
-    }
 
     func testSavePreservesAudioAndBackupThenUndoRestoresExactOriginal() async throws {
         let song = try fixture()
@@ -848,42 +865,6 @@ final class AudioFileStoreTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: store.libraryDirectory.path), ["Downloads"])
     }
 
-    func testLegacyExternalLibraryMigratesIDsDraftsAndFolderTreeBeforeSaving() async throws {
-        let album = root.appendingPathComponent("Old Album", isDirectory: true)
-        let disc = album.appendingPathComponent("Disc 2", isDirectory: true)
-        try FileManager.default.createDirectory(at: disc, withIntermediateDirectories: true)
-        let source = try fixture(directory: disc)
-        let sourceBytes = try Data(contentsOf: source)
-        let snapshot = try FixtureCodec().read(from: source)
-        let folder = AudioFolder(url: album)
-        var old = AudioDocument(url: source, bookmark: nil, original: snapshot.tags, draft: snapshot.tags,
-                                duration: snapshot.duration, error: nil, sourceHash: try AudioFileStore.fileHash(source),
-                                importFolderIDs: [folder.id])
-        old.draft.title = "Pending legacy draft"
-        old.originalScrapeStatus = .pending
-        old.draftScrapeStatus = .matched
-        let store = makeStore()
-        try await store.persistLibrary(AudioLibrary(documents: [old], folders: [folder]))
-
-        let library = try await makeStore().loadLibrary()
-        let local = try XCTUnwrap(library.documents.first)
-        let localFolder = try XCTUnwrap(library.folders.first)
-        XCTAssertEqual(local.id, old.id)
-        XCTAssertEqual(local.draft, old.draft)
-        XCTAssertEqual(local.originalScrapeStatus, old.originalScrapeStatus)
-        XCTAssertEqual(local.draftScrapeStatus, old.draftScrapeStatus)
-        XCTAssertEqual(local.importFolderIDs, old.importFolderIDs)
-        XCTAssertEqual(localFolder.id, folder.id)
-        XCTAssertEqual(local.url, localFolder.url.appendingPathComponent("Disc 2/song.mp3"))
-        XCTAssertEqual(local.sourceURL, source)
-        XCTAssertNil(local.error)
-        _ = try await store.save(local)
-        XCTAssertEqual(try Data(contentsOf: source), sourceBytes)
-        let loadedAgain = try await makeStore().loadLibrary()
-        XCTAssertEqual(loadedAgain.documents.first?.url, local.url)
-        XCTAssertEqual(loadedAgain.documents.first?.original.title, "Pending legacy draft")
-    }
-
     func testSaveRejectsExternalRemoteAndEscapingRelativeURLs() async throws {
         let song = try fixture()
         let sourceBytes = try Data(contentsOf: song)
@@ -893,7 +874,6 @@ final class AudioFileStoreTests: XCTestCase {
                        store.libraryDirectory.appendingPathComponent("../outside.mp3")] {
             var forged = original
             forged.url = target
-            forged.bookmark = nil
             forged.libraryRelativePath = nil
             forged.draft.title = "Must not save"
             do {
@@ -939,32 +919,6 @@ final class AudioFileStoreTests: XCTestCase {
         } catch { }
         XCTAssertEqual(try Data(contentsOf: outsideFile), outsideBytes)
         XCTAssertEqual(try Data(contentsOf: song), sourceBytes)
-    }
-
-    func testMissingLegacySourceRetriesMigrationWithoutLosingDraft() async throws {
-        let source = try fixture()
-        let bytes = try Data(contentsOf: source)
-        let snapshot = try FixtureCodec().read(from: source)
-        var old = AudioDocument(url: source, bookmark: nil, original: snapshot.tags, draft: snapshot.tags,
-                                duration: snapshot.duration, error: nil, sourceHash: try AudioFileStore.fileHash(source))
-        old.draft.title = "Keep through failed migration"
-        try await makeStore().persistDocuments([old])
-        try FileManager.default.removeItem(at: source)
-        for _ in 0..<2 {
-            let loaded = try await makeStore().loadDocuments()
-            XCTAssertEqual(loaded[0].id, old.id)
-            XCTAssertEqual(loaded[0].url, source)
-            XCTAssertNil(loaded[0].libraryRelativePath)
-            XCTAssertEqual(loaded[0].draft, old.draft)
-            XCTAssertNotNil(loaded[0].error)
-        }
-        try bytes.write(to: source)
-        let loaded = try await makeStore().loadDocuments()
-        XCTAssertEqual(loaded[0].id, old.id)
-        XCTAssertEqual(loaded[0].draft, old.draft)
-        XCTAssertNotEqual(loaded[0].url, source)
-        XCTAssertNotNil(loaded[0].libraryRelativePath)
-        XCTAssertNil(loaded[0].error)
     }
 
     func testReimportingRelocatedLocalFolderKeepsFolderAndDocumentIdentities() async throws {
