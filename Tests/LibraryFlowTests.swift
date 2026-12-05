@@ -711,6 +711,51 @@ final class LibraryFlowTests: XCTestCase {
     }
 
     @MainActor
+    func testReviewRenamesTracksWithUnchangedTitleWhenOtherFieldsChange() async throws {
+        let model = await loadedModel()
+        let firstURL = try audio("20-Nocturne", in: root)
+        let secondURL = try audio("48-Snow", in: root)
+        let matchingURL = try audio("Maple", in: root)
+        let codec = NativeMetadataCodec()
+        try codec.write(AudioTags(title: "夜曲", artist: "周杰伦"), to: firstURL)
+        try codec.write(AudioTags(title: "发如雪", artist: "周杰伦"), to: secondURL)
+        try codec.write(AudioTags(title: "Maple", artist: "周杰伦"), to: matchingURL)
+        model.importFiles([firstURL, secondURL, matchingURL])
+        try await waitUntilIdle(model)
+
+        let first = try XCTUnwrap(model.documents.first { $0.fileName == "20-Nocturne.m4a" })
+        let second = try XCTUnwrap(model.documents.first { $0.fileName == "48-Snow.m4a" })
+        let matching = try XCTUnwrap(model.documents.first { $0.fileName == "Maple.m4a" })
+
+        var firstDraft = first.draft
+        firstDraft.genre = "Mandopop"
+        model.updateDraft(firstDraft, for: first.id)
+
+        var secondDraft = second.draft
+        secondDraft.title = "发如雪 (Live)"
+        model.updateDraft(secondDraft, for: second.id)
+
+        var matchingDraft = matching.draft
+        matchingDraft.genre = "Mandopop"
+        model.updateDraft(matchingDraft, for: matching.id)
+
+        let snapshot = ReviewSnapshot(documents: model.documents, targetIDs: [first.id, second.id, matching.id])
+        let inputs = snapshot.items.compactMap(\.renameInput)
+        XCTAssertEqual(inputs.count, 3)
+
+        let plan = try await model.plannedFilenames(inputs, policy: .title)
+        XCTAssertEqual(plan[first.id]?.name, "夜曲.m4a")
+        XCTAssertEqual(plan[second.id]?.name, "发如雪 (Live).m4a")
+        XCTAssertNil(plan[matching.id])
+
+        model.save(Set([first.id, second.id, matching.id]), policy: .title, confirmedNames: plan)
+        try await waitUntilIdle(model)
+        XCTAssertEqual(model.document(first.id)?.fileName, "夜曲.m4a")
+        XCTAssertEqual(model.document(second.id)?.fileName, "发如雪 (Live).m4a")
+        XCTAssertEqual(model.document(matching.id)?.fileName, "Maple.m4a")
+    }
+
+    @MainActor
     func testImmediateRestoreAfterRemovingFolderReturnsVisibleStandaloneFile() async throws {
         let album = try directory("Album")
         let song = try audio("Song", in: album)

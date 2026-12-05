@@ -290,8 +290,8 @@ private struct FilenameSettingsView: View {
                 }
                 .pickerStyle(.inline)
             } footer: {
-                Text(L10n.text("Applies when you save a changed title. If a name is taken in the same folder, MusTag adds a number and keeps both files. Undo also restores the original filename.",
-                               "仅在保存修改过的歌名时生效。同一文件夹内遇到重名会自动编号，保留已有文件。撤销保存时也会恢复原文件名。"))
+                Text(L10n.text("Applies when you save changes to a file with a usable title. Files that already match the rule keep their name. If a name is taken in the same folder, MusTag adds a number and keeps both files. Undo also restores the original filename.",
+                               "保存修改时按所选规则重命名（需已有有效歌名；文件名已符合规则时保持不变）。同一文件夹内遇到重名会自动编号，保留已有文件。撤销保存时也会恢复原文件名。"))
             }
             Section(L10n.text("Example", "示例")) {
                 let tags = AudioTags(title: L10n.text("Sunny Day", "晴天"), artist: L10n.text("Jay Chou", "周杰伦"), trackNumber: "1")

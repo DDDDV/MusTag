@@ -1140,21 +1140,105 @@ final class AudioFileStoreTests: XCTestCase {
         XCTAssertLessThanOrEqual(name.utf8.count, 255)
     }
 
-    func testOnlyAChangedUsableTitleCanRename() async throws {
+    func testAnyPendingSaveWithUsableTitleCanRename() async throws {
         let store = makeStore()
         var doc = try await firstDocument(fixture(), store: store)
         XCTAssertNil(FilenameRenameInput(doc))
+
+        // Cover-only change with an existing usable title participates in renaming.
         doc.draftArtwork = try await store.storeArtwork(AudioArtwork(data: Data([1]), mimeType: "image/png"))
-        XCTAssertNil(FilenameRenameInput(doc))
+        let artworkInput = try XCTUnwrap(FilenameRenameInput(doc))
+        let artworkPlan = try await store.plannedFilenames([artworkInput], policy: .title)
+        XCTAssertEqual(artworkPlan[doc.id]?.name, "Original.mp3")
+
+        // Non-title tag change also renames when filename differs from policy target.
+        doc.draftArtwork = nil
         doc.draft.album = "Updated"
-        XCTAssertNil(FilenameRenameInput(doc))
-        doc.draft.title = " \n"
-        XCTAssertNil(FilenameRenameInput(doc))
-        doc.draft.title = "???"
-        let (saved, record) = try await store.save(doc, policy: .artistTitle)
+        let albumInput = try XCTUnwrap(FilenameRenameInput(doc))
+        let albumPlan = try await store.plannedFilenames([albumInput], policy: .title)
+        XCTAssertEqual(albumPlan[doc.id]?.name, "Original.mp3")
+        let (renamed, renameRecord) = try await store.save(doc, policy: .title, confirmedName: albumPlan[doc.id])
+        XCTAssertEqual(renamed.fileName, "Original.mp3")
+        XCTAssertEqual(renameRecord.renamedFilename, "Original.mp3")
+
+        // Already matching the rule produces no rename and no duplicate suffix.
+        var alreadyNamed = renamed
+        alreadyNamed.draft.genre = "Pop"
+        let alreadyInput = try XCTUnwrap(FilenameRenameInput(alreadyNamed))
+        let alreadyPlan = try await store.plannedFilenames([alreadyInput], policy: .title)
+        XCTAssertNil(alreadyPlan[alreadyNamed.id])
+        let (unchanged, unchangedRecord) = try await store.save(alreadyNamed, policy: .title)
+        XCTAssertEqual(unchanged.fileName, "Original.mp3")
+        XCTAssertNil(unchangedRecord.renamedFilename)
+
+        // Blank or punctuation-only titles still cannot rename.
+        var invalid = unchanged
+        invalid.draft.title = " \n"
+        XCTAssertNil(FilenameRenameInput(invalid))
+        invalid.draft.title = "???"
+        let (saved, record) = try await store.save(invalid, policy: .artistTitle)
         XCTAssertNil(record.renamedFilename)
-        XCTAssertEqual(saved.url, doc.url)
+        XCTAssertEqual(saved.url, invalid.url)
         XCTAssertEqual(saved.original.title, "???")
+    }
+
+    func testMixedBatchRenamesUnchangedAndChangedTitlesAndRestoresAll() async throws {
+        let store = makeStore()
+        func makeTrack(_ fileName: String, title: String, artist: String = "周杰伦") throws -> URL {
+            let file = root.appendingPathComponent(fileName)
+            var tags = AudioTags.empty
+            tags.title = title
+            tags.artist = artist
+            let data = try JSONEncoder().encode(FixtureAudio(tags: tags, payload: "audio-\(fileName)"))
+            try data.write(to: file)
+            return file
+        }
+        var genreOnly = try await firstDocument(try makeTrack("20-2005 周杰伦 - 夜曲.mp3", title: "夜曲"), store: store)
+        var titleChanged = try await firstDocument(try makeTrack("194-2005 周杰伦 - 一路向北.mp3", title: "一路向北"), store: store)
+        var coverOnly = try await firstDocument(try makeTrack("48-2005 周杰伦 - 发如雪.mp3", title: "发如雪"), store: store)
+        var alreadyRight = try await firstDocument(try makeTrack("枫.mp3", title: "枫"), store: store)
+
+        let originalPaths = [genreOnly.url, titleChanged.url, coverOnly.url, alreadyRight.url]
+        let originalBytes = try originalPaths.map { try Data(contentsOf: $0) }
+
+        genreOnly.draft.genre = "国语流行"
+        genreOnly.draft.trackNumber = "1"
+        titleChanged.draft.title = "一路向北 (Bonus Track)"
+        coverOnly.draftArtwork = try await store.storeArtwork(AudioArtwork(data: Data([9, 8, 7]), mimeType: "image/png"))
+        alreadyRight.draft.genre = "国语流行"
+
+        let docs = [genreOnly, titleChanged, coverOnly, alreadyRight]
+        let inputs = docs.compactMap(FilenameRenameInput.init)
+        XCTAssertEqual(inputs.count, 4)
+
+        // Artist - Title and Track - Title also work when title itself did not change.
+        let trackPlan = try await store.plannedFilenames([try XCTUnwrap(FilenameRenameInput(genreOnly))], policy: .trackTitle)
+        XCTAssertEqual(trackPlan[genreOnly.id]?.name, "01 - 夜曲.mp3")
+        let artistPlan = try await store.plannedFilenames([try XCTUnwrap(FilenameRenameInput(genreOnly))], policy: .artistTitle)
+        XCTAssertEqual(artistPlan[genreOnly.id]?.name, "周杰伦 - 夜曲.mp3")
+
+        let plan = try await store.plannedFilenames(inputs, policy: .title)
+        XCTAssertEqual(plan[genreOnly.id]?.name, "夜曲.mp3")
+        XCTAssertEqual(plan[titleChanged.id]?.name, "一路向北 (Bonus Track).mp3")
+        XCTAssertEqual(plan[coverOnly.id]?.name, "发如雪.mp3")
+        XCTAssertNil(plan[alreadyRight.id])
+
+        var records: [BackupRecord] = []
+        var savedDocs: [AudioDocument] = []
+        for doc in docs {
+            let (saved, record) = try await store.save(doc, policy: .title, confirmedName: plan[doc.id])
+            XCTAssertNil(saved.error)
+            savedDocs.append(saved)
+            records.append(record)
+        }
+        XCTAssertEqual(savedDocs.map(\.fileName), ["夜曲.mp3", "一路向北 (Bonus Track).mp3", "发如雪.mp3", "枫.mp3"])
+        XCTAssertEqual(records.map(\.renamedFilename), ["夜曲.mp3", "一路向北 (Bonus Track).mp3", "发如雪.mp3", nil])
+
+        for (index, record) in records.enumerated() {
+            let restored = try await store.restore(record)
+            XCTAssertEqual(restored.url, originalPaths[index])
+            XCTAssertEqual(try Data(contentsOf: restored.url), originalBytes[index])
+        }
     }
 
     func testBatchPreviewAndSaveRespectDirectoryOccupantsAndReleasedNames() async throws {

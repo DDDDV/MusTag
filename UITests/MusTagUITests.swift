@@ -1380,6 +1380,29 @@ final class MusTagUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["filenamePolicyExample"].label, "Track01.flac → Track01.flac")
     }
 
+    func testSaveRenamesWhenOnlyNonTitleTagChanges() throws {
+        app.launchEnvironment["MUSTAG_UI_TEST_LIBRARY_ID"] = UUID().uuidString
+        launchWithAudio()
+        let song = app.buttons["audioRow_UI Test.m4a"]
+        XCTAssertTrue(song.waitForExistence(timeout: 10))
+        song.tap()
+        let album = app.descendants(matching: .any)["tag_album"].firstMatch
+        reveal(album)
+        album.tap()
+        album.typeText(" Deluxe")
+        dismissFormKeyboard()
+        app.buttons["trackReviewButton"].tap()
+        app.buttons["reviewMoreOptionsButton"].tap()
+        app.buttons["reviewFilenameMenu"].tap()
+        app.buttons["Title"].tap()
+        let expectedName = "Original title.m4a"
+        XCTAssertTrue(app.staticTexts[expectedName].waitForExistence(timeout: 5))
+        app.buttons["confirmSaveButton"].tap()
+        XCTAssertTrue(app.staticTexts[expectedName].waitForExistence(timeout: 10))
+        app.navigationBars["Edit tags"].buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.buttons["audioRow_" + expectedName].waitForExistence(timeout: 5))
+    }
+
     func testManualEditReviewSaveAndRestoreRealAudio() throws {
         launchWithAudio()
         let audio = app.buttons["audioRow_UI Test.m4a"]

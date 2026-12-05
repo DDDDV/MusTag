@@ -42,14 +42,14 @@ enum SaveFilenamePolicy: String, CaseIterable, Codable, Sendable {
     }
 }
 
-/// Only title-changing drafts participate. The view and store use the same input.
+/// Any pending save with a non-empty draft title participates. The view and store use the same input.
 struct FilenameRenameInput: Equatable, Sendable {
     let id: UUID
     let url: URL
     let tags: AudioTags
 
     init?(_ document: AudioDocument) {
-        guard document.hasChanges, document.original.title != document.draft.title,
+        guard document.hasChanges,
               !document.draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         id = document.id
         url = document.url
