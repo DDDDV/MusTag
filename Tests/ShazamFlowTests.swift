@@ -77,24 +77,37 @@ final class ShazamFlowTests: XCTestCase {
     }
 
     @MainActor
-    func testBatchSkipsMatchedDraftSavedMatchAndCompleteImportWhenRetrying() async throws {
+    func testBatchScopeSkipsOnlyCompleteTracksUnderMissingOnlyAndRescrapesAllWhenConfigured() async throws {
         let gate = ShazamBatchGate()
-        let (context, documents) = try await batchContext(count: 5) { try await gate.match($0) }
+        let fullOriginal = AudioTags(title: "Original title", artist: "Original artist", album: "Original album",
+                                     albumArtist: "Original album artist", year: "2001", trackNumber: "3",
+                                     discNumber: "2", genre: "")
+        let (context, documents) = try await batchContext(count: 6, originalTags: fullOriginal) { try await gate.match($0) }
         defer { gate.cancelAll(); context.cleanUp() }
         let model = context.model
-        let draft = documents[0], saved = documents[1], failed = documents[2]
-        let unmatched = documents[3], new = documents[4]
-        model.identify(Set([draft, saved, failed, unmatched].map(\.id)), automaticallyApply: true, skipScrapedOrComplete: true)
+        XCTAssertEqual(model.scrapeScope, .missingOnly)
+        let completeDraft = documents[0], completeSaved = documents[1], incompleteMatched = documents[2]
+        let failed = documents[3], unmatched = documents[4], new = documents[5]
+
+        model.identify(Set([completeDraft, completeSaved, incompleteMatched, failed, unmatched].map(\.id)),
+                       automaticallyApply: true, respectScrapeScope: true)
         try await waitForBatch { gate.started.count == 3 }
-        gate.succeed(draft.fileName)
-        gate.succeed(saved.fileName)
+        gate.succeed(completeDraft.fileName, genres: ["Pop"])
+        gate.succeed(completeSaved.fileName, genres: ["Pop"])
+        gate.succeed(incompleteMatched.fileName, genres: [])
+        try await waitForBatch { gate.started.count == 5 }
         gate.finish(failed.fileName, result: .failure(URLError(.timedOut)))
-        try await waitForBatch { gate.started.count == 4 }
         gate.finish(unmatched.fileName, result: .success([]))
         try await waitUntilIdle(model)
-        model.save([saved.id])
+        model.save([completeSaved.id])
         try await waitUntilIdle(model)
-        XCTAssertEqual(model.document(saved.id)?.originalScrapeStatus, .matched)
+
+        XCTAssertTrue(model.document(completeDraft.id)?.hasCompleteMetadata == true)
+        XCTAssertTrue(model.document(completeSaved.id)?.hasCompleteMetadata == true)
+        XCTAssertEqual(model.document(completeSaved.id)?.originalScrapeStatus, .matched)
+        XCTAssertEqual(model.document(incompleteMatched.id)?.isScraped, true)
+        XCTAssertEqual(model.document(incompleteMatched.id)?.hasCompleteMetadata, false,
+                       "A matched track that still misses a tag field remains eligible under missing-only scope")
         XCTAssertEqual(model.document(failed.id)?.effectiveScrapeStatus, .failed)
         XCTAssertEqual(model.document(unmatched.id)?.effectiveScrapeStatus, .failed)
 
@@ -104,26 +117,27 @@ final class ShazamFlowTests: XCTestCase {
             albumArtist: "Artist", year: "2020", trackNumber: "1", discNumber: "1", genre: "Pop"), to: source)
         model.importFiles([source])
         try await waitUntilIdle(model)
-        let complete = try XCTUnwrap(model.documents.first { $0.fileName == source.lastPathComponent })
-        XCTAssertTrue(complete.hasCompleteMetadata)
-        XCTAssertFalse(complete.isScraped)
-        let skipped = try [draft, saved, complete].map { try XCTUnwrap(model.document($0.id)) }
+        let completeImport = try XCTUnwrap(model.documents.first { $0.fileName == source.lastPathComponent })
+        XCTAssertTrue(completeImport.hasCompleteMetadata)
+        XCTAssertFalse(completeImport.isScraped)
+        let skipped = try [completeDraft, completeSaved, completeImport].map { try XCTUnwrap(model.document($0.id)) }
         let candidates = model.candidates
         let applied = model.appliedCandidates
         let callsBeforeRetry = gate.started.count
 
-        model.identify(Set(model.documents.map(\.id)), automaticallyApply: true, skipScrapedOrComplete: true)
-        XCTAssertEqual(model.totalCount, 3)
+        model.identify(Set(model.documents.map(\.id)), automaticallyApply: true, respectScrapeScope: true)
+        XCTAssertEqual(model.totalCount, 4)
         try await waitForBatch { gate.activeCount == 3 }
-        let retries = [new, failed, unmatched].map(\.fileName)
-        XCTAssertEqual(gate.started.dropFirst(callsBeforeRetry).sorted(), retries.sorted())
-        for name in retries { gate.succeed(name) }
+        let retries = [incompleteMatched, failed, unmatched, new].map(\.fileName)
+        for name in gate.started.dropFirst(callsBeforeRetry) { gate.succeed(name, genres: ["Rock"]) }
+        try await waitForBatch { gate.started.count == callsBeforeRetry + retries.count }
+        for name in retries where gate.isPending(name) { gate.succeed(name, genres: ["Rock"]) }
         try await waitUntilIdle(model)
 
-        XCTAssertEqual(model.completedCount, 3)
-        XCTAssertEqual(gate.started.count, callsBeforeRetry + 3)
-        XCTAssertTrue(model.notice?.contains(L10n.text("Skipped (complete tags or already scraped): 3",
-                                                       "已跳过（标签完整或已刮削）：3")) == true)
+        XCTAssertEqual(model.completedCount, 4)
+        XCTAssertEqual(gate.started.dropFirst(callsBeforeRetry).sorted(), retries.sorted())
+        XCTAssertTrue(model.notice?.contains(L10n.text("Skipped (complete tags): 3",
+                                                       "已跳过（标签已完整）：3")) == true)
         for before in skipped {
             let after = try XCTUnwrap(model.document(before.id))
             XCTAssertEqual(after.draft, before.draft)
@@ -134,12 +148,36 @@ final class ShazamFlowTests: XCTestCase {
             XCTAssertEqual(model.candidates[before.id]?.map(\.id), candidates[before.id]?.map(\.id))
             XCTAssertEqual(model.appliedCandidates[before.id], applied[before.id])
         }
+
+        // Switching to re-scrape all tracks persists and re-matches even complete files while honoring write rules.
+        model.scrapeScope = .all
+        XCTAssertEqual(AppModel(fileStore: context.store, preferences: context.preferences).scrapeScope, .all)
+        model.metadataApplicationPolicy = MetadataApplicationPolicy(mode: .keepSelected, protectedGroups: [.titleAndArtist])
+        let callsBeforeAll = gate.started.count
+        let allIDs = Set(model.documents.map(\.id))
+        model.identify(allIDs, automaticallyApply: true, respectScrapeScope: true)
+        XCTAssertEqual(model.totalCount, model.documents.count)
+        while model.isWorking {
+            try await Task.sleep(for: .milliseconds(10))
+            for doc in model.documents where gate.isPending(doc.fileName) {
+                gate.succeed(doc.fileName, title: "Updated \(doc.fileName)", genres: ["Jazz"])
+            }
+        }
+        XCTAssertEqual(model.completedCount, model.documents.count)
+        XCTAssertEqual(Set(gate.started.dropFirst(callsBeforeAll)), Set(model.documents.map(\.fileName)))
+        XCTAssertFalse(model.notice?.contains(L10n.text("Skipped", "已跳过")) == true)
+        XCTAssertEqual(model.document(completeImport.id)?.draft.title, "Complete",
+                       "Re-scraping all tracks must still honor protected Match write rules")
+        XCTAssertEqual(model.document(completeImport.id)?.draft.genre, L10n.text("Jazz", "爵士"))
     }
 
     @MainActor
     func testCancellingConcurrentShazamBatchCancelsActiveFilesAndKeepsCompletedDrafts() async throws {
         let gate = ShazamBatchGate()
-        let (context, documents) = try await batchContext(count: 6) { try await gate.match($0) }
+        let missingGenre = AudioTags(title: "Original title", artist: "Original artist", album: "Original album",
+                                     albumArtist: "Original album artist", year: "2001", trackNumber: "3",
+                                     discNumber: "2", genre: "")
+        let (context, documents) = try await batchContext(count: 6, originalTags: missingGenre) { try await gate.match($0) }
         defer { gate.cancelAll(); context.cleanUp() }
         let completed = documents[2]
         for document in [documents[1], documents[5]] {
@@ -150,9 +188,9 @@ final class ShazamFlowTests: XCTestCase {
         let draftsBeforeMatching = Dictionary(uniqueKeysWithValues: context.model.documents.map { ($0.id, $0.draft) })
 
         let ids = Set(documents.map(\.id))
-        context.model.identify(ids, automaticallyApply: true, skipScrapedOrComplete: true)
+        context.model.identify(ids, automaticallyApply: true, respectScrapeScope: true)
         try await waitForBatch { gate.started.count == 3 }
-        gate.succeed(completed.fileName)
+        gate.succeed(completed.fileName, genres: ["Pop"])
         try await waitForBatch { gate.started.count == 4 && context.model.completedCount == 1 }
         context.model.cancelOperation()
         try await waitUntilIdle(context.model)
@@ -163,6 +201,7 @@ final class ShazamFlowTests: XCTestCase {
         XCTAssertEqual(gate.cancelled, Set([documents[0], documents[1], documents[3]].map(\.fileName)))
         XCTAssertEqual(context.model.completedCount, 1, "Cancelled work is not counted as completed")
         XCTAssertEqual(context.model.document(completed.id)?.draft.title, "Matched \(completed.fileName)")
+        XCTAssertTrue(context.model.document(completed.id)?.hasCompleteMetadata == true)
         XCTAssertNotNil(context.model.appliedCandidates[completed.id])
         XCTAssertNil(context.model.operation)
         XCTAssertEqual(context.model.currentFile, "")
@@ -183,13 +222,13 @@ final class ShazamFlowTests: XCTestCase {
         XCTAssertTrue(context.model.notice?.contains(L10n.text("Stopped. Unprocessed: 5", "已停止，尚未处理：5")) == true)
 
         let callsBeforeResume = gate.started.count
-        context.model.identify(ids, automaticallyApply: true, skipScrapedOrComplete: true)
+        context.model.identify(ids, automaticallyApply: true, respectScrapeScope: true)
         XCTAssertEqual(context.model.totalCount, 5)
         let remaining = documents.filter { $0.id != completed.id }
         try await waitForBatch { gate.activeCount == 3 }
-        for document in remaining.prefix(3) { gate.succeed(document.fileName) }
+        for document in remaining.prefix(3) { gate.succeed(document.fileName, genres: ["Pop"]) }
         try await waitForBatch { gate.started.count == callsBeforeResume + remaining.count }
-        for document in remaining.suffix(2) { gate.succeed(document.fileName) }
+        for document in remaining.suffix(2) { gate.succeed(document.fileName, genres: ["Pop"]) }
         try await waitUntilIdle(context.model)
         XCTAssertEqual(gate.started.dropFirst(callsBeforeResume).sorted(), remaining.map(\.fileName).sorted())
         XCTAssertEqual(context.model.completedCount, 5)
@@ -197,83 +236,118 @@ final class ShazamFlowTests: XCTestCase {
     }
 
     @MainActor
-    func testAllMatchedAfterRestartReportsSkippedWithoutRecognitionOrAPIKey() async throws {
+    func testAllCompleteAfterRestartReportsSkippedWithoutRecognitionOrAPIKeyAndAllowsSingleOrAllScope() async throws {
         let gate = ShazamBatchGate()
-        let (context, documents) = try await batchContext(count: 2) { try await gate.match($0) }
+        let missingGenre = AudioTags(title: "Original title", artist: "Original artist", album: "Original album",
+                                     albumArtist: "Original album artist", year: "2001", trackNumber: "3",
+                                     discNumber: "2", genre: "")
+        let (context, documents) = try await batchContext(count: 2, originalTags: missingGenre) { try await gate.match($0) }
         defer { gate.cancelAll(); context.cleanUp() }
         let ids = Set(documents.map(\.id))
-        context.model.identify(ids, automaticallyApply: true, skipScrapedOrComplete: true)
+        context.model.identify(ids, automaticallyApply: true, respectScrapeScope: true)
         try await waitForBatch { gate.activeCount == 2 }
-        for document in documents { gate.succeed(document.fileName) }
+        for document in documents { gate.succeed(document.fileName, genres: ["Pop"]) }
         try await waitUntilIdle(context.model)
         context.model.save([documents[0].id])
         try await waitUntilIdle(context.model)
 
+        var shazamCalls = 0
         let recognition = MusicRecognitionService(session: context.session, fingerprintProvider: { _ in
-            XCTFail("A completed track must not be fingerprinted")
+            XCTFail("A complete track under missing-only scope must not be fingerprinted")
             throw URLError(.unsupportedURL)
-        }, shazamProvider: { _ in
-            XCTFail("A completed track must not be sent to Shazam")
-            return []
+        }, shazamProvider: { url in
+            shazamCalls += 1
+            return [ShazamRecognitionResult(id: url.lastPathComponent, title: "Re-matched", artist: "Artist", genres: ["Pop"])]
         })
         let reopened = AppModel(fileStore: context.store, recognition: recognition, preferences: context.preferences)
         await reopened.load()
         let saved = try XCTUnwrap(reopened.document(documents[0].id))
         let draft = try XCTUnwrap(reopened.document(documents[1].id))
         XCTAssertEqual(saved.originalScrapeStatus, .matched)
+        XCTAssertTrue(saved.hasCompleteMetadata)
         XCTAssertFalse(saved.hasChanges)
         XCTAssertEqual(draft.draftScrapeStatus, .matched)
+        XCTAssertTrue(draft.hasCompleteMetadata)
         XCTAssertTrue(draft.hasChanges)
+        XCTAssertEqual(reopened.scrapeScope, .missingOnly)
 
         for (provider, key) in [(RecognitionProvider.shazamKit, ""), (.acoustID, "test-key"), (.acoustID, "")] {
             reopened.recognitionProvider = provider
             reopened.apiKey = key
             reopened.notice = nil
-            reopened.identify(ids, automaticallyApply: true, skipScrapedOrComplete: true)
+            reopened.identify(ids, automaticallyApply: true, respectScrapeScope: true)
             XCTAssertNil(reopened.operation)
             XCTAssertEqual(reopened.selectedTab, .home)
             XCTAssertEqual(reopened.totalCount, 0)
             XCTAssertEqual(reopened.completedCount, 0)
+            XCTAssertEqual(shazamCalls, 0)
             let notice = try XCTUnwrap(reopened.notice)
-            XCTAssertTrue(notice.contains(L10n.text("Skipped (complete tags or already scraped): 2", "已跳过（标签完整或已刮削）：2")))
-            XCTAssertTrue(notice.contains(L10n.text("open its details", "进入该歌曲详情页")))
+            XCTAssertTrue(notice.contains(L10n.text("Skipped (complete tags): 2", "已跳过（标签已完整）：2")))
+            XCTAssertTrue(notice.contains(L10n.text("Settings", "设置")))
         }
+
+        // Single-track detail matching always bypasses scrapeScope even under .missingOnly.
+        reopened.recognitionProvider = .shazamKit
+        reopened.identify([saved.id], automaticallyApply: true)
+        try await waitUntilIdle(reopened)
+        XCTAssertEqual(shazamCalls, 1)
+        XCTAssertEqual(reopened.document(saved.id)?.draft.title, "Re-matched")
+
+        // Under .all, missing AcoustID key routes to Settings because complete tracks are not skipped.
+        reopened.scrapeScope = .all
+        reopened.recognitionProvider = .acoustID
+        reopened.apiKey = ""
+        reopened.identify(ids, automaticallyApply: true, respectScrapeScope: true)
+        XCTAssertEqual(reopened.selectedTab, .settings)
     }
 
     @MainActor
-    func testBatchRetriesDiscardedAndRestoredTracksWhileSkippingLegacyShazamMatch() async throws {
+    func testBatchRetriesDiscardedAndRestoredTracksAndRescrapesIncompleteLegacyMatch() async throws {
         let gate = ShazamBatchGate()
-        let (context, documents) = try await batchContext(count: 3) { try await gate.match($0) }
+        let missingGenre = AudioTags(title: "Original title", artist: "Original artist", album: "Original album",
+                                     albumArtist: "Original album artist", year: "2001", trackNumber: "3",
+                                     discNumber: "2", genre: "")
+        let (context, documents) = try await batchContext(count: 4, originalTags: missingGenre) { try await gate.match($0) }
         defer { gate.cancelAll(); context.cleanUp() }
         let model = context.model
-        let discarded = documents[0], restored = documents[1], legacy = documents[2]
+        let discarded = documents[0], restored = documents[1], legacyComplete = documents[2], legacyIncomplete = documents[3]
         let attribution = ShazamAttribution(title: "Legacy title", artist: "Legacy artist")
         model.documents[2].originalShazamAttribution = attribution
         model.documents[2].draftShazamAttribution = attribution
-        XCTAssertNil(model.document(legacy.id)?.draftScrapeStatus)
+        model.documents[2].original.genre = "Pop"
+        model.documents[2].draft.genre = "Pop"
+        model.documents[3].originalShazamAttribution = attribution
+        model.documents[3].draftShazamAttribution = attribution
+        XCTAssertTrue(model.document(legacyComplete.id)?.hasCompleteMetadata == true)
+        XCTAssertFalse(model.document(legacyIncomplete.id)?.hasCompleteMetadata == true)
         let ids = Set(documents.map(\.id))
-        let expectedCalls = [discarded, restored].map(\.fileName).sorted()
 
-        func matchEligibleTracks() async throws {
-            model.identify(ids, automaticallyApply: true, skipScrapedOrComplete: true)
-            XCTAssertEqual(model.totalCount, 2)
-            try await waitForBatch { gate.activeCount == 2 }
-            XCTAssertEqual(gate.started.suffix(2).sorted(), expectedCalls)
-            for name in expectedCalls { gate.succeed(name) }
-            try await waitUntilIdle(model)
-        }
-        try await matchEligibleTracks()
+        model.identify(ids, automaticallyApply: true, respectScrapeScope: true)
+        XCTAssertEqual(model.totalCount, 3)
+        try await waitForBatch { gate.activeCount == 3 }
+        XCTAssertEqual(gate.started.sorted(), [discarded, restored, legacyIncomplete].map(\.fileName).sorted())
+        for doc in [discarded, restored, legacyIncomplete] { gate.succeed(doc.fileName, genres: ["Pop"]) }
+        try await waitUntilIdle(model)
+
         model.discardChanges(for: discarded.id)
         model.save([restored.id])
         try await waitUntilIdle(model)
         let backup = try XCTUnwrap(model.backupRecords.first)
         model.restore(backup)
         try await waitUntilIdle(model)
-        XCTAssertEqual(model.document(discarded.id)?.effectiveScrapeStatus, .pending)
-        XCTAssertEqual(model.document(restored.id)?.effectiveScrapeStatus, .pending)
-        try await matchEligibleTracks()
-        XCTAssertEqual(gate.started.count, 4)
-        XCTAssertEqual(model.document(legacy.id)?.draftShazamAttribution, attribution)
+        XCTAssertFalse(model.document(discarded.id)?.hasCompleteMetadata == true)
+        XCTAssertFalse(model.document(restored.id)?.hasCompleteMetadata == true)
+        XCTAssertTrue(model.document(legacyIncomplete.id)?.hasCompleteMetadata == true)
+
+        let callsBeforeSecondPass = gate.started.count
+        model.identify(ids, automaticallyApply: true, respectScrapeScope: true)
+        XCTAssertEqual(model.totalCount, 2)
+        try await waitForBatch { gate.activeCount == 2 }
+        XCTAssertEqual(gate.started.dropFirst(callsBeforeSecondPass).sorted(),
+                       [discarded, restored].map(\.fileName).sorted())
+        for doc in [discarded, restored] { gate.succeed(doc.fileName, genres: ["Pop"]) }
+        try await waitUntilIdle(model)
+        XCTAssertEqual(model.document(legacyComplete.id)?.draftShazamAttribution, attribution)
     }
 
     @MainActor
@@ -403,10 +477,10 @@ final class ShazamFlowTests: XCTestCase {
             XCTAssertTrue(document.isScraped, "A cover warning must not discard a successfully applied song match")
             XCTAssertFalse(document.hasCompleteMetadata)
             let requests = ShazamFlowURLProtocol.requests.count
-            context.model.identify([document.id], automaticallyApply: true, skipScrapedOrComplete: true)
-            XCTAssertNil(context.model.operation)
-            XCTAssertEqual(ShazamFlowURLProtocol.requests.count, requests)
-            XCTAssertEqual(context.model.document(document.id)?.error, document.error)
+            context.model.identify([document.id], automaticallyApply: true, respectScrapeScope: true)
+            try await waitUntilIdle(context.model)
+            XCTAssertEqual(ShazamFlowURLProtocol.requests.count, requests + 1,
+                           "Missing metadata under missing-only scope should still be eligible for batch retries")
             try await assertOriginalUntouched(context)
         }
     }
@@ -1137,10 +1211,12 @@ final class ShazamFlowTests: XCTestCase {
     }
 
     @MainActor
-    private func batchContext(count: Int, shazamProvider: @escaping MusicRecognitionService.ShazamProvider)
+    private func batchContext(count: Int,
+                              originalTags: AudioTags = AudioTags(title: "Original title", artist: "Original artist"),
+                              shazamProvider: @escaping MusicRecognitionService.ShazamProvider)
         async throws -> (Context, [AudioDocument]) {
         let context = try await context(matches: [], shazamProvider: shazamProvider,
-                                        originalTags: AudioTags(title: "Original title", artist: "Original artist"))
+                                        originalTags: originalTags)
         var sources: [URL] = []
         for index in 1..<count {
             let source = context.root.appendingPathComponent("song-\(index).m4a")
@@ -1259,8 +1335,12 @@ private final class ShazamBatchGate {
         })
     }
 
-    func succeed(_ name: String) {
-        finish(name, result: .success([ShazamRecognitionResult(id: name, title: "Matched \(name)", artist: "Artist")]))
+    func isPending(_ name: String) -> Bool {
+        pending[name] != nil
+    }
+
+    func succeed(_ name: String, title: String? = nil, genres: [String] = []) {
+        finish(name, result: .success([ShazamRecognitionResult(id: name, title: title ?? "Matched \(name)", artist: "Artist", genres: genres)]))
     }
 
     func finish(_ name: String, result: Result<[ShazamRecognitionResult], Error>) {

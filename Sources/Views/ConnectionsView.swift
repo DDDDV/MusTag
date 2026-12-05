@@ -341,7 +341,7 @@ struct LocalMusicFilesView: View {
                     Label(L10n.text("Delete selected items", "删除所选文件与文件夹"), systemImage: "trash")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered).controlSize(.large)
+                .buttonStyle(.bordered).tint(.red).controlSize(.large)
                 .disabled(selected.isEmpty || !model.canDeleteLocalFiles)
                 .padding().background(.bar)
                 .accessibilityIdentifier("localFilesBatchDeleteButton")

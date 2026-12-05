@@ -17,6 +17,8 @@ struct LibraryView: View {
 private struct LibraryContentsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.taskHidesBatchActions) private var taskHidesBatchActions
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject private var model: AppModel
     var folder: AudioFolder? = nil
     @State private var selecting = false
@@ -54,34 +56,65 @@ private struct LibraryContentsView: View {
         return folder == nil ? model.documents.isEmpty && model.folders.isEmpty : scopeDocuments.isEmpty
     }
     private var showsWelcome: Bool { folder == nil && isEmpty }
+    private var showsRecognitionHint: Bool {
+        model.libraryLoadState == .ready && model.startupDirectory == nil && !scopeDocuments.isEmpty
+    }
+    private var navigationTitleText: String {
+        if showsWelcome { return "" }
+        guard selecting else { return folder?.name ?? "MusTag" }
+        let count = targetIDs.count
+        let folderCount = selectedFolders.count
+        if count == 0 && folderCount == 0 {
+            return L10n.text("Select items", "选择项目")
+        }
+        if count == 0 {
+            return L10n.text(folderCount == 1 ? "1 folder" : "\(folderCount) folders", "已选 \(folderCount) 个文件夹")
+        }
+        if #available(iOS 26.0, *) {
+            return L10n.text("\(count) selected", "已选 \(count) 个文件")
+        } else if folderCount > 0 {
+            return L10n.text("\(count) selected · \(folderCount) folders", "已选 \(count) 个 · \(folderCount) 文件夹")
+        }
+        return L10n.text("\(count) selected", "已选 \(count) 个文件")
+    }
+    private var navigationSubtitleText: String {
+        guard selecting else { return "" }
+        let count = targetIDs.count
+        let folderCount = selectedFolders.count
+        if folderCount > 0 {
+            if count == 0 {
+                return L10n.text("0 audio files", "0 个音频文件")
+            }
+            return L10n.text(folderCount == 1 ? "1 folder" : "\(folderCount) folders", "含 \(folderCount) 个文件夹")
+        }
+        if let folder {
+            return count == 0
+                ? "\(folder.name) · " + L10n.text("\(scopeDocuments.count) files", "共 \(scopeDocuments.count) 个文件")
+                : folder.name
+        }
+        if count == 0 {
+            return L10n.text("\(scopeDocuments.count) files", "共 \(scopeDocuments.count) 个文件")
+        }
+        return ""
+    }
 
     var body: some View {
         Group {
             if isEmpty {
                 emptyState
             } else {
+                let hasAudioSections = model.startupDirectory == nil && (!group.pending.isEmpty || !group.completed.isEmpty)
                 List {
-                    if selecting {
-                        Section {
-                            HStack {
-                                Text(L10n.text("\(scopeDocuments.count) files", "\(scopeDocuments.count) 个文件"))
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                Button(allSelected ? L10n.text("Deselect all", "取消全选") : L10n.text("Select all", "全选")) {
-                                    let deselect = allSelected
-                                    selected = deselect ? [] : scopeIDs
-                                    selectedFolders = deselect ? [] : scopeFolderIDs
-                                }
-                                .disabled(model.isWorking || model.isPreparingDeletion)
-                                .accessibilityIdentifier("selectAllButton")
-                            }
-                            .font(.subheadline)
-                        }
-                    }
                     if folder == nil, !model.folders.isEmpty {
-                        Section(L10n.text("Folders", "文件夹")) {
+                        Section {
                             ForEach(model.folders) { folder in
                                 folderRow(folder)
+                            }
+                        } header: {
+                            Text(L10n.text("Folders", "文件夹"))
+                        } footer: {
+                            if showsRecognitionHint && !hasAudioSections {
+                                recognitionFooter
                             }
                         }
                     }
@@ -104,27 +137,41 @@ private struct LibraryContentsView: View {
                 .listStyle(.insetGrouped)
             }
         }
-        .navigationTitle(showsWelcome ? "" : folder?.name ?? "MusTag")
+        .navigationTitle(navigationTitleText)
+        .optionalNavigationSubtitle(navigationSubtitleText)
         .navigationBarTitleDisplayMode(showsWelcome ? .inline : .large)
+        .navigationBarBackButtonHidden(folder != nil && selecting)
+        .toolbar(selecting && !taskHidesBatchActions ? .hidden : .visible, for: .tabBar)
         .toolbar {
             if showsWelcome {
                 welcomeBrandItem
             } else {
-                ToolbarItem(placement: folder == nil ? .topBarLeading : .topBarTrailing) {
-                    if model.libraryLoadState == .ready && (!scopeDocuments.isEmpty || !scopeFolderIDs.isEmpty) {
+                if folder != nil, selecting {
+                    ToolbarItem(placement: .topBarLeading) {
+                        selectAllButton
+                    }
+                }
+                if model.libraryLoadState == .ready && (!scopeDocuments.isEmpty || !scopeFolderIDs.isEmpty) {
+                    ToolbarItem(placement: folder == nil ? .topBarLeading : .topBarTrailing) {
                         Button(selecting ? L10n.text("Done", "完成") : L10n.text("Select", "选择")) {
-                            selecting.toggle()
-                            selected = []
-                            selectedFolders = []
+                            withAnimation(.snappy(duration: 0.22)) {
+                                selecting.toggle()
+                                selected = []
+                                selectedFolders = []
+                            }
                         }
                         .disabled(model.isWorking)
                         .accessibilityIdentifier("librarySelectButton")
                     }
                 }
-            }
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if folder == nil, !isEmpty, model.libraryLoadState == .ready {
-                    addButton.disabled(model.isWorking)
+                if folder == nil, selecting {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        selectAllButton
+                    }
+                } else if folder == nil, !isEmpty, model.libraryLoadState == .ready {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        addButton.disabled(model.isWorking)
+                    }
                 }
             }
         }
@@ -146,10 +193,9 @@ private struct LibraryContentsView: View {
         }
         .sheet(item: $review) { request in ReviewSheet(documentIDs: request.ids) }
         .sheet(isPresented: $model.isShowingImportSources) { ConnectionsView(isImportSheet: true) }
-        .confirmationDialog(
+        .alert(
             L10n.text("Remove \(removalIDs?.count ?? 0) selected files?", "移除选中的 \(removalIDs?.count ?? 0) 个文件？"),
             isPresented: Binding(get: { removalIDs != nil }, set: { if !$0 { removalIDs = nil } }),
-            titleVisibility: .visible,
             presenting: removalIDs
         ) { ids in
             Button(L10n.text("Remove from list only", "仅从列表移除"), role: .destructive) {
@@ -175,14 +221,14 @@ private struct LibraryContentsView: View {
         let pending = group.pending
         let completed = group.completed
         if !pending.isEmpty {
-            audioSection(pending, isCompleted: false)
+            audioSection(pending, isCompleted: false, showsFooter: showsRecognitionHint && completed.isEmpty)
         }
         if !completed.isEmpty {
-            audioSection(completed, isCompleted: true)
+            audioSection(completed, isCompleted: true, showsFooter: showsRecognitionHint)
         }
     }
 
-    private func audioSection(_ documents: [AudioDocument], isCompleted: Bool) -> some View {
+    private func audioSection(_ documents: [AudioDocument], isCompleted: Bool, showsFooter: Bool) -> some View {
         Section {
             ForEach(documents) { document in
                 audioRow(document)
@@ -201,7 +247,28 @@ private struct LibraryContentsView: View {
             .textCase(nil)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier(isCompleted ? "scrapedSectionHeader" : "pendingScrapeSectionHeader")
+        } footer: {
+            if showsFooter {
+                recognitionFooter
+            }
         }
+    }
+
+    private var recognitionFooter: some View {
+        Text(model.recognitionHint)
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .padding(.top, 4)
+    }
+
+    private var selectAllButton: some View {
+        Button(allSelected ? L10n.text("Deselect all", "取消全选") : L10n.text("Select all", "全选")) {
+            let deselect = allSelected
+            selected = deselect ? [] : scopeIDs
+            selectedFolders = deselect ? [] : scopeFolderIDs
+        }
+        .disabled(model.isWorking || model.isPreparingDeletion)
+        .accessibilityIdentifier("selectAllButton")
     }
 
     @ToolbarContentBuilder
@@ -377,74 +444,250 @@ private struct LibraryContentsView: View {
         }
     }
 
+    @ViewBuilder
     private var batchActions: some View {
         let targets = targetIDs
         let changed = changedTargetIDs
-        return VStack(spacing: 8) {
+        Group {
             if selecting {
-                HStack {
-                    Text(L10n.text("\(targets.count) selected", "已选 \(targets.count) 个"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("selectedCountLabel")
-                    if !selectedFolders.isEmpty {
-                        Text(L10n.text("\(selectedFolders.count) folders", "\(selectedFolders.count) 个文件夹"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .accessibilityIdentifier("selectedFolderCountLabel")
-                    }
-                    Spacer()
-                    Button { removalIDs = targets } label: {
-                        Label(L10n.text("Remove from list only", "仅从列表移除"), systemImage: "minus.circle")
-                    }
-                    .font(.caption)
-                    .disabled(targets.isEmpty || model.isPreparingDeletion)
-                    .accessibilityIdentifier("batchRemoveButton")
-                }
-                Button(role: .destructive) {
-                    model.prepareDeletion(documentIDs: selected.intersection(scopeIDs), folderIDs: selectedFolders)
-                } label: {
-                    Label(L10n.text("Permanently delete from device…", "从本机永久删除…"), systemImage: "trash")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .disabled((selected.isEmpty && selectedFolders.isEmpty) || !model.canDeleteLocalFiles)
-                .accessibilityIdentifier("batchDeleteButton")
+                selectionActionBar(targets: targets, changed: changed)
+            } else {
+                browsingActionBar(targets: targets, changed: changed)
             }
-            if !selecting {
-                Text(folder == nil
-                     ? L10n.text("Entire library · \(targets.count) files", "全部资料库 · \(targets.count) 个文件")
-                     : L10n.text("Current folder · \(targets.count) files", "当前文件夹 · \(targets.count) 个文件"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            HStack(spacing: 12) {
-                Button { model.identify(targets, automaticallyApply: true, skipScrapedOrComplete: true) } label: {
-                    Label(L10n.text("Auto-match", "自动匹配"), systemImage: "waveform")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .disabled(targets.isEmpty)
-                .accessibilityIdentifier("identifyButton")
-                Button { review = ReviewRequest(ids: changed) } label: {
-                    Text(L10n.text("Review \(changed.count)", "预览修改 \(changed.count)"))
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(changed.isEmpty)
-                .accessibilityIdentifier("reviewButton")
-            }
-            .controlSize(.large)
-            Text(model.recognitionHint)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.horizontal)
-        .padding(.top, 10)
-        .padding(.bottom, 8)
-        .background(.bar)
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+        .padding(.bottom, selecting ? 10 : 8)
+    }
+
+    private func selectionActionBar(targets: Set<UUID>, changed: [UUID]) -> some View {
+        let canRemove = !targets.isEmpty && !model.isPreparingDeletion
+        let canDelete = (!selected.isEmpty || !selectedFolders.isEmpty) && model.canDeleteLocalFiles
+        let canCleanup = canRemove || canDelete
+        return FloatingGlassGroup(spacing: 10) {
+            if typeSize.isAccessibilitySize {
+                VStack(spacing: 10) {
+                    if !changed.isEmpty {
+                        selectionReviewButton(changed: changed)
+                    }
+                    HStack(spacing: 10) {
+                        cleanupMenuButton(targets: targets, canRemove: canRemove, canDelete: canDelete, canCleanup: canCleanup)
+                        selectionIdentifyButton(targets: targets, compact: false)
+                    }
+                }
+            } else {
+                HStack(spacing: 10) {
+                    cleanupMenuButton(targets: targets, canRemove: canRemove, canDelete: canDelete, canCleanup: canCleanup)
+                    if changed.isEmpty {
+                        selectionIdentifyButton(targets: targets, compact: false)
+                    } else {
+                        selectionIdentifyButton(targets: targets, compact: true)
+                        selectionReviewButton(changed: changed)
+                    }
+                }
+            }
+        }
+    }
+
+    private func cleanupMenuButton(targets: Set<UUID>, canRemove: Bool, canDelete: Bool, canCleanup: Bool) -> some View {
+        Menu {
+            Button {
+                removalIDs = targets
+            } label: {
+                Label(L10n.text("Remove from list only", "仅从列表移除"), systemImage: "minus.circle")
+            }
+            .disabled(!canRemove)
+            .accessibilityIdentifier("batchRemoveButton")
+
+            Button(role: .destructive) {
+                model.prepareDeletion(documentIDs: selected.intersection(scopeIDs), folderIDs: selectedFolders)
+            } label: {
+                Label(L10n.text("Permanently delete from device…", "从本机永久删除…"), systemImage: "trash")
+            }
+            .tint(.red)
+            .disabled(!canDelete)
+            .accessibilityIdentifier("batchDeleteButton")
+        } label: {
+            Image(systemName: "trash")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(canCleanup ? Color.red : Color.secondary.opacity(0.45))
+                .frame(width: 50, height: 50)
+                .floatingGlassCircle(colorScheme: colorScheme, interactive: canCleanup)
+                .contentShape(Circle())
+        }
+        .disabled(!canCleanup)
+        .accessibilityLabel(L10n.text("Remove or delete selected items", "移除或删除所选项目"))
+        .accessibilityIdentifier("batchCleanupMenu")
+    }
+
+    @ViewBuilder
+    private func selectionIdentifyButton(targets: Set<UUID>, compact: Bool) -> some View {
+        let enabled = !targets.isEmpty
+        if compact {
+            Button {
+                model.identify(targets, automaticallyApply: true, respectScrapeScope: true)
+            } label: {
+                Image(systemName: "waveform")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(enabled ? Color.indigo : Color.secondary.opacity(0.45))
+                    .frame(width: 50, height: 50)
+                    .floatingGlassCircle(colorScheme: colorScheme, interactive: enabled)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(FloatingGlassButtonStyle())
+            .disabled(!enabled)
+            .accessibilityLabel(L10n.text("Auto-match", "自动匹配"))
+            .accessibilityIdentifier("identifyButton")
+        } else {
+            Button {
+                model.identify(targets, automaticallyApply: true, respectScrapeScope: true)
+            } label: {
+                Label(
+                    enabled
+                        ? L10n.text("Auto-match (\(targets.count))", "自动匹配 (\(targets.count))")
+                        : L10n.text("Auto-match", "自动匹配"),
+                    systemImage: "waveform"
+                )
+                .font(.body.weight(.semibold))
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .foregroundStyle(enabled ? Color.white : Color.secondary.opacity(0.6))
+                .frame(maxWidth: .infinity, minHeight: 50)
+                .padding(.horizontal, 16)
+                .floatingGlassCapsule(colorScheme: colorScheme, tint: enabled ? .indigo : nil, interactive: enabled)
+                .contentShape(Capsule())
+            }
+            .buttonStyle(FloatingGlassButtonStyle())
+            .disabled(!enabled)
+            .accessibilityIdentifier("identifyButton")
+        }
+    }
+
+    private func selectionReviewButton(changed: [UUID]) -> some View {
+        Button {
+            review = ReviewRequest(ids: changed)
+        } label: {
+            Text(L10n.text("Review \(changed.count)", "预览修改 \(changed.count)"))
+                .font(.body.weight(.semibold))
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity, minHeight: 50)
+                .padding(.horizontal, 16)
+                .floatingGlassCapsule(colorScheme: colorScheme, tint: .indigo, interactive: true)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(FloatingGlassButtonStyle())
+        .accessibilityIdentifier("reviewButton")
+    }
+
+    private func browsingActionBar(targets: Set<UUID>, changed: [UUID]) -> some View {
+        let summaryText = changed.isEmpty
+            ? (folder == nil
+               ? L10n.text("Library · \(targets.count) files", "全部资料库 · \(targets.count) 个文件")
+               : L10n.text("Folder · \(targets.count) files", "当前文件夹 · \(targets.count) 个文件"))
+            : L10n.text("\(changed.count) to review", "\(changed.count) 个待保存")
+
+        return Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 10) {
+                    browsingStatusLabel(text: summaryText, hasChanges: !changed.isEmpty)
+                    if !changed.isEmpty {
+                        browsingReviewPill(changed: changed, fullWidth: true)
+                    }
+                    browsingIdentifyPill(targets: targets, prominent: changed.isEmpty, fullWidth: true)
+                }
+                .padding(14)
+                .floatingGlassContainer(colorScheme: colorScheme, capsule: false)
+            } else {
+                HStack(spacing: 8) {
+                    browsingStatusLabel(text: summaryText, hasChanges: !changed.isEmpty)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if changed.isEmpty {
+                        browsingIdentifyPill(targets: targets, prominent: true, fullWidth: false)
+                    } else {
+                        Button {
+                            model.identify(targets, automaticallyApply: true, respectScrapeScope: true)
+                        } label: {
+                            Image(systemName: "waveform")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .frame(width: 34, height: 34)
+                                .background(Color(uiColor: .secondarySystemFill), in: Circle())
+                                .frame(minWidth: 40, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(FloatingGlassButtonStyle())
+                        .disabled(targets.isEmpty)
+                        .accessibilityLabel(L10n.text("Auto-match", "自动匹配"))
+                        .accessibilityIdentifier("identifyButton")
+
+                        browsingReviewPill(changed: changed, fullWidth: false)
+                    }
+                }
+                .padding(.leading, 16)
+                .padding(.trailing, 8)
+                .frame(minHeight: 54)
+                .floatingGlassContainer(colorScheme: colorScheme, capsule: true)
+            }
+        }
+    }
+
+    private func browsingStatusLabel(text: String, hasChanges: Bool) -> some View {
+        HStack(spacing: 8) {
+            if hasChanges {
+                Circle()
+                    .fill(.indigo)
+                    .frame(width: 8, height: 8)
+                    .accessibilityHidden(true)
+            }
+            Text(text)
+                .font(.subheadline.weight(hasChanges ? .medium : .regular))
+                .monospacedDigit()
+                .foregroundStyle(hasChanges ? .primary : .secondary)
+                .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                .minimumScaleFactor(0.82)
+        }
+    }
+
+    private func browsingIdentifyPill(targets: Set<UUID>, prominent: Bool, fullWidth: Bool) -> some View {
+        Button {
+            model.identify(targets, automaticallyApply: true, respectScrapeScope: true)
+        } label: {
+            Label(L10n.text("Auto-match", "自动匹配"), systemImage: "waveform")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(prominent ? Color.white : Color.primary)
+                .frame(maxWidth: fullWidth ? .infinity : nil)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(prominent ? Color.indigo : Color(uiColor: .secondarySystemFill), in: Capsule())
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(FloatingGlassButtonStyle())
+        .disabled(targets.isEmpty)
+        .accessibilityIdentifier("identifyButton")
+    }
+
+    private func browsingReviewPill(changed: [UUID], fullWidth: Bool) -> some View {
+        Button {
+            review = ReviewRequest(ids: changed)
+        } label: {
+            Text(L10n.text("Review \(changed.count)", "预览修改 \(changed.count)"))
+                .font(.subheadline.weight(.semibold))
+                .monospacedDigit()
+                .foregroundStyle(.white)
+                .frame(maxWidth: fullWidth ? .infinity : nil)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(Color.indigo, in: Capsule())
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(FloatingGlassButtonStyle())
+        .accessibilityIdentifier("reviewButton")
     }
 
     private var addButton: some View {
@@ -452,6 +695,122 @@ private struct LibraryContentsView: View {
             Label(L10n.text("Add audio", "添加音频"), systemImage: "plus")
         }
         .accessibilityIdentifier("addAudioButton")
+    }
+}
+
+struct FloatingGlassGroup<Content: View>: View {
+    var spacing: CGFloat = 10
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: spacing) {
+                content()
+            }
+        } else {
+            content()
+        }
+    }
+}
+
+struct FloatingGlassButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.78 : 1)
+    }
+}
+
+extension View {
+    @ViewBuilder
+    func optionalNavigationSubtitle(_ subtitle: String) -> some View {
+        if #available(iOS 26.0, *) {
+            self.navigationSubtitle(subtitle)
+        } else {
+            self
+        }
+    }
+
+    @ViewBuilder
+    func floatingGlassContainer(colorScheme: ColorScheme, capsule: Bool) -> some View {
+        if #available(iOS 26.0, *) {
+            if capsule {
+                self.glassEffect(.regular, in: .capsule)
+            } else {
+                self.glassEffect(.regular, in: .rect(cornerRadius: 24))
+            }
+        } else if capsule {
+            self.background {
+                Capsule()
+                    .fill(.regularMaterial)
+                    .overlay {
+                        Capsule().strokeBorder(
+                            colorScheme == .dark ? .white.opacity(0.22) : .black.opacity(0.08),
+                            lineWidth: 0.5
+                        )
+                    }
+                    .shadow(color: .black.opacity(colorScheme == .dark ? 0.35 : 0.10), radius: 8, y: 3)
+            }
+        } else {
+            self.background {
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .fill(.regularMaterial)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(
+                            colorScheme == .dark ? .white.opacity(0.22) : .black.opacity(0.08),
+                            lineWidth: 0.5
+                        )
+                    }
+                    .shadow(color: .black.opacity(colorScheme == .dark ? 0.35 : 0.10), radius: 8, y: 3)
+            }
+        }
+    }
+
+    @ViewBuilder
+    func floatingGlassCircle(colorScheme: ColorScheme, interactive: Bool) -> some View {
+        if #available(iOS 26.0, *) {
+            self.glassEffect(interactive ? .regular.interactive() : .regular, in: .circle)
+        } else {
+            self.background {
+                Circle()
+                    .fill(.regularMaterial)
+                    .overlay {
+                        Circle().strokeBorder(
+                            colorScheme == .dark ? .white.opacity(0.22) : .black.opacity(0.08),
+                            lineWidth: 0.5
+                        )
+                    }
+                    .shadow(color: .black.opacity(colorScheme == .dark ? 0.35 : 0.10), radius: 8, y: 3)
+            }
+        }
+    }
+
+    @ViewBuilder
+    func floatingGlassCapsule(colorScheme: ColorScheme, tint: Color?, interactive: Bool) -> some View {
+        if #available(iOS 26.0, *) {
+            if let tint {
+                self.glassEffect(interactive ? .regular.tint(tint).interactive() : .regular.tint(tint), in: .capsule)
+            } else {
+                self.glassEffect(interactive ? .regular.interactive() : .regular, in: .capsule)
+            }
+        } else {
+            self.background {
+                if let tint {
+                    Capsule()
+                        .fill(tint)
+                        .shadow(color: tint.opacity(0.28), radius: 8, y: 3)
+                } else {
+                    Capsule()
+                        .fill(.regularMaterial)
+                        .overlay {
+                            Capsule().strokeBorder(
+                                colorScheme == .dark ? .white.opacity(0.22) : .black.opacity(0.08),
+                                lineWidth: 0.5
+                            )
+                        }
+                        .shadow(color: .black.opacity(colorScheme == .dark ? 0.35 : 0.10), radius: 8, y: 3)
+                }
+            }
+        }
     }
 }
 

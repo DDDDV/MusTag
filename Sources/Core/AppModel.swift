@@ -54,9 +54,12 @@ final class AppModel: ObservableObject {
             }
         }
     }
-    private let filenamePreferences: UserDefaults?
+    private let scopedPreferences: UserDefaults?
     @Published var saveFilenamePolicy: SaveFilenamePolicy {
-        didSet { filenamePreferences?.set(saveFilenamePolicy.rawValue, forKey: "saveFilenamePolicy") }
+        didSet { scopedPreferences?.set(saveFilenamePolicy.rawValue, forKey: "saveFilenamePolicy") }
+    }
+    @Published var scrapeScope: ScrapeScope {
+        didSet { scopedPreferences?.set(scrapeScope.rawValue, forKey: "scrapeScope") }
     }
     @Published var metadataApplicationPolicy: MetadataApplicationPolicy {
         didSet {
@@ -141,14 +144,16 @@ final class AppModel: ObservableObject {
          preferences: UserDefaults = .standard) {
         self.preferences = preferences
         if !Self.isUITesting {
-            filenamePreferences = preferences
+            scopedPreferences = preferences
         } else {
             // Relaunch tests opt in to their own per-library suite.
-            filenamePreferences = ProcessInfo.processInfo.environment["MUSTAG_UI_TEST_LIBRARY_ID"]
+            scopedPreferences = ProcessInfo.processInfo.environment["MUSTAG_UI_TEST_LIBRARY_ID"]
                 .flatMap(UUID.init(uuidString:)).flatMap { UserDefaults(suiteName: "MusTagUITests-" + $0.uuidString) }
         }
-        saveFilenamePolicy = filenamePreferences?.string(forKey: "saveFilenamePolicy")
+        saveFilenamePolicy = scopedPreferences?.string(forKey: "saveFilenamePolicy")
             .flatMap(SaveFilenamePolicy.init(rawValue:)) ?? .keepOriginal
+        scrapeScope = scopedPreferences?.string(forKey: "scrapeScope")
+            .flatMap(ScrapeScope.init(rawValue:)) ?? .missingOnly
         if !Self.isUITesting, let data = preferences.data(forKey: "metadataApplicationPolicy"),
            let policy = try? JSONDecoder().decode(MetadataApplicationPolicy.self, from: data) {
             metadataApplicationPolicy = policy
@@ -813,20 +818,21 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func identify(_ ids: Set<UUID>, automaticallyApply: Bool = false, skipScrapedOrComplete: Bool = false) {
+    func identify(_ ids: Set<UUID>, automaticallyApply: Bool = false, respectScrapeScope: Bool = false) {
         guard !isWorking else { return }
         let targets = documents.filter { ids.contains($0.id) }
         guard !targets.isEmpty else { return }
-        let items = skipScrapedOrComplete ? targets.filter { !$0.isScrapedOrComplete } : targets
+        let scope: ScrapeScope = respectScrapeScope ? scrapeScope : .all
+        let items = targets.filter(scope.includes)
         let skipped = targets.count - items.count
-        let skippedSummary = L10n.text("Skipped (complete tags or already scraped): \(skipped)",
-                                       "已跳过（标签完整或已刮削）：\(skipped)")
+        let skippedSummary = L10n.text("Skipped (complete tags): \(skipped)",
+                                       "已跳过（标签已完整）：\(skipped)")
         guard !items.isEmpty else {
             completedCount = 0
             totalCount = 0
             notice = skippedSummary + "\n" + L10n.text(
-                "No tracks need matching. To re-match a track, open its details.",
-                "没有未刮削或刮削失败的歌曲。如需重新匹配单首歌曲，请进入该歌曲详情页。")
+                "No tracks are missing tags or cover art. To re-scrape all tracks, change the scraping scope in Settings or open a track's details.",
+                "没有缺失标签或封面的歌曲。如需全部重新刮削，可在「设置」中调整刮削范围，或进入单曲详情页重新匹配。")
             return
         }
         guard recognitionProvider != .acoustID || hasAPIKey else {

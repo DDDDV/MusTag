@@ -406,6 +406,34 @@ final class LibraryFlowTests: XCTestCase {
         XCTAssertTrue(document.isScrapedOrComplete, "Accepted matches keep their existing group even when provider fields are missing")
     }
 
+    func testScrapeScopeIncludesTracksByCompletenessOrAll() {
+        let tags = AudioTags(title: "Title", artist: "Artist", album: "Album", albumArtist: "Album artist",
+                             year: "2024", trackNumber: "3", discNumber: "1", genre: "Pop")
+        let cover = AudioArtwork(data: Data([1, 2, 3]), mimeType: "image/jpeg")
+        var document = AudioDocument(url: root.appendingPathComponent("complete.mp3"),
+                                     original: tags, draft: tags, duration: 1, error: nil,
+                                     originalArtwork: ArtworkReference(cover), draftArtwork: ArtworkReference(cover))
+        XCTAssertFalse(ScrapeScope.missingOnly.includes(document))
+        XCTAssertTrue(ScrapeScope.all.includes(document))
+
+        document.draftScrapeStatus = .matched
+        XCTAssertFalse(ScrapeScope.missingOnly.includes(document))
+        XCTAssertTrue(ScrapeScope.all.includes(document))
+
+        for field in TagField.allCases {
+            document.draft = tags
+            field.set("  ", in: &document.draft)
+            XCTAssertTrue(ScrapeScope.missingOnly.includes(document),
+                          "Even matched tracks missing \(field.rawValue) must be included under missingOnly")
+            XCTAssertTrue(ScrapeScope.all.includes(document), field.rawValue)
+        }
+
+        document.draft = tags
+        document.draftArtwork = nil
+        XCTAssertTrue(ScrapeScope.missingOnly.includes(document))
+        XCTAssertTrue(ScrapeScope.all.includes(document))
+    }
+
     @MainActor
     func testCompleteImportedAudioStaysInCompletedGroupAfterRestartAndReimport() async throws {
         let source = try audio("Already tagged", in: root)

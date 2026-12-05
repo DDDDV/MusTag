@@ -1,7 +1,7 @@
 import SwiftUI
 
 private enum SettingsDestination: Hashable {
-    case matchingRules, filename, backups, storage, licenses
+    case scrapeScope, matchingRules, filename, backups, storage, licenses
     case license(String)
 }
 
@@ -40,6 +40,16 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    NavigationLink(value: SettingsDestination.scrapeScope) {
+                        LabeledContent {
+                            Text(model.scrapeScope.shortLabel)
+                                .foregroundStyle(.secondary)
+                        } label: {
+                            Label(ScrapeScope.settingLabel, systemImage: "line.3.horizontal.decrease.circle")
+                        }
+                    }
+                    .accessibilityValue(model.scrapeScope.label)
+                    .accessibilityIdentifier("scrapeScopeButton")
                     NavigationLink(value: SettingsDestination.matchingRules) {
                         Label(L10n.text("Match write rules", "匹配写入规则"), systemImage: "slider.horizontal.3")
                     }
@@ -130,6 +140,7 @@ struct SettingsView: View {
             }
             .navigationDestination(for: SettingsDestination.self) { destination in
                 switch destination {
+                case .scrapeScope: ScrapeScopeSettingsView()
                 case .filename: FilenameSettingsView()
                 case .matchingRules: MatchingRulesView()
                 case .backups: BackupHistoryView()
@@ -237,6 +248,32 @@ private struct StorageSettingsView: View {
     private func refresh() async {
         let result = await model.storageUsage()
         if !Task.isCancelled { usage = result }
+    }
+}
+
+private struct ScrapeScopeSettingsView: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        Form {
+            Section {
+                Picker(L10n.text("Batch matching", "批量匹配范围"), selection: $model.scrapeScope) {
+                    ForEach(ScrapeScope.allCases) { scope in
+                        Text(scope.label).tag(scope)
+                            .accessibilityIdentifier("scrapeScope_\(scope.rawValue)")
+                    }
+                }
+                .pickerStyle(.inline)
+            } footer: {
+                Text(L10n.text(
+                    "\"Missing tags or cover only\" matches tracks missing any of the 8 tag fields (title, artist, album, album artist, release date, track, disc, genre) or cover art, including previously matched tracks that still have gaps. \"Re-scrape all tracks\" re-matches every track in the batch regardless of existing tags or scraping status.\n\nApplies to batch auto-match in the library and folders (including multi-select). Single-track details can always be re-matched. How matched tags are written still follows Match write rules.",
+                    "「仅刮削缺失」会对缺失任意 8 项标签（歌名、艺术家、专辑、专辑艺术家、发行日期、曲序、碟号、流派）或封面的歌曲执行批量匹配（包含此前已刮削但仍有缺失的歌曲），仅跳过标签与封面均完整的歌曲。「全部重新刮削」会无视已有完整标签或刮削记录，对范围内的全部歌曲重新识别。\n\n此设置作用于首页、文件夹及多选的批量匹配；单曲详情页仍可随时重新匹配。匹配后的写入方式仍遵循「匹配写入规则」。"
+                ))
+            }
+        }
+        .disabled(model.isWorking)
+        .navigationTitle(ScrapeScope.settingLabel)
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

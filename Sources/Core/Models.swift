@@ -158,6 +158,38 @@ enum MetadataSource: Sendable {
     case acoustID, shazamKit
 }
 
+enum ScrapeScope: String, CaseIterable, Codable, Identifiable, Sendable {
+    case missingOnly
+    case all
+
+    var id: String { rawValue }
+
+    static var settingLabel: String {
+        L10n.text("Scraping scope", "刮削范围")
+    }
+
+    var label: String {
+        switch self {
+        case .missingOnly: return L10n.text("Missing tags or cover only", "仅刮削缺失")
+        case .all: return L10n.text("Re-scrape all tracks", "全部重新刮削")
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .missingOnly: return L10n.text("Missing only", "仅刮削缺失")
+        case .all: return L10n.text("All tracks", "全部重新刮削")
+        }
+    }
+
+    func includes(_ document: AudioDocument) -> Bool {
+        switch self {
+        case .missingOnly: return !document.hasCompleteMetadata
+        case .all: return true
+        }
+    }
+}
+
 struct MetadataApplicationPolicy: Codable, Equatable, Sendable {
     enum Mode: String, Codable, CaseIterable, Sendable {
         case preferMatch, keepSelected

@@ -2,6 +2,8 @@ import SwiftUI
 
 struct TrackEditorView: View {
     @Environment(\.taskHidesBatchActions) private var taskHidesBatchActions
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
     let documentID: UUID
@@ -104,6 +106,12 @@ struct TrackEditorView: View {
                                 Text(L10n.text("Matches follow your match write rules in Settings. Review draft changes before saving.", "候选按设置中的匹配写入规则填入草稿。预览确认后保存。"))
                             }
                         }
+                    } else {
+                        Section {
+                            EmptyView()
+                        } footer: {
+                            Text(model.recognitionHint)
+                        }
                     }
                 }
                 .scrollDismissesKeyboard(.interactively)
@@ -139,31 +147,7 @@ struct TrackEditorView: View {
                 }
                 .safeAreaInset(edge: .bottom) {
                     if !taskHidesBatchActions {
-                        VStack(spacing: 10) {
-                            Button { model.identify([documentID], automaticallyApply: true) } label: {
-                                Label(document.isScrapedOrComplete
-                                      ? L10n.text("Re-match", "重新匹配")
-                                      : L10n.text("Auto-match", "自动匹配"), systemImage: "waveform")
-                                    .frame(maxWidth: .infinity)
-                            }
-                            .accessibilityIdentifier("trackIdentifyButton")
-                            .buttonStyle(.bordered)
-                            Button { showsReview = true } label: {
-                                Text(L10n.text("Review changes", "预览修改"))
-                                    .frame(maxWidth: .infinity)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(!document.hasChanges)
-                            .accessibilityIdentifier("trackReviewButton")
-                            Text(model.recognitionHint)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        .controlSize(.large)
-                        .padding(.horizontal)
-                        .padding(.top, 10)
-                        .padding(.bottom, 8)
-                        .background(.bar)
+                        trackActionBar(for: document)
                     }
                 }
                 .confirmationDialog(L10n.text("Discard unsaved changes?", "撤销尚未写入的修改？"), isPresented: $showsDiscard, titleVisibility: .visible) {
@@ -177,6 +161,50 @@ struct TrackEditorView: View {
         .onChange(of: model.document(documentID) == nil) { _, missing in
             if missing { dismiss() }
         }
+    }
+
+    private func trackActionBar(for document: AudioDocument) -> some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: 10))
+            : AnyLayout(HStackLayout(spacing: 10))
+        return FloatingGlassGroup(spacing: 10) {
+            layout {
+                Button { model.identify([documentID], automaticallyApply: true) } label: {
+                    Label(document.isScrapedOrComplete
+                          ? L10n.text("Re-match", "重新匹配")
+                          : L10n.text("Auto-match", "自动匹配"), systemImage: "waveform")
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .foregroundStyle(.indigo)
+                        .frame(maxWidth: .infinity, minHeight: 50)
+                        .padding(.horizontal, 14)
+                        .floatingGlassCapsule(colorScheme: colorScheme, tint: nil, interactive: !model.isWorking)
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(FloatingGlassButtonStyle())
+                .disabled(model.isWorking)
+                .accessibilityIdentifier("trackIdentifyButton")
+
+                Button { showsReview = true } label: {
+                    Text(L10n.text("Review changes", "预览修改"))
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .foregroundStyle(document.hasChanges ? Color.white : Color.secondary.opacity(0.6))
+                        .frame(maxWidth: .infinity, minHeight: 50)
+                        .padding(.horizontal, 14)
+                        .floatingGlassCapsule(colorScheme: colorScheme, tint: document.hasChanges ? .indigo : nil, interactive: document.hasChanges)
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(FloatingGlassButtonStyle())
+                .disabled(!document.hasChanges)
+                .accessibilityIdentifier("trackReviewButton")
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+        .padding(.bottom, 8)
     }
 
     private func candidateView(_ candidate: MetadataCandidate) -> some View {
