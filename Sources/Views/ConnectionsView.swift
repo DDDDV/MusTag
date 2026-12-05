@@ -98,6 +98,7 @@ struct ConnectionsView: View {
         .tint(.blue)
         .localDeletionConfirmation(isEnabled: isImportSheet)
         .libraryNotice(isEnabled: isImportSheet)
+        .audioExportFallbackAlert(isEnabled: isImportSheet)
     }
 
     private func importButton(_ mode: AudioPickerMode, title: String) -> some View {
@@ -326,6 +327,9 @@ struct LocalMusicFilesView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button(selecting ? L10n.text("Done", "完成") : L10n.text("Select", "选择")) {
+                    if !selecting {
+                        model.dismissSaveSummary()
+                    }
                     selecting.toggle()
                     selected = []
                 }
@@ -335,16 +339,63 @@ struct LocalMusicFilesView: View {
         }
         .safeAreaInset(edge: .bottom) {
             if selecting && !taskHidesBatchActions {
-                Button(role: .destructive) {
-                    model.prepareDeletion(urls: entries.filter { selected.contains($0.id) }.map(\.url))
-                } label: {
-                    Label(L10n.text("Delete selected items", "删除所选文件与文件夹"), systemImage: "trash")
-                        .frame(maxWidth: .infinity)
+                let selectedEntries = entries.filter { selected.contains($0.id) }
+                let selectedURLs = selectedEntries.map(\.url)
+                let hasUnsaved = selectedEntries.contains { model.hasUnsavedDraft(at: $0.url, isDirectory: $0.isDirectory) }
+                let canShowExport = !selectedEntries.isEmpty && !hasUnsaved
+                let isSingleFile = selectedEntries.count == 1 && !selectedEntries[0].isDirectory
+                HStack(spacing: 12) {
+                    Button(role: .destructive) {
+                        model.prepareDeletion(urls: selectedURLs)
+                    } label: {
+                        Label(canShowExport ? L10n.text("Delete", "删除") : L10n.text("Delete selected items", "删除所选文件与文件夹"),
+                              systemImage: "trash")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered).tint(.red).controlSize(.large)
+                    .disabled(selected.isEmpty || !model.canDeleteLocalFiles)
+                    .accessibilityLabel(L10n.text("Delete selected items", "删除所选文件与文件夹"))
+                    .accessibilityIdentifier("localFilesBatchDeleteButton")
+
+                    if canShowExport {
+                        if isSingleFile, let single = selectedEntries.first {
+                            Menu {
+                                Button {
+                                    model.requestOpenInOtherApp(localURL: single.url)
+                                } label: {
+                                    Label(L10n.text("Open in other app", "使用其他应用打开"), systemImage: "arrow.up.forward.app")
+                                }
+                                .disabled(!model.canExportLocalFiles)
+                                .accessibilityIdentifier("localFilesBatchOpenInOtherAppButton")
+
+                                Button {
+                                    model.requestShare(localURLs: [single.url])
+                                } label: {
+                                    Label(L10n.text("Share", "分享"), systemImage: "square.and.arrow.up")
+                                }
+                                .disabled(!model.canExportLocalFiles)
+                                .accessibilityIdentifier("localFilesBatchShareOptionButton")
+                            } label: {
+                                Label(L10n.text("Open / Share", "打开/分享"), systemImage: "square.and.arrow.up")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.borderedProminent).controlSize(.large)
+                            .disabled(!model.canExportLocalFiles)
+                            .accessibilityIdentifier("localFilesBatchExportMenu")
+                        } else {
+                            Button {
+                                model.requestShare(localURLs: selectedURLs)
+                            } label: {
+                                Label(L10n.text("Share", "分享"), systemImage: "square.and.arrow.up")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.borderedProminent).controlSize(.large)
+                            .disabled(!model.canExportLocalFiles)
+                            .accessibilityIdentifier("localFilesBatchShareButton")
+                        }
+                    }
                 }
-                .buttonStyle(.bordered).tint(.red).controlSize(.large)
-                .disabled(selected.isEmpty || !model.canDeleteLocalFiles)
                 .padding().background(.bar)
-                .accessibilityIdentifier("localFilesBatchDeleteButton")
             }
         }
         .task(id: "\(model.localFilesRevision)-\(model.isWorking)") {
@@ -394,13 +445,41 @@ struct LocalMusicFilesView: View {
         }
         .contextMenu {
             if !selecting {
+                if !model.hasUnsavedDraft(at: entry.url, isDirectory: entry.isDirectory) {
+                    if !entry.isDirectory {
+                        Button {
+                            model.requestOpenInOtherApp(localURL: entry.url)
+                        } label: {
+                            Label(L10n.text("Open in other app", "使用其他应用打开"), systemImage: "arrow.up.forward.app")
+                        }
+                        .disabled(!model.canExportLocalFiles)
+                        .accessibilityIdentifier("localFileOpenInOtherApp_\(entry.name)")
+
+                        Button {
+                            model.requestShare(localURLs: [entry.url])
+                        } label: {
+                            Label(L10n.text("Share", "分享"), systemImage: "square.and.arrow.up")
+                        }
+                        .disabled(!model.canExportLocalFiles)
+                        .accessibilityIdentifier("localFileShare_\(entry.name)")
+
+                        Divider()
+                    } else {
+                        Button {
+                            model.requestShare(localURLs: [entry.url])
+                        } label: {
+                            Label(L10n.text("Share files in folder", "分享文件夹内文件"), systemImage: "square.and.arrow.up")
+                        }
+                        .disabled(!model.canExportLocalFiles)
+                        .accessibilityIdentifier("localFolderShare_\(entry.name)")
+
+                        Divider()
+                    }
+                }
                 Button(role: .destructive) { model.prepareDeletion(urls: [entry.url]) } label: {
                     Label(L10n.text("Delete from this device", "从本机删除"), systemImage: "trash")
                 }
                 .disabled(!model.canDeleteLocalFiles)
-                if !entry.isDirectory {
-                    ShareLink(item: entry.url) { Label(L10n.text("Share", "分享"), systemImage: "square.and.arrow.up") }
-                }
             }
         }
     }

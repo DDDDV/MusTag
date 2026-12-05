@@ -17,6 +17,7 @@ struct LibraryView: View {
 private struct LibraryContentsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.taskHidesBatchActions) private var taskHidesBatchActions
+    @Environment(\.saveSummaryHidesLibraryBar) private var saveSummaryHidesLibraryBar
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject private var model: AppModel
@@ -154,6 +155,9 @@ private struct LibraryContentsView: View {
                 if model.libraryLoadState == .ready && (!scopeDocuments.isEmpty || !scopeFolderIDs.isEmpty) {
                     ToolbarItem(placement: folder == nil ? .topBarLeading : .topBarTrailing) {
                         Button(selecting ? L10n.text("Done", "完成") : L10n.text("Select", "选择")) {
+                            if !selecting {
+                                model.dismissSaveSummary()
+                            }
                             withAnimation(.snappy(duration: 0.22)) {
                                 selecting.toggle()
                                 selected = []
@@ -176,8 +180,18 @@ private struct LibraryContentsView: View {
             }
         }
         .safeAreaInset(edge: .bottom) {
-            if !taskHidesBatchActions && model.libraryLoadState == .ready && (!scopeDocuments.isEmpty || (selecting && !scopeFolderIDs.isEmpty)) {
+            let hidesIdleBrowsingBar = !selecting && changedTargetIDs.isEmpty && saveSummaryHidesLibraryBar
+            if !taskHidesBatchActions && !hidesIdleBrowsingBar && model.libraryLoadState == .ready && (!scopeDocuments.isEmpty || (selecting && !scopeFolderIDs.isEmpty)) {
                 batchActions
+            }
+        }
+        .onChange(of: model.saveSummary?.id) { _, id in
+            if id != nil, selecting {
+                withAnimation(.snappy(duration: 0.22)) {
+                    selecting = false
+                    selected = []
+                    selectedFolders = []
+                }
             }
         }
         .onChange(of: folder.map { current in model.folders.contains { $0.id == current.id } }, initial: true) { _, exists in
@@ -388,6 +402,23 @@ private struct LibraryContentsView: View {
         }
         .contextMenu {
             if !selecting, model.libraryLoadState == .ready {
+                if let exportable = AudioExportEligibility.exportableDocuments(in: folder, groups: model.groups) {
+                    Button {
+                        model.requestShare(documentIDs: exportable.map(\.id))
+                    } label: {
+                        Label(
+                            L10n.text(
+                                exportable.count == 1 ? "Share audio (1 file)" : "Share audio (\(exportable.count) files)",
+                                "分享文件夹内音频（\(exportable.count) 首）"
+                            ),
+                            systemImage: "square.and.arrow.up"
+                        )
+                    }
+                    .disabled(!model.canExportLocalFiles)
+                    .accessibilityIdentifier("folderShare_\(folder.name)")
+
+                    Divider()
+                }
                 Button(role: .destructive) { model.prepareDeletion(folderIDs: [folder.id]) } label: {
                     Label(L10n.text("Delete local folder", "删除本地文件夹"), systemImage: "trash")
                 }
@@ -432,6 +463,25 @@ private struct LibraryContentsView: View {
                 .accessibilityIdentifier("songDelete_\(document.fileName)")
             }
             .contextMenu {
+                if AudioExportEligibility.canExport(document) {
+                    Button {
+                        model.requestOpenInOtherApp(documentID: document.id)
+                    } label: {
+                        Label(L10n.text("Open in other app", "使用其他应用打开"), systemImage: "arrow.up.forward.app")
+                    }
+                    .disabled(!model.canExportLocalFiles)
+                    .accessibilityIdentifier("songOpenInOtherApp_\(document.fileName)")
+
+                    Button {
+                        model.requestShare(documentIDs: [document.id])
+                    } label: {
+                        Label(L10n.text("Share", "分享"), systemImage: "square.and.arrow.up")
+                    }
+                    .disabled(!model.canExportLocalFiles)
+                    .accessibilityIdentifier("songShare_\(document.fileName)")
+
+                    Divider()
+                }
                 Button(role: .destructive) { model.prepareDeletion(documentIDs: [document.id]) } label: {
                     Label(L10n.text("Delete local file", "删除本地文件"), systemImage: "trash")
                 }
@@ -464,6 +514,7 @@ private struct LibraryContentsView: View {
         let canRemove = !targets.isEmpty && !model.isPreparingDeletion
         let canDelete = (!selected.isEmpty || !selectedFolders.isEmpty) && model.canDeleteLocalFiles
         let canCleanup = canRemove || canDelete
+        let exportable = AudioExportEligibility.exportableDocuments(for: targets, in: scopeDocuments)
         return FloatingGlassGroup(spacing: 10) {
             if typeSize.isAccessibilitySize {
                 VStack(spacing: 10) {
@@ -473,6 +524,9 @@ private struct LibraryContentsView: View {
                     HStack(spacing: 10) {
                         cleanupMenuButton(targets: targets, canRemove: canRemove, canDelete: canDelete, canCleanup: canCleanup)
                         selectionIdentifyButton(targets: targets, compact: false)
+                        if let exportable {
+                            selectionExportButton(for: exportable)
+                        }
                     }
                 }
             } else {
@@ -480,12 +534,60 @@ private struct LibraryContentsView: View {
                     cleanupMenuButton(targets: targets, canRemove: canRemove, canDelete: canDelete, canCleanup: canCleanup)
                     if changed.isEmpty {
                         selectionIdentifyButton(targets: targets, compact: false)
+                        if let exportable {
+                            selectionExportButton(for: exportable)
+                        }
                     } else {
                         selectionIdentifyButton(targets: targets, compact: true)
                         selectionReviewButton(changed: changed)
                     }
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func selectionExportButton(for exportable: [AudioDocument]) -> some View {
+        let enabled = model.canExportLocalFiles
+        let circleIcon = Image(systemName: "square.and.arrow.up")
+            .font(.system(size: 18, weight: .semibold))
+            .foregroundStyle(enabled ? Color.indigo : Color.secondary.opacity(0.45))
+            .frame(width: 50, height: 50)
+            .floatingGlassCircle(colorScheme: colorScheme, interactive: enabled)
+            .contentShape(Circle())
+        if exportable.count == 1, let single = exportable.first {
+            Menu {
+                Button {
+                    model.requestOpenInOtherApp(documentID: single.id)
+                } label: {
+                    Label(L10n.text("Open in other app", "使用其他应用打开"), systemImage: "arrow.up.forward.app")
+                }
+                .disabled(!enabled)
+                .accessibilityIdentifier("batchOpenInOtherAppButton")
+
+                Button {
+                    model.requestShare(documentIDs: [single.id])
+                } label: {
+                    Label(L10n.text("Share", "分享"), systemImage: "square.and.arrow.up")
+                }
+                .disabled(!enabled)
+                .accessibilityIdentifier("batchShareOptionButton")
+            } label: {
+                circleIcon
+            }
+            .disabled(!enabled)
+            .accessibilityLabel(L10n.text("Open or share selected file", "打开或分享所选文件"))
+            .accessibilityIdentifier("batchExportMenu")
+        } else {
+            Button {
+                model.requestShare(documentIDs: exportable.map(\.id))
+            } label: {
+                circleIcon
+            }
+            .buttonStyle(FloatingGlassButtonStyle())
+            .disabled(!enabled)
+            .accessibilityLabel(L10n.text("Share \(exportable.count) files", "分享 \(exportable.count) 个文件"))
+            .accessibilityIdentifier("batchShareButton")
         }
     }
 

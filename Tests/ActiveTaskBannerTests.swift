@@ -43,6 +43,29 @@ final class ActiveTaskBannerTests: XCTestCase {
         let ready = ActiveTaskBannerState(status: .ready(4), completed: 4, total: 4)
         XCTAssertEqual(ready.detailProgress, 1)
         XCTAssertTrue(ready.canEdit)
+        XCTAssertFalse(ready.canShareSaved)
         XCTAssertEqual(ready.title, L10n.text("4 files ready", "4 个文件已就绪"))
+    }
+
+    func testSavedSummaryDistinguishesSingleAndBatchExportStates() {
+        let single = ActiveTaskBannerState(status: .saved(1), completed: 1, total: 1, savedFileName: "Sunny Day")
+        XCTAssertTrue(single.isFinished)
+        XCTAssertFalse(single.canEdit)
+        XCTAssertTrue(single.canShareSaved)
+        XCTAssertTrue(single.isSingleSaved)
+        XCTAssertEqual(single.savedCount, 1)
+        XCTAssertEqual(single.title, L10n.text("Saved 1 track", "已保存 1 首"))
+        XCTAssertEqual(single.subtitle, "Sunny Day")
+
+        let batch = ActiveTaskBannerState(status: .saved(3), completed: 3, total: 3)
+        XCTAssertTrue(batch.isFinished)
+        XCTAssertTrue(batch.canShareSaved)
+        XCTAssertFalse(batch.isSingleSaved)
+        XCTAssertEqual(batch.savedCount, 3)
+        XCTAssertEqual(batch.title, L10n.text("Saved 3 tracks", "已保存 3 首"))
+        XCTAssertEqual(batch.subtitle, L10n.text("Ready to share", "可立即分享"))
+
+        let partialFailure = ActiveTaskBannerState(status: .saved(2), completed: 2, total: 3, failures: ["bad.flac: failed"])
+        XCTAssertEqual(partialFailure.subtitle, L10n.text("1 failed · tap for details", "1 项失败 · 轻点查看"))
     }
 }

@@ -44,22 +44,46 @@ struct ActiveTaskBanner: View {
             }
             if state.canEdit {
                 Button(action: edit) {
-                    Text(L10n.text("Edit", "去编辑"))
-                        .font(.subheadline.weight(.semibold))
-                        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-                        .foregroundStyle(Color(uiColor: .systemBackground))
-                        .fixedSize()
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(Color.primary, in: Capsule())
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
+                    bannerActionPill(L10n.text("Edit", "去编辑"))
                 }
                 .accessibilityIdentifier("activeTaskEditButton")
+            } else if state.canShareSaved {
+                if state.isSingleSaved {
+                    Menu {
+                        Button {
+                            model.openSavedDocumentInOtherApp()
+                        } label: {
+                            Label(L10n.text("Open in other app", "使用其他应用打开"), systemImage: "arrow.up.forward.app")
+                        }
+                        .disabled(!model.canExportLocalFiles)
+                        .accessibilityIdentifier("activeTaskSaveOpenInOtherAppButton")
+
+                        Button {
+                            model.shareSavedDocuments()
+                        } label: {
+                            Label(L10n.text("Share", "分享"), systemImage: "square.and.arrow.up")
+                        }
+                        .disabled(!model.canExportLocalFiles)
+                        .accessibilityIdentifier("activeTaskSaveShareOptionButton")
+                    } label: {
+                        bannerActionPill(L10n.text("Open / Share", "打开/分享"))
+                    }
+                    .disabled(!model.canExportLocalFiles)
+                    .accessibilityIdentifier("activeTaskSaveExportMenu")
+                } else {
+                    Button {
+                        model.shareSavedDocuments()
+                    } label: {
+                        bannerActionPill(L10n.text("Share", "分享"))
+                    }
+                    .disabled(!model.canExportLocalFiles)
+                    .accessibilityIdentifier("activeTaskSaveShareButton")
+                }
             }
             if state.isFinished {
                 iconButton("xmark", label: L10n.text("Dismiss summary", "关闭汇总"), id: "activeTaskDismissButton") {
                     downloads.dismissSummary()
+                    model.dismissSaveSummary()
                 }
             }
         }
@@ -70,13 +94,39 @@ struct ActiveTaskBanner: View {
         .frame(minHeight: floating ? 54 : 44)
         .background { if floating { capsuleBackground } }
         .sheet(isPresented: $showingDetails) {
-            ActiveTaskDetails(stop: stop, edit: edit, done: {
-                showingDetails = false
-                downloads.dismissSummary()
-            })
+            ActiveTaskDetails(
+                stop: stop,
+                edit: edit,
+                openSaved: {
+                    showingDetails = false
+                    model.openSavedDocumentInOtherApp()
+                },
+                shareSaved: {
+                    showingDetails = false
+                    model.shareSavedDocuments()
+                },
+                done: {
+                    showingDetails = false
+                    downloads.dismissSummary()
+                    model.dismissSaveSummary()
+                }
+            )
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
         }
+    }
+
+    private func bannerActionPill(_ title: String) -> some View {
+        Text(title)
+            .font(.subheadline.weight(.semibold))
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+            .foregroundStyle(Color(uiColor: .systemBackground))
+            .fixedSize()
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Color.primary, in: Capsule())
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
     }
 
     @ViewBuilder private var capsuleBackground: some View {
@@ -136,7 +186,7 @@ private struct TaskIndicator: View {
     var body: some View {
         Group {
             if state.isFinished {
-                Image(systemName: state.canEdit ? "checkmark.circle" : "exclamationmark.circle")
+                Image(systemName: (state.canEdit || state.canShareSaved) ? "checkmark.circle" : "exclamationmark.circle")
                     .font(.system(size: 26, weight: .regular))
             } else {
                 ZStack {
@@ -170,6 +220,8 @@ private struct TaskIndicator: View {
 private struct ActiveTaskDetails: View {
     let stop: (ActiveTaskBannerState.StopAction) -> Void
     let edit: () -> Void
+    let openSaved: () -> Void
+    let shareSaved: () -> Void
     let done: () -> Void
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var downloads: ConnectionDownloads
@@ -198,6 +250,25 @@ private struct ActiveTaskDetails: View {
                             }
                             .monospacedDigit()
                             .padding(.vertical, 4)
+                        }
+                        if state.canShareSaved {
+                            let savedDocs = model.exportableSavedDocuments
+                            if !savedDocs.isEmpty {
+                                Section(L10n.text("Saved tracks", "已保存的歌曲")) {
+                                    ForEach(savedDocs) { doc in
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(doc.exportDisplayTitle)
+                                                .font(.subheadline.weight(.medium))
+                                            if doc.exportDisplayTitle != doc.fileName {
+                                                Text(doc.fileName)
+                                                    .font(.caption)
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                        }
+                                        .accessibilityIdentifier("savedTaskFile_\(doc.fileName)")
+                                    }
+                                }
+                            }
                         }
                         if !state.failures.isEmpty {
                             Section(L10n.text("Failed items", "失败明细")) {
@@ -239,6 +310,27 @@ private struct ActiveTaskDetails: View {
                 Button(action.label) { stop(action) }
                     .buttonStyle(TaskDetailButtonStyle(primary: false))
                     .accessibilityIdentifier("taskDetailsStopButton")
+            } else if state.canShareSaved {
+                VStack(spacing: 8) {
+                    if state.isSingleSaved {
+                        Button(L10n.text("Open in other app", "使用其他应用打开"), action: openSaved)
+                            .buttonStyle(TaskDetailButtonStyle(primary: true))
+                            .disabled(!model.canExportLocalFiles)
+                            .accessibilityIdentifier("taskDetailsOpenSavedButton")
+                        Button(L10n.text("Share", "分享"), action: shareSaved)
+                            .buttonStyle(TaskDetailButtonStyle(primary: false))
+                            .disabled(!model.canExportLocalFiles)
+                            .accessibilityIdentifier("taskDetailsShareSavedButton")
+                    } else {
+                        Button(L10n.text("Share \(state.savedCount) files", "分享 \(state.savedCount) 个文件"), action: shareSaved)
+                            .buttonStyle(TaskDetailButtonStyle(primary: true))
+                            .disabled(!model.canExportLocalFiles)
+                            .accessibilityIdentifier("taskDetailsShareSavedButton")
+                    }
+                    Button(L10n.text("Done", "完成"), action: done)
+                        .buttonStyle(TaskDetailButtonStyle(primary: false))
+                        .accessibilityIdentifier("taskDetailsDoneButton")
+                }
             } else if state.isFinished {
                 Button(state.canEdit ? L10n.text("Edit on Home", "前往首页编辑") : L10n.text("Done", "完成"),
                        action: state.canEdit ? edit : done)

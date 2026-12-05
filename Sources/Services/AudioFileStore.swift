@@ -1480,6 +1480,98 @@ actor AudioFileStore {
         try ownedURL(for: document)
     }
 
+    struct VerifiedExportFile: Equatable, Sendable {
+        let documentID: UUID?
+        let url: URL
+        let fileSize: Int64
+
+        init(documentID: UUID? = nil, url: URL, fileSize: Int64) {
+            self.documentID = documentID
+            self.url = url
+            self.fileSize = fileSize
+        }
+    }
+
+    struct ExportVerificationResult: Equatable, Sendable {
+        var files: [VerifiedExportFile] = []
+        var missing: [String] = []
+    }
+
+    func verifiedExportFiles(for documents: [AudioDocument]) -> ExportVerificationResult {
+        var result = ExportVerificationResult()
+        var seen = Set<String>()
+        for document in documents {
+            let candidateURL: URL
+            if let path = document.libraryRelativePath, let lexical = try? lexicalURL(path) {
+                candidateURL = lexical
+            } else {
+                candidateURL = document.url
+            }
+            do {
+                let validated = try validatedLibraryURL(candidateURL, requireRegularFile: true)
+                let attributes = try manager.attributesOfItem(atPath: validated.path)
+                let size = (attributes[.size] as? NSNumber)?.int64Value ?? 0
+                if seen.insert(validated.path).inserted {
+                    result.files.append(VerifiedExportFile(documentID: document.id, url: validated, fileSize: size))
+                }
+            } catch {
+                result.missing.append(document.fileName)
+            }
+        }
+        return result
+    }
+
+    func verifiedExportFiles(for urls: [URL], expandDirectories: Bool = false) -> ExportVerificationResult {
+        var result = ExportVerificationResult()
+        var seen = Set<String>()
+        for rawURL in urls {
+            let validated: URL
+            do {
+                validated = try validatedLibraryURL(rawURL)
+            } catch {
+                result.missing.append(rawURL.lastPathComponent)
+                continue
+            }
+            guard let attributes = try? manager.attributesOfItem(atPath: validated.path),
+                  let type = attributes[.type] as? FileAttributeType else {
+                result.missing.append(validated.lastPathComponent)
+                continue
+            }
+            if type == .typeRegular {
+                let size = (attributes[.size] as? NSNumber)?.int64Value ?? 0
+                if seen.insert(validated.path).inserted {
+                    result.files.append(VerifiedExportFile(url: validated, fileSize: size))
+                }
+            } else if type == .typeDirectory, expandDirectories {
+                let fd = LocalFileTree.openReadOnly(validated, flags: O_DIRECTORY)
+                guard fd >= 0 else {
+                    result.missing.append(validated.lastPathComponent)
+                    continue
+                }
+                defer { close(fd) }
+                var collected: [(relative: String, file: VerifiedExportFile)] = []
+                do {
+                    try LocalFileTree.walk(fd, includeHidden: false) { _, _, info, relative in
+                        let child = validated.appendingPathComponent(relative).standardizedFileURL
+                        if let validChild = try? self.validatedLibraryURL(child, requireRegularFile: true) {
+                            collected.append((relative, VerifiedExportFile(url: validChild, fileSize: Int64(info.st_size))))
+                        }
+                    }
+                } catch {
+                    result.missing.append(validated.lastPathComponent)
+                    continue
+                }
+                collected.sort { $0.relative.localizedStandardCompare($1.relative) == .orderedAscending }
+                for entry in collected where seen.insert(entry.file.url.path).inserted {
+                    result.files.append(entry.file)
+                }
+            } else {
+                result.missing.append(validated.lastPathComponent)
+            }
+        }
+        return result
+    }
+
     /// Check both lexical containment and every component below the trusted root.
     /// A library subfolder replaced by a symlink must never redirect a save.
     private func validatedLibraryURL(_ url: URL, requireRegularFile: Bool = false) throws -> URL {

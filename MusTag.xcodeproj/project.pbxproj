@@ -10,11 +10,13 @@
 		008FBF181715D2AF5052537D /* decode_pitch.c in Sources */ = {isa = PBXBuildFile; fileRef = 4D93D0EFA3DCC078AAFC1319 /* decode_pitch.c */; };
 		0137512015D0FEDC1A2444D7 /* NNFilterSSE4.1.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B8947D3C152AE7B608DB558A /* NNFilterSSE4.1.cpp */; };
 		0142D55CA8B63E558CA90E31 /* vorbisfile.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 613B193C9133D765B9DB8988 /* vorbisfile.cpp */; };
+		01A3E013A8CAB09398A6D24F /* AudioExportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E47408256E14C73366CF3A3F /* AudioExportTests.swift */; };
 		01CF6233E09F62E864727012 /* tbytevectorstream.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C46185F6ADAE2285B037B6D8 /* tbytevectorstream.cpp */; };
 		020C22C2BFACADD2938A775B /* silence_remover.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 750A79705E076C8F4C05F469 /* silence_remover.cpp */; };
 		023DADC1E419467E290E4477 /* fileref.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 9F5EE2AE135B0273C5AD3F17 /* fileref.cpp */; };
 		02D4C16C9D3A9E4A1D55F5E3 /* matroskasimpletag.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 142562E8F2778EAB20DD3D98 /* matroskasimpletag.cpp */; };
 		036F11DDCE5BE9094F533FCB /* xingheader.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 894A38392EE226C21B4C0AF5 /* xingheader.cpp */; };
+		037280F159D63E260774879A /* AudioExportPresenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3EF925C41514538AA028319 /* AudioExportPresenter.swift */; };
 		03E2EA0BE41665BEE86DB683 /* matroskachapters.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E4CA53F301D011AC12AF3F68 /* matroskachapters.cpp */; };
 		044866048148B82B14DA2E94 /* NNFilterAVX2.cpp in Sources */ = {isa = PBXBuildFile; fileRef = BB6F1698ABABE3FA4E2447F8 /* NNFilterAVX2.cpp */; };
 		049D9AD5262B3DFCFBC5914F /* apetag.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 9B71A52E8F557FE2223C0C48 /* apetag.cpp */; };
@@ -345,6 +347,7 @@
 		CECBDA0CAEC33860796FE2C7 /* NativeMetadataCodec.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2FCB4BB1F1B457FAFC1B9B9 /* NativeMetadataCodec.swift */; };
 		CEECD7480CE7263BBD30E748 /* BackupHistoryIndexTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92EC2E0711820B125D5AB414 /* BackupHistoryIndexTests.swift */; };
 		CF5E80637BEFADD3AE9B76CA /* ConnectionAddress.swift in Sources */ = {isa = PBXBuildFile; fileRef = C85AC7AD15EF7B6A58AA1094 /* ConnectionAddress.swift */; };
+		CF60B358E70758C3D5168A84 /* AudioExportModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 286793A491945D2779E0B38A /* AudioExportModels.swift */; };
 		D0BBFB01DFCB8B81A8B8D672 /* tables_NLSF_CB_NB_MB.c in Sources */ = {isa = PBXBuildFile; fileRef = F6CD839F4CB2D36B332BC172 /* tables_NLSF_CB_NB_MB.c */; };
 		D0EFE44EDB5AC66A248098A7 /* mp4item.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 09875760E2453A79350D7380 /* mp4item.cpp */; };
 		D208C7887D8CA97E98657562 /* matroskaseekhead.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 15EFDF1551CA03E25432701A /* matroskaseekhead.cpp */; };
@@ -563,6 +566,7 @@
 		23F6F032716E302B017B377B /* pitch_est_tables.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = pitch_est_tables.c; sourceTree = "<group>"; };
 		24247F31A512C6A13F65C0FE /* matroskaproperties.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = matroskaproperties.cpp; sourceTree = "<group>"; };
 		27E9ED9CFF94E76488302A4F /* mpegheader.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = mpegheader.cpp; sourceTree = "<group>"; };
+		286793A491945D2779E0B38A /* AudioExportModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioExportModels.swift; sourceTree = "<group>"; };
 		28C5F658EC879CC2BB4FC60D /* apeproperties.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = apeproperties.cpp; sourceTree = "<group>"; };
 		29999A2E64F9AC1B3DBBC306 /* modfile.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = modfile.cpp; sourceTree = "<group>"; };
 		29CE7F1166CFAF42D641568B /* ebmlfloatelement.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ebmlfloatelement.cpp; sourceTree = "<group>"; };
@@ -854,6 +858,7 @@
 		D301E27A45D4CD20A1166C92 /* WiFiImportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WiFiImportTests.swift; sourceTree = "<group>"; };
 		D3338916DE94843EDA87102C /* PLC.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = PLC.c; sourceTree = "<group>"; };
 		D3DFC54EF135CE36B6AB4284 /* mp4qtchapterlist.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = mp4qtchapterlist.cpp; sourceTree = "<group>"; };
+		D3EF925C41514538AA028319 /* AudioExportPresenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioExportPresenter.swift; sourceTree = "<group>"; };
 		D4815907F16E4AB322321791 /* ShazamFlowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShazamFlowTests.swift; sourceTree = "<group>"; };
 		D49774AB24D3F1DC1CCD5FC0 /* stereo_MS_to_LR.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = stereo_MS_to_LR.c; sourceTree = "<group>"; };
 		D551D50A36D7582B6F8379A7 /* CoverArtUITestSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoverArtUITestSupport.swift; sourceTree = "<group>"; };
@@ -882,6 +887,7 @@
 		E280FDF8BB792BA73871DAB8 /* celt_decoder.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = celt_decoder.c; sourceTree = "<group>"; };
 		E339CEB3A7F6AE90C830EA3E /* tag.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = tag.cpp; sourceTree = "<group>"; };
 		E3BF2D5B6BC3D4182A86369D /* dsdifffile.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = dsdifffile.cpp; sourceTree = "<group>"; };
+		E47408256E14C73366CF3A3F /* AudioExportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioExportTests.swift; sourceTree = "<group>"; };
 		E4CA53F301D011AC12AF3F68 /* matroskachapters.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = matroskachapters.cpp; sourceTree = "<group>"; };
 		E59906C807A2419DAA7734C4 /* CircleBuffer.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = CircleBuffer.cpp; sourceTree = "<group>"; };
 		E5D58C237ED5F6B8BB5FDCA7 /* sharedbook.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = sharedbook.c; sourceTree = "<group>"; };
@@ -1139,6 +1145,7 @@
 				9B74B916588E8543F79D9470 /* ActiveTaskBanner.swift */,
 				CBBD471DC6B72DAC96E8AB70 /* ArtworkView.swift */,
 				43893B92F46E3599A78B9789 /* AudioDocumentPicker.swift */,
+				D3EF925C41514538AA028319 /* AudioExportPresenter.swift */,
 				8CDB7F5DE62F26C65BE9BF55 /* BackupHistoryView.swift */,
 				6898BDC066FE5BA0CFF26068 /* ConnectionsView.swift */,
 				4261E1C02FDC23A6F91D7442 /* LibraryView.swift */,
@@ -1322,6 +1329,7 @@
 			children = (
 				E8A6E4C17BDC21FB88C93991 /* ActiveTaskBannerState.swift */,
 				ADBF4B8366B7C2F346153CFA /* AppModel.swift */,
+				286793A491945D2779E0B38A /* AudioExportModels.swift */,
 				C9696E0E1B81C0F8C96A3186 /* AudioFormats.swift */,
 				0566625AB17191699C73194D /* BackupHistoryIndex.swift */,
 				C85AC7AD15EF7B6A58AA1094 /* ConnectionAddress.swift */,
@@ -1866,6 +1874,7 @@
 				B367D879E935B6D305CDB5AA /* ActiveTaskBannerTests.swift */,
 				86B663F725EF1153B6BA1640 /* AppleMusicMetadataTests.swift */,
 				ACA7ADB6162DCCACA2AFA735 /* ArtworkFlowTests.swift */,
+				E47408256E14C73366CF3A3F /* AudioExportTests.swift */,
 				C555F0107DC55686186D5626 /* AudioFileStoreTests.swift */,
 				A7539C1F42364E7024DE5722 /* AudioMetadataBackupTests.swift */,
 				92EC2E0711820B125D5AB414 /* BackupHistoryIndexTests.swift */,
@@ -2267,6 +2276,8 @@
 				DF2382BDB4423973B4CF40F3 /* ArtworkView.swift in Sources */,
 				2D7199ED47A884B548D111D5 /* AudioContainer.swift in Sources */,
 				EBC2B80E6D8D5B929886A8D0 /* AudioDocumentPicker.swift in Sources */,
+				CF60B358E70758C3D5168A84 /* AudioExportModels.swift in Sources */,
+				037280F159D63E260774879A /* AudioExportPresenter.swift in Sources */,
 				69AFBE37EB4A274B520B182A /* AudioFileStore.swift in Sources */,
 				AC27D92CE30092279D9C5C36 /* AudioFormats.swift in Sources */,
 				ED3174FC082AC59B4AF83355 /* AudioMetadataBackup.swift in Sources */,
@@ -2694,6 +2705,7 @@
 				601D42335FAA698EFC83B770 /* ActiveTaskBannerTests.swift in Sources */,
 				E1D95449B76F80799F25EE5C /* AppleMusicMetadataTests.swift in Sources */,
 				8A80417D5A9AEDFF15A4AA50 /* ArtworkFlowTests.swift in Sources */,
+				01A3E013A8CAB09398A6D24F /* AudioExportTests.swift in Sources */,
 				EAB69EBD857E0943301D76C5 /* AudioFileStoreTests.swift in Sources */,
 				F65342C3177B9FAA78AA777D /* AudioMetadataBackupTests.swift in Sources */,
 				CEECD7480CE7263BBD30E748 /* BackupHistoryIndexTests.swift in Sources */,

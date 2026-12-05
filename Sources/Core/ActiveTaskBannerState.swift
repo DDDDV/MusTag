@@ -45,7 +45,7 @@ struct ActiveTaskItem: Identifiable, Equatable, Sendable {
 
 struct ActiveTaskBannerState: Equatable {
     enum Status: Equatable {
-        case working(ActiveTaskPhase), ready(Int), failed, cancelled, noAudio
+        case working(ActiveTaskPhase), ready(Int), saved(Int), failed, cancelled, noAudio
     }
     enum StopAction { case download, operation, deletionCheck }
 
@@ -57,6 +57,7 @@ struct ActiveTaskBannerState: Equatable {
     var items: [ActiveTaskItem] = []
     var failures: [String] = []
     var stopAction: StopAction?
+    var savedFileName: String? = nil
 
     @MainActor
     static func current(model: AppModel, downloads: ConnectionDownloads) -> Self? {
@@ -84,6 +85,18 @@ struct ActiveTaskBannerState: Equatable {
                         items: items, failures: useDownloadCounts ? downloads.failures : [],
                         stopAction: phase == .checking ? .deletionCheck : (model.canCancelOperation ? .operation : nil))
         }
+        if let summary = model.saveSummary {
+            let saved = model.exportableSavedDocuments
+            if !saved.isEmpty {
+                return Self(
+                    status: .saved(saved.count),
+                    completed: saved.count,
+                    total: max(summary.totalCount, saved.count),
+                    failures: summary.failures,
+                    savedFileName: saved.count == 1 ? saved[0].exportDisplayTitle : nil
+                )
+            }
+        }
         guard let batch, downloads.summary != nil else { return nil }
         let status: Status
         switch batch.outcome {
@@ -102,6 +115,7 @@ struct ActiveTaskBannerState: Equatable {
         switch status {
         case .working(let phase): phase.title
         case .ready(let count): L10n.text(count == 1 ? "1 file ready" : "\(count) files ready", "\(count) 个文件已就绪")
+        case .saved(let count): L10n.text(count == 1 ? "Saved 1 track" : "Saved \(count) tracks", "已保存 \(count) 首")
         case .failed: L10n.text("Download finished · \(failures.count) failed", "下载完成 · \(failures.count) 项失败")
         case .cancelled: L10n.text("Cancelled", "已取消")
         case .noAudio: L10n.text("No supported audio found", "未找到支持的音频文件")
@@ -140,6 +154,14 @@ struct ActiveTaskBannerState: Equatable {
             return active.count == 1 ? first.fileName :
                 L10n.text("\(first.fileName) and \(active.count - 1) more", "\(first.fileName) 等 \(active.count) 个文件")
         case .ready: return L10n.text("Imported into library", "已导入资料库")
+        case .saved(let count):
+            if count == 1, let savedFileName, !savedFileName.isEmpty {
+                return savedFileName
+            }
+            if !failures.isEmpty {
+                return L10n.text("\(failures.count) failed · tap for details", "\(failures.count) 项失败 · 轻点查看")
+            }
+            return L10n.text("Ready to share", "可立即分享")
         case .failed: return L10n.text("Tap to see failure details", "轻点查看失败原因")
         case .cancelled: return failures.isEmpty ? L10n.text("Completed files were kept", "已保留已完成的文件")
             : L10n.text("Tap to see failure details", "轻点查看失败原因")
@@ -169,6 +191,21 @@ struct ActiveTaskBannerState: Equatable {
     var canEdit: Bool {
         if case .ready(let count) = status { return count > 0 }
         return false
+    }
+
+    var canShareSaved: Bool {
+        if case .saved(let count) = status { return count > 0 }
+        return false
+    }
+
+    var isSingleSaved: Bool {
+        if case .saved(1) = status { return true }
+        return false
+    }
+
+    var savedCount: Int {
+        if case .saved(let count) = status { return count }
+        return 0
     }
 
     var isFinished: Bool {

@@ -2066,6 +2066,131 @@ final class MusTagUITests: XCTestCase {
         waitForExpectations(timeout: 3)
     }
 
+    func testExportEntriesHideForDraftsAndCoexistBetweenSelectionAndSaveBanner() {
+        launchWithFolders()
+        let standalone = app.buttons["audioRow_UI Test.m4a"]
+        let musicFolder = app.buttons["folderRow_Music Folder"]
+        let emptyFolder = app.buttons["folderRow_Empty Folder"]
+        XCTAssertTrue(standalone.waitForExistence(timeout: 15))
+        XCTAssertTrue(musicFolder.exists)
+
+        // 1A: Saved track in editor shows top-bar export menu and More menu export items.
+        standalone.tap()
+        let trackExport = app.buttons["trackExportMenuButton"]
+        XCTAssertTrue(trackExport.waitForExistence(timeout: 5))
+        trackExport.tap()
+        let openInMenuItem = app.buttons["trackOpenInOtherAppButton"]
+        XCTAssertTrue(openInMenuItem.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["trackShareButton"].exists)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)).tap()
+        XCTAssertTrue(openInMenuItem.waitForNonExistence(timeout: 3))
+
+        // Editing creates an unsaved draft -> immediately hides export entries in toolbar and More menu.
+        let title = app.descendants(matching: .any).matching(identifier: "tag_title").firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        title.tap()
+        title.typeText("Draft ")
+        dismissFormKeyboard()
+        XCTAssertFalse(trackExport.exists, "Unsaved drafts must hide the top-bar export menu")
+        app.buttons["trackMoreButton"].tap()
+        let deleteItem = app.buttons["trackDeleteButton"]
+        XCTAssertTrue(deleteItem.waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["trackMoreOpenInOtherAppButton"].exists)
+        XCTAssertFalse(app.buttons["trackMoreShareButton"].exists)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)).tap()
+        XCTAssertTrue(deleteItem.waitForNonExistence(timeout: 3))
+
+        // Return to library: draft row hides context-menu export; saved folder shows Share; empty folder hides Share.
+        app.navigationBars["Edit tags"].buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(standalone.waitForExistence(timeout: 5))
+
+        standalone.press(forDuration: 1.0)
+        XCTAssertTrue(app.buttons["Delete local file"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["Open in other app"].exists)
+        XCTAssertFalse(app.buttons["Share"].exists)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).tap()
+
+        emptyFolder.press(forDuration: 1.0)
+        XCTAssertTrue(app.buttons["Delete local folder"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Share audio")).firstMatch.exists)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).tap()
+
+        musicFolder.press(forDuration: 1.0)
+        XCTAssertTrue(app.buttons["Share audio (2 files)"].waitForExistence(timeout: 3))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).tap()
+
+        // 4A Multi-select: saved folder -> direct Share button; mixed with draft -> Share hides and Review appears.
+        let select = app.buttons["librarySelectButton"]
+        select.tap()
+        app.buttons["folderSelection_Music Folder"].tap()
+        XCTAssertTrue(app.buttons["batchShareButton"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["reviewButton"].exists)
+
+        standalone.tap()
+        XCTAssertTrue(app.buttons["reviewButton"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["batchShareButton"].exists)
+        XCTAssertFalse(app.buttons["batchExportMenu"].exists)
+
+        // Saving from 4A exits selection mode automatically and hands off to 5A post-save banner.
+        app.buttons["reviewButton"].tap()
+        let save = app.buttons["confirmSaveButton"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        save.tap()
+
+        let saveBannerMenu = app.buttons["activeTaskSaveExportMenu"]
+        XCTAssertTrue(saveBannerMenu.waitForExistence(timeout: 15))
+        XCTAssertEqual(select.label, "Select", "Saving from selection mode must exit selection mode")
+        XCTAssertFalse(app.buttons["identifyButton"].exists, "Idle browsing bar must hide while 5A save banner is visible")
+        capture("export-post-save-banner")
+
+        // Entering 4A while 5A is displayed immediately dismisses 5A and shows 4A cleanly.
+        select.tap()
+        XCTAssertTrue(saveBannerMenu.waitForNonExistence(timeout: 3))
+        standalone.tap()
+        XCTAssertTrue(app.buttons["batchExportMenu"].waitForExistence(timeout: 3))
+        select.tap()
+        XCTAssertTrue(app.buttons["identifyButton"].waitForExistence(timeout: 3))
+    }
+
+    func testOpenInFallbackOpensSystemShareSheetAndLocalFilesShowsExportActions() {
+        launchWithAudio()
+        let audio = app.buttons["audioRow_UI Test.m4a"]
+        XCTAssertTrue(audio.waitForExistence(timeout: 15))
+        audio.tap()
+
+        let exportMenu = app.buttons["trackExportMenuButton"]
+        XCTAssertTrue(exportMenu.waitForExistence(timeout: 5))
+        exportMenu.tap()
+        app.buttons["trackOpenInOtherAppButton"].tap()
+
+        // On a simulator without a third-party audio player, the fallback alert offers Share instead.
+        let fallbackShare = app.buttons["exportFallbackShareButton"]
+        if fallbackShare.waitForExistence(timeout: 5) {
+            fallbackShare.tap()
+        }
+
+        let shareSheet = app.otherElements["ActivityListView"]
+        XCTAssertTrue(shareSheet.waitForExistence(timeout: 8))
+        capture("export-share-sheet")
+        let closeShare = app.buttons["Close"].firstMatch
+        if closeShare.exists && closeShare.isHittable {
+            closeShare.tap()
+        } else {
+            app.swipeDown()
+        }
+        XCTAssertTrue(shareSheet.waitForNonExistence(timeout: 5))
+
+        // Connections -> Local music folder shows Open / Share in multi-select bar.
+        app.navigationBars["Edit tags"].buttons.element(boundBy: 0).tap()
+        app.tabBars.buttons["Connections"].tap()
+        app.buttons["connectionLocalFolderButton"].tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "localFileRow_UI Test.m4a").firstMatch.waitForExistence(timeout: 5))
+        app.buttons["localFilesSelectButton"].tap()
+        app.buttons["localFileSelection_UI Test.m4a"].tap()
+        XCTAssertTrue(app.buttons["localFilesBatchExportMenu"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["localFilesBatchDeleteButton"].exists)
+    }
+
     private func launchWithAudio() {
         app.terminate()
         app.launchArguments.append("--ui-testing-with-audio")

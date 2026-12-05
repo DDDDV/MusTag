@@ -22,6 +22,7 @@ final class AppModel: ObservableObject {
     @Published var documents: [AudioDocument] = [] {
         didSet {
             invalidateLibrary()
+            pruneSaveSummary()
             if backupHistoryUsesLibrary { indexBackupHistory() }
         }
     }
@@ -41,6 +42,9 @@ final class AppModel: ObservableObject {
     private var backupRefreshID: UUID?
     @Published private(set) var missingBackupAudioIDs: Set<UUID> = []
     @Published var deletionPlan: LocalDeletionPlan?
+    @Published private(set) var saveSummary: SaveSummary?
+    @Published private(set) var activeExportRequest: AudioExportRequest?
+    @Published private(set) var exportFallback: AudioExportFallback?
     @Published var isShowingImportSources = false
     @Published var isShowingReview = false
     @Published private(set) var isPreparingDeletion = false
@@ -86,6 +90,7 @@ final class AppModel: ObservableObject {
     private var activityLease: LocalLibraryAccess.Lease?
     private var deletionLease: LocalLibraryAccess.Lease?
     private var deletionPreparationTask: Task<Void, Never>?
+    private var exportPreparationTask: Task<Void, Never>?
     private var deletionRequestID: UUID?
     private var isDeletingLocalFiles = false
     private var pendingExternalCheck = false
@@ -228,7 +233,12 @@ final class AppModel: ObservableObject {
     var isWorking: Bool { operation != nil || isPreparingDeletion || deletionPlan != nil || isReconciling || isCleaningHistory }
     var localLibraryDirectory: URL { fileStore.libraryDirectory }
     var canDeleteLocalFiles: Bool { libraryLoadState == .ready && !isWorking && deletionLease == nil }
+    var canExportLocalFiles: Bool { libraryLoadState == .ready && !isWorking && deletionLease == nil }
     var canCancelOperation: Bool { operation != nil && !isDeletingLocalFiles }
+    var exportableSavedDocuments: [AudioDocument] {
+        guard let summary = saveSummary else { return [] }
+        return AudioExportEligibility.exportableDocuments(forOrderedIDs: summary.savedIDs, in: documents)
+    }
 
     func enqueueLocalImports(_ urls: [URL], downloadBatchID: UUID? = nil,
                              onCompletion: ((_ failures: [String], _ cancelled: Bool) -> Void)? = nil) {
@@ -476,6 +486,9 @@ final class AppModel: ObservableObject {
     func prepareDeletion(documentIDs: Set<UUID> = [], folderIDs: Set<String> = [], urls: [URL] = []) {
         guard canDeleteLocalFiles else { return }
         guard !urls.isEmpty || !documentIDs.isEmpty || !folderIDs.isEmpty else { return }
+        dismissSaveSummary()
+        exportPreparationTask?.cancel()
+        exportPreparationTask = nil
         do { deletionLease = try LocalLibraryAccess.shared.acquire(localLibraryDirectory, deleting: true) }
         catch { notice = error.localizedDescription; return }
         notice = nil
@@ -1018,8 +1031,13 @@ final class AppModel: ObservableObject {
         runOperation { [self] in
             defer { finish() }
             var failures: [String] = []
+            var savedIDs: [UUID] = []
+            var stopped = false
             for item in items {
-                if Task.isCancelled { break }
+                if Task.isCancelled {
+                    stopped = true
+                    break
+                }
                 currentFile = item.fileName
                 activeTaskItems = [ActiveTaskItem(id: item.id.uuidString, fileName: currentFile, phase: .saving)]
                 do {
@@ -1029,8 +1047,13 @@ final class AppModel: ObservableObject {
                     localFilesRevision += 1
                     if let warning = saved.error { failures.append(item.fileName + ": " + warning) }
                     if let index = documents.firstIndex(where: { $0.id == item.id }) { documents[index] = saved }
-                } catch is CancellationError { break }
-                catch {
+                    if AudioExportEligibility.canExport(saved) {
+                        savedIDs.append(saved.id)
+                    }
+                } catch is CancellationError {
+                    stopped = true
+                    break
+                } catch {
                     setError(error.localizedDescription, for: item.id)
                     failures.append(item.fileName + ": " + error.localizedDescription)
                 }
@@ -1038,7 +1061,173 @@ final class AppModel: ObservableObject {
                 await persistNow()
             }
             await refreshBackups()
+            if !savedIDs.isEmpty {
+                saveSummary = SaveSummary(savedIDs: savedIDs, totalCount: items.count, failures: failures, cancelled: stopped)
+            }
             if !failures.isEmpty { notice = failures.prefix(5).joined(separator: "\n") }
+        }
+    }
+
+    func dismissSaveSummary() {
+        saveSummary = nil
+    }
+
+    private func pruneSaveSummary() {
+        guard var summary = saveSummary else { return }
+        let validIDs = AudioExportEligibility.exportableDocuments(forOrderedIDs: summary.savedIDs, in: documents).map(\.id)
+        if validIDs.isEmpty {
+            saveSummary = nil
+        } else if validIDs != summary.savedIDs {
+            summary.savedIDs = validIDs
+            saveSummary = summary
+        }
+    }
+
+    func openSavedDocumentInOtherApp() {
+        let saved = exportableSavedDocuments
+        guard saved.count == 1 else { return }
+        requestOpenInOtherApp(documentID: saved[0].id, fromSaveSummary: true)
+    }
+
+    func shareSavedDocuments() {
+        let saved = exportableSavedDocuments
+        guard !saved.isEmpty else { return }
+        requestShare(documentIDs: saved.map(\.id), fromSaveSummary: true)
+    }
+
+    func requestOpenInOtherApp(documentID: UUID, fromSaveSummary: Bool = false) {
+        guard canExportLocalFiles, let doc = document(documentID), AudioExportEligibility.canExport(doc) else { return }
+        prepareDocumentExport([doc], kind: .openInOtherApp, fromSaveSummary: fromSaveSummary)
+    }
+
+    func requestShare(documentIDs: [UUID], fromSaveSummary: Bool = false) {
+        guard canExportLocalFiles, !documentIDs.isEmpty else { return }
+        let byID = Dictionary(uniqueKeysWithValues: documents.map { ($0.id, $0) })
+        var seen = Set<UUID>()
+        var targets: [AudioDocument] = []
+        targets.reserveCapacity(documentIDs.count)
+        for id in documentIDs where seen.insert(id).inserted {
+            guard let doc = byID[id], AudioExportEligibility.canExport(doc) else { return }
+            targets.append(doc)
+        }
+        guard !targets.isEmpty else { return }
+        prepareDocumentExport(targets, kind: .share, fromSaveSummary: fromSaveSummary)
+    }
+
+    func hasUnsavedDraft(at localURL: URL, isDirectory: Bool) -> Bool {
+        let target = localURL.standardizedFileURL.path
+        let prefix = target.hasSuffix("/") ? target : target + "/"
+        return documents.contains { doc in
+            guard doc.hasChanges else { return false }
+            let path = doc.url.standardizedFileURL.path
+            return isDirectory ? path.hasPrefix(prefix) : path == target
+        }
+    }
+
+    func requestOpenInOtherApp(localURL: URL) {
+        guard canExportLocalFiles, !hasUnsavedDraft(at: localURL, isDirectory: false) else { return }
+        prepareLocalExport([localURL], kind: .openInOtherApp, expandDirectories: false)
+    }
+
+    func requestShare(localURLs: [URL]) {
+        guard canExportLocalFiles, !localURLs.isEmpty else { return }
+        prepareLocalExport(localURLs, kind: .share, expandDirectories: true)
+    }
+
+    func completeExport(requestID: UUID, completed: Bool) {
+        guard let current = activeExportRequest, current.id == requestID else { return }
+        activeExportRequest = nil
+        if completed && current.dismissesSaveSummaryOnComplete {
+            dismissSaveSummary()
+        }
+    }
+
+    func handleOpenInUnavailable(for request: AudioExportRequest) {
+        if activeExportRequest?.id == request.id {
+            activeExportRequest = nil
+        }
+        guard let item = request.primaryItem else { return }
+        exportFallback = AudioExportFallback(item: item, dismissesSaveSummaryOnComplete: request.dismissesSaveSummaryOnComplete)
+    }
+
+    func dismissExportFallback() {
+        exportFallback = nil
+    }
+
+    func fallbackToShare(_ fallback: AudioExportFallback) {
+        exportFallback = nil
+        activeExportRequest = AudioExportRequest(
+            kind: .share,
+            items: [fallback.item],
+            dismissesSaveSummaryOnComplete: fallback.dismissesSaveSummaryOnComplete
+        )
+    }
+
+    private func prepareDocumentExport(_ targets: [AudioDocument], kind: AudioExportKind, fromSaveSummary: Bool) {
+        exportPreparationTask?.cancel()
+        exportFallback = nil
+        exportPreparationTask = Task { [self] in
+            let verification = await fileStore.verifiedExportFiles(for: targets)
+            guard !Task.isCancelled, canExportLocalFiles else { return }
+            if !verification.missing.isEmpty {
+                checkForExternalRemovals()
+                let missingList = verification.missing.prefix(5).joined(separator: "\n")
+                notice = L10n.text(
+                    "Some local files are no longer available:\n",
+                    "以下本地文件已不存在或无法访问：\n"
+                ) + missingList
+                return
+            }
+            let byID = Dictionary(uniqueKeysWithValues: documents.map { ($0.id, $0) })
+            var items: [AudioExportItem] = []
+            items.reserveCapacity(verification.files.count)
+            for verified in verification.files {
+                guard let id = verified.documentID,
+                      let current = byID[id],
+                      AudioExportEligibility.canExport(current) else {
+                    return
+                }
+                items.append(AudioExportItem(document: current, url: verified.url, fileSize: verified.fileSize))
+            }
+            guard !items.isEmpty else { return }
+            activeExportRequest = AudioExportRequest(kind: kind, items: items, dismissesSaveSummaryOnComplete: fromSaveSummary)
+        }
+    }
+
+    private func prepareLocalExport(_ urls: [URL], kind: AudioExportKind, expandDirectories: Bool) {
+        exportPreparationTask?.cancel()
+        exportFallback = nil
+        exportPreparationTask = Task { [self] in
+            let verification = await fileStore.verifiedExportFiles(for: urls, expandDirectories: expandDirectories)
+            guard !Task.isCancelled, canExportLocalFiles else { return }
+            if !verification.missing.isEmpty {
+                checkForExternalRemovals()
+                let missingList = verification.missing.prefix(5).joined(separator: "\n")
+                notice = L10n.text(
+                    "Some local files are no longer available:\n",
+                    "以下本地文件已不存在或无法访问：\n"
+                ) + missingList
+                return
+            }
+            guard !verification.files.isEmpty else {
+                notice = L10n.text("No files to share in the selected folder.", "所选文件夹中没有可分享的文件。")
+                return
+            }
+            let unsavedPaths = Set(documents.filter(\.hasChanges).map { $0.url.standardizedFileURL.path })
+            if verification.files.contains(where: { unsavedPaths.contains($0.url.standardizedFileURL.path) }) {
+                return
+            }
+            let savedByPath = Dictionary(
+                documents.filter(AudioExportEligibility.canExport).map { ($0.url.standardizedFileURL.path, $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            let items = verification.files.map { verified -> AudioExportItem in
+                if let doc = savedByPath[verified.url.standardizedFileURL.path] {
+                    return AudioExportItem(document: doc, url: verified.url, fileSize: verified.fileSize)
+                }
+                return AudioExportItem(localURL: verified.url, fileSize: verified.fileSize)
+            }
+            activeExportRequest = AudioExportRequest(kind: kind, items: items)
         }
     }
 
@@ -1114,6 +1303,7 @@ final class AppModel: ObservableObject {
         let lease: LocalLibraryAccess.Lease
         do { lease = try LocalLibraryAccess.shared.acquire(localLibraryDirectory, deleting: true) }
         catch { notice = error.localizedDescription; return }
+        dismissSaveSummary()
         isCleaningHistory = true
         defer {
             lease.release()
@@ -1172,6 +1362,9 @@ final class AppModel: ObservableObject {
         do { activityLease = try LocalLibraryAccess.shared.acquire(localLibraryDirectory) }
         catch { notice = error.localizedDescription; return false }
         persistenceTask?.cancel()
+        exportPreparationTask?.cancel()
+        exportPreparationTask = nil
+        dismissSaveSummary()
         notice = nil
         taskPhase = phase
         operation = phase == .importing ? L10n.text("Importing", "正在导入") : phase.title

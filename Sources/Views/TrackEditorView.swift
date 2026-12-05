@@ -119,6 +119,7 @@ struct TrackEditorView: View {
                 .navigationTitle(L10n.text("Edit tags", "编辑标签"))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
+                    let canShowExport = AudioExportEligibility.canExport(document)
                     if focusedField != nil {
                         ToolbarItemGroup(placement: .keyboard) {
                             Spacer()
@@ -126,8 +127,57 @@ struct TrackEditorView: View {
                                 .accessibilityIdentifier("dismissKeyboardButton")
                         }
                     }
+                    if canShowExport {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Menu {
+                                Button {
+                                    focusedField = nil
+                                    model.requestOpenInOtherApp(documentID: documentID)
+                                } label: {
+                                    Label(L10n.text("Open in other app", "使用其他应用打开"), systemImage: "arrow.up.forward.app")
+                                }
+                                .disabled(!model.canExportLocalFiles)
+                                .accessibilityIdentifier("trackOpenInOtherAppButton")
+
+                                Button {
+                                    focusedField = nil
+                                    model.requestShare(documentIDs: [documentID])
+                                } label: {
+                                    Label(L10n.text("Share", "分享"), systemImage: "square.and.arrow.up")
+                                }
+                                .disabled(!model.canExportLocalFiles)
+                                .accessibilityIdentifier("trackShareButton")
+                            } label: {
+                                Image(systemName: "square.and.arrow.up")
+                            }
+                            .disabled(!model.canExportLocalFiles)
+                            .accessibilityLabel(L10n.text("Open or share", "打开或分享"))
+                            .accessibilityIdentifier("trackExportMenuButton")
+                        }
+                    }
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu {
+                            if canShowExport {
+                                Button {
+                                    focusedField = nil
+                                    model.requestOpenInOtherApp(documentID: documentID)
+                                } label: {
+                                    Label(L10n.text("Open in other app", "使用其他应用打开"), systemImage: "arrow.up.forward.app")
+                                }
+                                .disabled(!model.canExportLocalFiles)
+                                .accessibilityIdentifier("trackMoreOpenInOtherAppButton")
+
+                                Button {
+                                    focusedField = nil
+                                    model.requestShare(documentIDs: [documentID])
+                                } label: {
+                                    Label(L10n.text("Share", "分享"), systemImage: "square.and.arrow.up")
+                                }
+                                .disabled(!model.canExportLocalFiles)
+                                .accessibilityIdentifier("trackMoreShareButton")
+
+                                Divider()
+                            }
                             Button(role: .destructive) { showsDiscard = true } label: {
                                 Label(L10n.text("Discard draft", "撤销草稿修改"), systemImage: "arrow.uturn.backward")
                             }

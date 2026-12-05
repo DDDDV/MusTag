@@ -1,0 +1,152 @@
+import Foundation
+
+struct SaveSummary: Identifiable, Equatable, Sendable {
+    let id: UUID
+    var savedIDs: [UUID]
+    let totalCount: Int
+    let failures: [String]
+    let cancelled: Bool
+
+    init(id: UUID = UUID(), savedIDs: [UUID], totalCount: Int, failures: [String] = [], cancelled: Bool = false) {
+        self.id = id
+        self.savedIDs = savedIDs
+        self.totalCount = totalCount
+        self.failures = failures
+        self.cancelled = cancelled
+    }
+
+    var isEmpty: Bool { savedIDs.isEmpty }
+}
+
+enum AudioExportKind: Equatable, Sendable {
+    case openInOtherApp
+    case share
+}
+
+struct AudioExportItem: Equatable, Sendable {
+    let url: URL
+    let title: String
+    let artist: String
+    let album: String
+    let fileName: String
+    let formatLabel: String
+    let fileSize: Int64?
+    let artwork: ArtworkReference?
+
+    init(document: AudioDocument, url: URL? = nil, fileSize: Int64? = nil) {
+        let resolvedURL = url ?? document.url
+        self.url = resolvedURL
+        self.title = document.original.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.artist = document.original.artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.album = document.original.album.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.fileName = resolvedURL.lastPathComponent
+        self.formatLabel = Self.formatLabel(for: resolvedURL)
+        self.fileSize = fileSize
+        self.artwork = document.originalArtwork
+    }
+
+    init(localURL: URL, fileSize: Int64? = nil) {
+        self.url = localURL
+        self.title = ""
+        self.artist = ""
+        self.album = ""
+        self.fileName = localURL.lastPathComponent
+        self.formatLabel = Self.formatLabel(for: localURL)
+        self.fileSize = fileSize
+        self.artwork = nil
+    }
+
+    var displayTitle: String {
+        title.isEmpty ? fileName : title
+    }
+
+    var shareHeadline: String {
+        if !title.isEmpty && !artist.isEmpty {
+            return "\(title) · \(artist)"
+        }
+        return displayTitle
+    }
+
+    var fileSummary: String {
+        var parts: [String] = []
+        if !formatLabel.isEmpty { parts.append(formatLabel) }
+        if let fileSize, fileSize >= 0 {
+            parts.append(ByteCountFormatter.string(fromByteCount: fileSize, countStyle: .file))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    static func formatLabel(for url: URL) -> String {
+        let ext = url.pathExtension.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !ext.isEmpty else { return L10n.text("file", "文件") }
+        return ext.uppercased()
+    }
+}
+
+struct AudioExportRequest: Identifiable, Equatable, Sendable {
+    let id: UUID
+    let kind: AudioExportKind
+    let items: [AudioExportItem]
+    let dismissesSaveSummaryOnComplete: Bool
+
+    init(id: UUID = UUID(), kind: AudioExportKind, items: [AudioExportItem], dismissesSaveSummaryOnComplete: Bool = false) {
+        self.id = id
+        self.kind = kind
+        self.items = items
+        self.dismissesSaveSummaryOnComplete = dismissesSaveSummaryOnComplete
+    }
+
+    var primaryItem: AudioExportItem? { items.first }
+}
+
+struct AudioExportFallback: Identifiable, Equatable, Sendable {
+    let id: UUID
+    let item: AudioExportItem
+    let dismissesSaveSummaryOnComplete: Bool
+
+    init(id: UUID = UUID(), item: AudioExportItem, dismissesSaveSummaryOnComplete: Bool = false) {
+        self.id = id
+        self.item = item
+        self.dismissesSaveSummaryOnComplete = dismissesSaveSummaryOnComplete
+    }
+}
+
+enum AudioExportEligibility {
+    /// Unsaved drafts must never expose open-in or share actions because disk files still hold pre-edit tags.
+    static func canExport(_ document: AudioDocument) -> Bool {
+        !document.hasChanges
+    }
+
+    static func exportableDocuments(in folder: AudioFolder, groups: LibraryGroups) -> [AudioDocument]? {
+        let docs = groups.byFolder[folder.id]?.documents ?? []
+        guard !docs.isEmpty, docs.allSatisfy(canExport) else { return nil }
+        return docs
+    }
+
+    static func exportableDocuments(for ids: Set<UUID>, in documents: [AudioDocument]) -> [AudioDocument]? {
+        let docs = documents.filter { ids.contains($0.id) }
+        guard !docs.isEmpty, docs.allSatisfy(canExport) else { return nil }
+        return docs
+    }
+
+    static func exportableDocuments(forOrderedIDs ids: [UUID], in documents: [AudioDocument]) -> [AudioDocument] {
+        guard !ids.isEmpty else { return [] }
+        let byID = Dictionary(uniqueKeysWithValues: documents.map { ($0.id, $0) })
+        var seen = Set<UUID>()
+        var result: [AudioDocument] = []
+        result.reserveCapacity(ids.count)
+        for id in ids where seen.insert(id).inserted {
+            if let document = byID[id], canExport(document) {
+                result.append(document)
+            }
+        }
+        return result
+    }
+}
+
+extension AudioDocument {
+    var exportDisplayTitle: String {
+        let trimmed = original.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? fileName : trimmed
+    }
+}

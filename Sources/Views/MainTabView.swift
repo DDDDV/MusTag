@@ -2,6 +2,7 @@ import SwiftUI
 
 extension EnvironmentValues {
     @Entry var taskHidesBatchActions = false
+    @Entry var saveSummaryHidesLibraryBar = false
 }
 
 struct MainTabView: View {
@@ -57,6 +58,14 @@ struct MainTabView: View {
         }
         .libraryNotice(isEnabled: !model.isShowingImportSources && !model.isShowingReview)
         .localDeletionConfirmation(isEnabled: !model.isShowingImportSources)
+        .audioExportPresenter()
+        .audioExportFallbackAlert(isEnabled: !model.isShowingImportSources && !model.isShowingReview)
+        .onChange(of: connectionDownloads.isRunning) { _, running in
+            if running { model.dismissSaveSummary() }
+        }
+        .onChange(of: model.saveSummary?.id) { _, id in
+            if id != nil { connectionDownloads.dismissSummary() }
+        }
     }
 
     private var tabs: some View {
@@ -83,6 +92,7 @@ struct MainTabView: View {
             }
         }
         .environment(\.taskHidesBatchActions, model.isWorking || model.isImportingLocalFiles || connectionDownloads.isRunning)
+        .environment(\.saveSummaryHidesLibraryBar, state?.canShareSaved == true)
         .environmentObject(connectionStore)
         .environmentObject(connectionDownloads)
     }
