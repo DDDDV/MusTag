@@ -29,6 +29,9 @@ final class AppModel: ObservableObject {
     @Published var folders: [AudioFolder] = [] { didSet { invalidateLibrary() } }
     @Published var candidates: [UUID: [MetadataCandidate]] = [:]
     @Published private(set) var appliedCandidates: [UUID: AppliedMetadataCandidate] = [:]
+    @Published var lyricsCandidates: [UUID: [LRCLIBRecord]] = [:]
+    @Published private(set) var retainedLyricsOffers: [UUID: AudioLyrics] = [:]
+    @Published private(set) var lyricsNotices: [UUID: String] = [:]
     @Published var backupRecords: [BackupRecord] = [] {
         didSet {
             backupHistoryUsesLibrary = backupRecords.contains { $0.originalTags == nil && $0.writtenTags == nil }
@@ -72,6 +75,13 @@ final class AppModel: ObservableObject {
             }
         }
     }
+    @Published var lyricsSettings: LyricsFetchSettings {
+        didSet {
+            if let data = try? JSONEncoder().encode(lyricsSettings) {
+                scopedPreferences?.set(data, forKey: "lyricsFetchSettings")
+            }
+        }
+    }
     @Published var operation: String?
     @Published var currentFile = ""
     @Published var completedCount = 0
@@ -83,6 +93,7 @@ final class AppModel: ObservableObject {
     private let fileStore: AudioFileStore
     private let recognition: MusicRecognitionService
     private let coverArt: CoverArtService
+    private let lyricsService: LRCLIBService
     private let preferences: UserDefaults
     private var operationTask: Task<Void, Never>?
     private var persistenceTask: Task<Void, Never>?
@@ -100,6 +111,7 @@ final class AppModel: ObservableObject {
     // Bound the entire pipeline, including decoding, metadata and artwork, per file.
     // This is an app resource limit, not a published Shazam service quota.
     private static let shazamRecognitionConcurrency = 3
+    private static let lyricsFetchConcurrency = 2
     @Published private(set) var taskPhase: ActiveTaskPhase?
     @Published private(set) var activeTaskItems: [ActiveTaskItem] = []
     private var isLoadingLibrary = false
@@ -125,6 +137,10 @@ final class AppModel: ObservableObject {
     func artworkBytes(_ reference: ArtworkReference) async throws -> Data {
         try await fileStore.readArtwork(reference).data
     }
+
+    func lyricsContent(_ reference: LyricsReference) async throws -> AudioLyrics {
+        try await fileStore.readLyrics(reference)
+    }
     private struct PendingImport {
         var urls: [URL]
         let batchID: UUID?
@@ -145,6 +161,7 @@ final class AppModel: ObservableObject {
     init(fileStore: AudioFileStore? = nil,
          recognition: MusicRecognitionService = MusicRecognitionService(),
          coverArt: CoverArtService = CoverArtService(),
+         lyricsService: LRCLIBService? = nil,
          recognitionProvider: RecognitionProvider? = nil,
          preferences: UserDefaults = .standard) {
         self.preferences = preferences
@@ -165,10 +182,35 @@ final class AppModel: ObservableObject {
         } else {
             metadataApplicationPolicy = MetadataApplicationPolicy()
         }
+        let isRunningUnitTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        if let data = scopedPreferences?.data(forKey: "lyricsFetchSettings"),
+           let decoded = try? JSONDecoder().decode(LyricsFetchSettings.self, from: data) {
+            lyricsSettings = decoded
+        } else if Self.isUITesting {
+            #if DEBUG
+            let args = ProcessInfo.processInfo.arguments
+            lyricsSettings = LyricsFetchSettings(
+                autoFetchDuringMatch: args.contains("--ui-testing-lrclib"),
+                syncedOnly: args.contains("--ui-testing-lrclib-synced-only")
+            )
+            #else
+            lyricsSettings = LyricsFetchSettings()
+            #endif
+        } else if isRunningUnitTests && lyricsService == nil {
+            // Keep pre-existing unit tests offline unless they inject an LRCLIBService or opt in.
+            lyricsSettings = LyricsFetchSettings(autoFetchDuringMatch: false, syncedOnly: false)
+        } else {
+            lyricsSettings = LyricsFetchSettings()
+        }
         self.recognitionProvider = recognitionProvider
             ?? (Self.isUITesting ? nil : preferences.string(forKey: "recognitionProvider").flatMap(RecognitionProvider.init(rawValue:)))
             ?? .shazamKit
         #if DEBUG
+        if Self.isUITesting && ProcessInfo.processInfo.arguments.contains("--ui-testing-lrclib") {
+            self.lyricsService = LRCLIBService(session: CoverArtUITestSupport.session(), minimumRequestInterval: 0)
+        } else {
+            self.lyricsService = lyricsService ?? LRCLIBService()
+        }
         if Self.isUITesting && ProcessInfo.processInfo.arguments.contains("--ui-testing-shazam") {
             let session = CoverArtUITestSupport.session()
             let hasAlbumConflict = ProcessInfo.processInfo.arguments.contains("--ui-testing-shazam-album-conflict")
@@ -202,6 +244,7 @@ final class AppModel: ObservableObject {
         #else
         self.recognition = recognition
         self.coverArt = coverArt
+        self.lyricsService = lyricsService ?? LRCLIBService()
         #endif
         if let fileStore {
             self.fileStore = fileStore
@@ -604,6 +647,9 @@ final class AppModel: ObservableObject {
         let retained = Set(documents.map(\.id))
         candidates = candidates.filter { retained.contains($0.key) }
         appliedCandidates = appliedCandidates.filter { retained.contains($0.key) }
+        lyricsCandidates = lyricsCandidates.filter { retained.contains($0.key) }
+        retainedLyricsOffers = retainedLyricsOffers.filter { retained.contains($0.key) }
+        lyricsNotices = lyricsNotices.filter { retained.contains($0.key) }
         localFilesRevision += 1
     }
 
@@ -678,11 +724,66 @@ final class AppModel: ObservableObject {
             }
         }
         try Task.checkCancellation()
-        let notices = [candidate.supplementationNotice, coverNotice].compactMap { $0 }
+        var lyricsRef = document.originalLyrics
+        var retainedLyrics = false
+        var retainedOffer: AudioLyrics? = nil
+        var ambiguousLyrics: [LRCLIBRecord]? = nil
+        var lyricsNotice: String? = nil
+        var lyricsErrorNotice: String? = nil
+        if lyricsSettings.autoFetchDuringMatch {
+            let query = LRCLIBQuery(title: tags.title, artist: tags.artist, album: tags.album, duration: document.duration)
+            if query.canAutoLookup {
+                setRecognitionPhase(.fetchingLyrics, for: document.id)
+                let originalLyricsContent: AudioLyrics?
+                if let existing = document.originalLyrics {
+                    originalLyricsContent = try? await fileStore.readLyrics(existing)
+                } else {
+                    originalLyricsContent = nil
+                }
+                do {
+                    let result = try await lyricsService.lookup(query, syncedOnly: lyricsSettings.syncedOnly)
+                    try Task.checkCancellation()
+                    switch result {
+                    case .matched(let matchedLyrics, _):
+                        if policy.shouldApply(lyrics: matchedLyrics, over: originalLyricsContent) {
+                            lyricsRef = try await fileStore.storeLyrics(matchedLyrics)
+                        } else {
+                            retainedLyrics = true
+                            retainedOffer = matchedLyrics
+                            lyricsNotice = L10n.text("Kept original lyrics under your match write rules.",
+                                                     "已按匹配写入规则保留原歌词。")
+                        }
+                    case .instrumental:
+                        lyricsNotice = L10n.text("LRCLIB marked this track as instrumental (no lyrics).",
+                                                 "LRCLIB 标记此曲为纯音乐（无歌词）。")
+                    case .plainOnlySkipped:
+                        lyricsNotice = L10n.text("LRCLIB only had plain lyrics; skipped because Synced lyrics only is enabled.",
+                                                 "LRCLIB 仅找到纯文本歌词，已按「仅获取同步歌词」设置跳过。")
+                    case .ambiguous(let records):
+                        ambiguousLyrics = records
+                        lyricsNotice = L10n.text("LRCLIB found multiple lyrics versions. Search lyrics in track details to choose one.",
+                                                 "LRCLIB 找到多个歌词版本，可在单曲详情中搜索并选择。")
+                    case .notFound:
+                        lyricsNotice = L10n.text("No matching lyrics found on LRCLIB.",
+                                                 "未在 LRCLIB 找到匹配歌词。")
+                    }
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    try Task.checkCancellation()
+                    lyricsErrorNotice = L10n.text(
+                        "Lyrics lookup failed. Tags and cover were kept.\n",
+                        "歌词获取失败，已保留匹配的标签和封面。\n") + error.localizedDescription
+                }
+            }
+        }
+        try Task.checkCancellation()
+        let notices = [candidate.supplementationNotice, coverNotice, lyricsErrorNotice].compactMap { $0 }
         let selectionNotice = notices.isEmpty ? nil : notices.joined(separator: "\n")
         if let index = documents.firstIndex(where: { $0.id == document.id }) {
             documents[index].draft = tags
             documents[index].draftArtwork = artwork
+            documents[index].draftLyrics = lyricsRef
             documents[index].draftScrapeStatus = .matched
             if candidate.source == .shazamKit {
                 documents[index].draftShazamAttribution = ShazamAttribution(
@@ -694,8 +795,15 @@ final class AppModel: ObservableObject {
                 documents[index].originalScrapeStatus = .matched
             }
             documents[index].error = selectionNotice
+            if let ambiguousLyrics { lyricsCandidates[document.id] = ambiguousLyrics }
+            else { lyricsCandidates.removeValue(forKey: document.id) }
+            if let retainedOffer { retainedLyricsOffers[document.id] = retainedOffer }
+            else { retainedLyricsOffers.removeValue(forKey: document.id) }
+            if let lyricsNotice { lyricsNotices[document.id] = lyricsNotice }
+            else { lyricsNotices.removeValue(forKey: document.id) }
             appliedCandidates[document.id] = AppliedMetadataCandidate(
-                id: candidate.id, retainedFields: retainedFields, retainedArtwork: retainedArtwork)
+                id: candidate.id, retainedFields: retainedFields,
+                retainedArtwork: retainedArtwork, retainedLyrics: retainedLyrics)
         }
         return selectionNotice
     }
@@ -711,10 +819,14 @@ final class AppModel: ObservableObject {
             let id = documents[index].id
             documents[index].draft = documents[index].original
             documents[index].draftArtwork = documents[index].originalArtwork
+            documents[index].draftLyrics = documents[index].originalLyrics
             documents[index].draftShazamAttribution = documents[index].originalShazamAttribution
             documents[index].draftScrapeStatus = documents[index].effectiveOriginalScrapeStatus
             documents[index].error = nil
             appliedCandidates.removeValue(forKey: id)
+            lyricsCandidates.removeValue(forKey: id)
+            retainedLyricsOffers.removeValue(forKey: id)
+            lyricsNotices.removeValue(forKey: id)
             changed = true
         }
         if changed { schedulePersistence() }
@@ -737,7 +849,311 @@ final class AppModel: ObservableObject {
     func resetArtwork(for id: UUID) {
         guard !isWorking, let index = documents.firstIndex(where: { $0.id == id }) else { return }
         documents[index].draftArtwork = documents[index].originalArtwork
+        if !documents[index].hasChanges {
+            documents[index].draftShazamAttribution = documents[index].originalShazamAttribution
+            documents[index].draftScrapeStatus = documents[index].effectiveOriginalScrapeStatus
+        }
         schedulePersistence()
+    }
+
+    func updateDraftLyrics(_ lyrics: AudioLyrics?, for id: UUID) async throws {
+        guard !isWorking else { return }
+        let reference: LyricsReference?
+        if let lyrics {
+            reference = try await fileStore.storeLyrics(lyrics)
+        } else {
+            reference = nil
+        }
+        guard !isWorking, let index = documents.firstIndex(where: { $0.id == id }) else { return }
+        documents[index].draftLyrics = reference
+        documents[index].error = nil
+        retainedLyricsOffers.removeValue(forKey: id)
+        lyricsNotices.removeValue(forKey: id)
+        if !documents[index].hasChanges {
+            documents[index].draftShazamAttribution = documents[index].originalShazamAttribution
+            documents[index].draftScrapeStatus = documents[index].effectiveOriginalScrapeStatus
+        }
+        schedulePersistence()
+    }
+
+    func applyRetainedLyrics(for id: UUID) {
+        guard !isWorking, let offer = retainedLyricsOffers[id] else { return }
+        Task {
+            do {
+                try await updateDraftLyrics(offer, for: id)
+                if let applied = appliedCandidates[id] {
+                    appliedCandidates[id] = AppliedMetadataCandidate(
+                        id: applied.id, retainedFields: applied.retainedFields,
+                        retainedArtwork: applied.retainedArtwork, retainedLyrics: false)
+                }
+            } catch {
+                notice = error.localizedDescription
+            }
+        }
+    }
+
+    func resetLyrics(for id: UUID) {
+        guard !isWorking, let index = documents.firstIndex(where: { $0.id == id }) else { return }
+        documents[index].draftLyrics = documents[index].originalLyrics
+        retainedLyricsOffers.removeValue(forKey: id)
+        lyricsNotices.removeValue(forKey: id)
+        if !documents[index].hasChanges {
+            documents[index].draftShazamAttribution = documents[index].originalShazamAttribution
+            documents[index].draftScrapeStatus = documents[index].effectiveOriginalScrapeStatus
+        }
+        schedulePersistence()
+    }
+
+    func searchLyrics(keyword: String? = nil, trackName: String? = nil,
+                      artistName: String? = nil, albumName: String? = nil) async throws -> [LRCLIBRecord] {
+        try await lyricsService.search(keyword: keyword, trackName: trackName,
+                                       artistName: artistName, albumName: albumName)
+    }
+
+    func fetchLyrics(_ ids: Set<UUID>, respectScrapeScope: Bool = false) {
+        guard !isWorking else { return }
+        let targets = documents.filter { ids.contains($0.id) }
+        guard !targets.isEmpty else { return }
+        let scope: ScrapeScope = respectScrapeScope ? scrapeScope : .all
+        let policy = metadataApplicationPolicy
+        let syncedOnly = lyricsSettings.syncedOnly
+        let isSingleManual = !respectScrapeScope && targets.count == 1
+
+        var items: [AudioDocument] = []
+        var skippedExisting = 0
+        var skippedMissingMeta = 0
+        for doc in targets {
+            let query = LRCLIBQuery(title: doc.draft.title, artist: doc.draft.artist, album: doc.draft.album, duration: doc.duration)
+            guard query.canAutoLookup else {
+                skippedMissingMeta += 1
+                continue
+            }
+            if !policy.needsLyricsFetch(for: doc.draftLyrics, scope: scope) {
+                skippedExisting += 1
+                continue
+            }
+            items.append(doc)
+        }
+
+        guard !items.isEmpty else {
+            completedCount = 0
+            totalCount = 0
+            if isSingleManual, skippedMissingMeta > 0 {
+                notice = L10n.text(
+                    "Add both title and artist before matching lyrics on LRCLIB.",
+                    "请先填写歌名和艺术家，再通过 LRCLIB 匹配歌词。")
+            } else {
+                var lines: [String] = []
+                if skippedExisting > 0 {
+                    lines.append(L10n.text("Skipped (lyrics already present): \(skippedExisting)",
+                                           "已跳过（已有歌词）：\(skippedExisting)"))
+                }
+                if skippedMissingMeta > 0 {
+                    lines.append(L10n.text("Skipped (missing title or artist): \(skippedMissingMeta)",
+                                           "已跳过（缺少歌名或艺术家）：\(skippedMissingMeta)"))
+                }
+                if skippedExisting > 0 {
+                    lines.append(L10n.text(
+                        "To re-fetch lyrics for all tracks, change the scraping scope in Settings or open a track's details.",
+                        "如需重新获取全部曲目的歌词，可在「设置」中调整刮削范围，或进入单曲详情页单独匹配。"))
+                }
+                notice = lines.joined(separator: "\n")
+            }
+            return
+        }
+
+        guard begin(.fetchingLyrics, total: items.count) else { return }
+        runOperation { [self] in
+            defer { finish() }
+            var syncedApplied = 0
+            var plainApplied = 0
+            var retainedCount = 0
+            var instrumentalCount = 0
+            var ambiguousCount = 0
+            var plainOnlySkippedCount = 0
+            var notFoundCount = 0
+            var failures: [String] = []
+            var stopped = false
+
+            await withTaskGroup(of: LyricsFetchOutcome.self) { group in
+                var nextIndex = 0
+                for item in items.prefix(Self.lyricsFetchConcurrency) {
+                    guard group.addTaskUnlessCancelled(operation: {
+                        await self.fetchLyricsItem(item, policy: policy, syncedOnly: syncedOnly)
+                    }) else { break }
+                    nextIndex += 1
+                }
+                while let outcome = await group.next() {
+                    switch outcome {
+                    case .applied(let kind):
+                        if kind == .synced { syncedApplied += 1 } else { plainApplied += 1 }
+                    case .retained: retainedCount += 1
+                    case .instrumental: instrumentalCount += 1
+                    case .ambiguous: ambiguousCount += 1
+                    case .plainOnlySkipped: plainOnlySkippedCount += 1
+                    case .notFound: notFoundCount += 1
+                    case .failed(let message): failures.append(message)
+                    case .cancelled:
+                        stopped = true
+                        group.cancelAll()
+                        continue
+                    }
+                    completedCount += 1
+                    await persistNow()
+                    if Task.isCancelled || stopped {
+                        stopped = true
+                        group.cancelAll()
+                    } else if nextIndex < items.count {
+                        let item = items[nextIndex]
+                        if group.addTaskUnlessCancelled(operation: {
+                            await self.fetchLyricsItem(item, policy: policy, syncedOnly: syncedOnly)
+                        }) { nextIndex += 1 }
+                    }
+                }
+            }
+            await persistNow()
+
+            if isSingleManual {
+                if !failures.isEmpty {
+                    notice = failures.joined(separator: "\n")
+                }
+            } else {
+                var lines: [String] = []
+                lines.append(L10n.text("Synced lyrics added to drafts: \(syncedApplied)",
+                                       "已填入同步歌词：\(syncedApplied)"))
+                if plainApplied > 0 {
+                    lines.append(L10n.text("Plain lyrics added to drafts: \(plainApplied)",
+                                           "已填入纯文本歌词：\(plainApplied)"))
+                }
+                if retainedCount > 0 {
+                    lines.append(L10n.text("Kept original lyrics (by rule): \(retainedCount)",
+                                           "按规则保留原歌词：\(retainedCount)"))
+                }
+                if instrumentalCount > 0 {
+                    lines.append(L10n.text("Instrumental (no lyrics): \(instrumentalCount)",
+                                           "纯音乐（无歌词）：\(instrumentalCount)"))
+                }
+                if ambiguousCount > 0 {
+                    lines.append(L10n.text("Multiple versions (choose manually): \(ambiguousCount)",
+                                           "多个歌词版本待手选：\(ambiguousCount)"))
+                }
+                if plainOnlySkippedCount > 0 {
+                    lines.append(L10n.text("Skipped (plain lyrics only): \(plainOnlySkippedCount)",
+                                           "仅纯文本已跳过：\(plainOnlySkippedCount)"))
+                }
+                if notFoundCount > 0 {
+                    lines.append(L10n.text("No lyrics found: \(notFoundCount)",
+                                           "未找到歌词：\(notFoundCount)"))
+                }
+                if skippedExisting > 0 {
+                    lines.append(L10n.text("Skipped (lyrics already present): \(skippedExisting)",
+                                           "已跳过（已有歌词）：\(skippedExisting)"))
+                }
+                if skippedMissingMeta > 0 {
+                    lines.append(L10n.text("Skipped (missing title or artist): \(skippedMissingMeta)",
+                                           "已跳过（缺少歌名或艺术家）：\(skippedMissingMeta)"))
+                }
+                if !failures.isEmpty {
+                    lines.append(L10n.text("Failed: \(failures.count)", "处理失败：\(failures.count)"))
+                }
+                if Task.isCancelled || stopped {
+                    lines.append(L10n.text("Stopped. Unprocessed: \(items.count - completedCount)",
+                                           "已停止，尚未处理：\(items.count - completedCount)"))
+                }
+                if syncedApplied > 0 || plainApplied > 0 {
+                    lines.append(L10n.text("Review the drafts before saving to your files.",
+                                           "请预览草稿，确认后保存到文件。"))
+                }
+                lines.append(contentsOf: failures.prefix(5))
+                if let persistenceNotice = notice { lines.append(persistenceNotice) }
+                notice = lines.joined(separator: "\n")
+            }
+        }
+    }
+
+    private enum LyricsFetchOutcome: Sendable {
+        case applied(LyricsKind)
+        case retained, instrumental, ambiguous, plainOnlySkipped, notFound, cancelled
+        case failed(String)
+    }
+
+    private func fetchLyricsItem(_ item: AudioDocument, policy: MetadataApplicationPolicy,
+                                 syncedOnly: Bool) async -> LyricsFetchOutcome {
+        guard !Task.isCancelled else { return .cancelled }
+        let id = item.id.uuidString
+        activeTaskItems.append(ActiveTaskItem(id: id, fileName: item.fileName, phase: .fetchingLyrics))
+        activeTaskItems.sort { ($0.fileName, $0.id) < ($1.fileName, $1.id) }
+        updateLyricsFetchProgress()
+        defer {
+            activeTaskItems.removeAll { $0.id == id }
+            updateLyricsFetchProgress()
+        }
+        lyricsCandidates.removeValue(forKey: item.id)
+        retainedLyricsOffers.removeValue(forKey: item.id)
+        lyricsNotices.removeValue(forKey: item.id)
+
+        let query = LRCLIBQuery(title: item.draft.title, artist: item.draft.artist,
+                                album: item.draft.album, duration: item.duration)
+        do {
+            let result = try await lyricsService.lookup(query, syncedOnly: syncedOnly)
+            try Task.checkCancellation()
+            switch result {
+            case .matched(let matchedLyrics, _):
+                let existingRef = item.draftLyrics ?? item.originalLyrics
+                let existingLyrics: AudioLyrics?
+                if let existingRef {
+                    existingLyrics = try? await fileStore.readLyrics(existingRef)
+                } else {
+                    existingLyrics = nil
+                }
+                if policy.shouldApply(lyrics: matchedLyrics, over: existingLyrics) {
+                    let stored = try await fileStore.storeLyrics(matchedLyrics)
+                    try Task.checkCancellation()
+                    if let index = documents.firstIndex(where: { $0.id == item.id }) {
+                        documents[index].draftLyrics = stored
+                    }
+                    return .applied(matchedLyrics.kind)
+                } else {
+                    retainedLyricsOffers[item.id] = matchedLyrics
+                    lyricsNotices[item.id] = L10n.text("Kept original lyrics under your match write rules.",
+                                                       "已按匹配写入规则保留原歌词。")
+                    return .retained
+                }
+            case .instrumental:
+                lyricsNotices[item.id] = L10n.text("LRCLIB marked this track as instrumental (no lyrics).",
+                                                   "LRCLIB 标记此曲为纯音乐（无歌词）。")
+                return .instrumental
+            case .plainOnlySkipped:
+                lyricsNotices[item.id] = L10n.text("LRCLIB only had plain lyrics; skipped because Synced lyrics only is enabled.",
+                                                   "LRCLIB 仅找到纯文本歌词，已按「仅获取同步歌词」设置跳过。")
+                return .plainOnlySkipped
+            case .ambiguous(let records):
+                lyricsCandidates[item.id] = records
+                lyricsNotices[item.id] = L10n.text("LRCLIB found multiple lyrics versions. Choose one in track details.",
+                                                   "LRCLIB 找到多个歌词版本，请在单曲详情中选择。")
+                return .ambiguous
+            case .notFound:
+                lyricsNotices[item.id] = L10n.text("No matching lyrics found on LRCLIB.",
+                                                   "未在 LRCLIB 找到匹配歌词。")
+                return .notFound
+            }
+        } catch is CancellationError {
+            return .cancelled
+        } catch {
+            guard !Task.isCancelled else { return .cancelled }
+            lyricsNotices[item.id] = error.localizedDescription
+            return .failed(item.fileName + ": " + error.localizedDescription)
+        }
+    }
+
+    private func updateLyricsFetchProgress() {
+        currentFile = activeTaskItems.map(\.fileName).joined(separator: " · ")
+        if activeTaskItems.count > 1 {
+            operation = L10n.text("Fetching lyrics · \(activeTaskItems.count) files",
+                                  "正在获取歌词 · \(activeTaskItems.count) 个文件")
+        } else if let active = activeTaskItems.first {
+            operation = active.phase.title
+        }
     }
 
     func remove(_ ids: Set<UUID>) {
@@ -746,6 +1162,9 @@ final class AppModel: ObservableObject {
         ids.forEach {
             candidates.removeValue(forKey: $0)
             appliedCandidates.removeValue(forKey: $0)
+            lyricsCandidates.removeValue(forKey: $0)
+            retainedLyricsOffers.removeValue(forKey: $0)
+            lyricsNotices.removeValue(forKey: $0)
         }
         schedulePersistence()
     }
@@ -760,6 +1179,9 @@ final class AppModel: ObservableObject {
         removedIDs.forEach {
             candidates.removeValue(forKey: $0)
             appliedCandidates.removeValue(forKey: $0)
+            lyricsCandidates.removeValue(forKey: $0)
+            retainedLyricsOffers.removeValue(forKey: $0)
+            lyricsNotices.removeValue(forKey: $0)
         }
         folders.removeAll { $0.id == folder.id }
         schedulePersistence()
@@ -809,6 +1231,9 @@ final class AppModel: ObservableObject {
                 let refreshedIDs = merged.refreshedIDs
                 candidates = candidates.filter { !refreshedIDs.contains($0.key) }
                 appliedCandidates = appliedCandidates.filter { !refreshedIDs.contains($0.key) }
+                lyricsCandidates = lyricsCandidates.filter { !refreshedIDs.contains($0.key) }
+                retainedLyricsOffers = retainedLyricsOffers.filter { !refreshedIDs.contains($0.key) }
+                lyricsNotices = lyricsNotices.filter { !refreshedIDs.contains($0.key) }
                 await persistNow()
                 importFailures = failures
                 if persistedRevision != revision, let notice { importFailures.append(notice) }
@@ -949,6 +1374,9 @@ final class AppModel: ObservableObject {
         }
         candidates.removeValue(forKey: item.id)
         appliedCandidates.removeValue(forKey: item.id)
+        lyricsCandidates.removeValue(forKey: item.id)
+        retainedLyricsOffers.removeValue(forKey: item.id)
+        lyricsNotices.removeValue(forKey: item.id)
         do {
             let url = try await fileStore.recognitionURL(item)
             let scoped = url.startAccessingSecurityScopedResource()
@@ -1047,6 +1475,9 @@ final class AppModel: ObservableObject {
                     localFilesRevision += 1
                     if let warning = saved.error { failures.append(item.fileName + ": " + warning) }
                     if let index = documents.firstIndex(where: { $0.id == item.id }) { documents[index] = saved }
+                    lyricsCandidates.removeValue(forKey: saved.id)
+                    retainedLyricsOffers.removeValue(forKey: saved.id)
+                    lyricsNotices.removeValue(forKey: saved.id)
                     if AudioExportEligibility.canExport(saved) {
                         savedIDs.append(saved.id)
                     }
@@ -1263,6 +1694,9 @@ final class AppModel: ObservableObject {
                 if let warning = restored.error { notice = warning }
                 appliedCandidates.removeValue(forKey: restored.id)
                 candidates.removeValue(forKey: restored.id)
+                lyricsCandidates.removeValue(forKey: restored.id)
+                retainedLyricsOffers.removeValue(forKey: restored.id)
+                lyricsNotices.removeValue(forKey: restored.id)
                 completedCount = 1
                 await persistNow()
                 await refreshBackups()

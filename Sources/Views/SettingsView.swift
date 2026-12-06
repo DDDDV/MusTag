@@ -1,7 +1,7 @@
 import SwiftUI
 
 private enum SettingsDestination: Hashable {
-    case scrapeScope, matchingRules, filename, backups, storage, licenses
+    case scrapeScope, matchingRules, lyrics, filename, backups, storage, licenses
     case license(String)
 }
 
@@ -54,6 +54,16 @@ struct SettingsView: View {
                         Label(L10n.text("Match write rules", "匹配写入规则"), systemImage: "slider.horizontal.3")
                     }
                     .accessibilityIdentifier("matchingRulesButton")
+                    NavigationLink(value: SettingsDestination.lyrics) {
+                        LabeledContent {
+                            Text(lyricsSettingsSummary)
+                                .foregroundStyle(.secondary)
+                        } label: {
+                            Label(L10n.text("Lyrics (LRCLIB)", "歌词（LRCLIB）"), systemImage: "text.quote")
+                        }
+                    }
+                    .accessibilityValue(lyricsSettingsSummary)
+                    .accessibilityIdentifier("lyricsSettingsButton")
                     NavigationLink(value: SettingsDestination.filename) {
                         Label(SaveFilenamePolicy.settingLabel, systemImage: "character.cursor.ibeam")
                     }
@@ -143,6 +153,7 @@ struct SettingsView: View {
                 case .scrapeScope: ScrapeScopeSettingsView()
                 case .filename: FilenameSettingsView()
                 case .matchingRules: MatchingRulesView()
+                case .lyrics: LyricsSettingsView()
                 case .backups: BackupHistoryView()
                 case .storage: StorageSettingsView()
                 case .licenses: LicenseView()
@@ -150,6 +161,61 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+
+    private var lyricsSettingsSummary: String {
+        if !model.lyricsSettings.autoFetchDuringMatch {
+            return L10n.text("Manual only", "仅手动")
+        }
+        return model.lyricsSettings.syncedOnly
+            ? L10n.text("Synced only", "仅同步")
+            : L10n.text("Auto", "自动")
+    }
+}
+
+private struct LyricsSettingsView: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle(
+                    L10n.text("Auto-fetch lyrics during match", "自动匹配时同时刮削歌词"),
+                    isOn: $model.lyricsSettings.autoFetchDuringMatch
+                )
+                .accessibilityIdentifier("lyricsAutoFetchToggle")
+
+                Toggle(
+                    L10n.text("Synced lyrics only", "仅获取同步歌词"),
+                    isOn: $model.lyricsSettings.syncedOnly
+                )
+                .accessibilityIdentifier("lyricsSyncedOnlyToggle")
+            } header: {
+                Text("LRCLIB")
+            } footer: {
+                Text(L10n.text(
+                    "LRCLIB is free and requires no API key. MusTag sends only the track's title, artist, album and duration—never your audio. When \"Synced lyrics only\" is off, plain lyrics are used if no synced LRC version is available. Tracks marked as instrumental are skipped.\n\nYou can also fetch lyrics independently from the library bar, multi-select bar, or track details without running ShazamKit or AcoustID.",
+                    "LRCLIB 免费且无需 API Key。MusTag 仅发送歌名、艺术家、专辑与时长，绝不上传音频。关闭「仅获取同步歌词」时，无同步版本会自动回退到纯文本歌词；纯音乐曲目将自动跳过。\n\n你也可以随时在首页、文件夹、多选底栏或单曲详情页独立触发「仅刮削歌词」，无需重新识别音频。"
+                ))
+            }
+
+            Section {
+                LabeledContent("MP3 / WAV / AIFF / DSF", value: "ID3v2 (SYLT + USLT)")
+                LabeledContent("FLAC / OGG / OPUS", value: "Vorbis (LYRICS)")
+                LabeledContent("M4A", value: "MP4 (©lyr)")
+                LabeledContent("APE / WavPack", value: "APEv2 (Lyrics)")
+            } header: {
+                Text(L10n.text("Format embedding specs", "各格式歌词嵌入规范"))
+            } footer: {
+                Text(L10n.text(
+                    "ID3v2 synced lyrics write both binary SYLT (milliseconds) and USLT (LRC) for maximum player compatibility while keeping original ID3v2.3/v2.4 versions. Plain lyrics remove any stale SYLT frame.",
+                    "ID3v2 同步歌词同时写入标准二进制 SYLT（毫秒时间戳）与 USLT（LRC 原文），兼顾各类播放器兼容性并保留原有 ID3v2.3/v2.4 版本；写入纯文本或清空时自动清理旧的 SYLT 帧。"
+                ))
+            }
+        }
+        .disabled(model.isWorking)
+        .navigationTitle(L10n.text("Lyrics (LRCLIB)", "歌词（LRCLIB）"))
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -204,6 +270,7 @@ private struct StorageSettingsView: View {
                     row(L10n.text("Other visible files", "其他可见文件"), bytes: usage.otherVisibleFiles)
                     row(L10n.text("Undo backups and history", "撤销备份与历史"), bytes: usage.undo)
                     row(L10n.text("Stored covers", "封面文件"), bytes: usage.artwork)
+                    row(L10n.text("Stored lyrics", "歌词文件"), bytes: usage.lyrics)
                     row(L10n.text("Recently Deleted", "最近删除"), bytes: usage.recentlyDeleted)
                 } else {
                     ProgressView(L10n.text("Measuring storage…", "正在统计存储空间…"))
@@ -333,11 +400,18 @@ private struct MatchingRulesView: View {
                         }))
                         .accessibilityIdentifier("protectMetadata_\(group.rawValue)")
                     }
+                    if model.metadataApplicationPolicy.protectedGroups.contains(.lyrics) {
+                        Toggle(
+                            L10n.text("Allow synced lyrics to upgrade plain lyrics", "允许同步歌词升级覆盖纯文本"),
+                            isOn: $model.metadataApplicationPolicy.upgradePlainLyricsWithSynced
+                        )
+                        .accessibilityIdentifier("upgradePlainLyricsToggle")
+                    }
                 } header: {
                     Text(L10n.text("Keep original on conflict", "发生冲突时保留"))
                 } footer: {
-                    Text(L10n.text("If any protected release detail conflicts, the album, album artist, release date, track and disc stay together, including empty values.",
-                                   "保护专辑与发行信息时，只要其中一项冲突，就整组保留原专辑、专辑艺术家、发行日期、曲序和碟号，包括空值。"))
+                    Text(L10n.text("If any protected release detail conflicts, the album, album artist, release date, track and disc stay together, including empty values. When protecting lyrics, you can still allow synced LRC lyrics to upgrade existing plain-text lyrics.",
+                                   "保护专辑与发行信息时，只要其中一项冲突，就整组保留原专辑、专辑艺术家、发行日期、曲序和碟号，包括空值。保护歌词时，默认仍允许用同步歌词升级已有的纯文本歌词。"))
                 }
             }
         }
@@ -366,6 +440,7 @@ private struct LicenseView: View {
                 Link("ShazamKit", destination: URL(string: "https://developer.apple.com/shazamkit/")!)
                 Link("AcoustID", destination: URL(string: "https://acoustid.org/")!)
                 Link("MusicKit", destination: URL(string: "https://developer.apple.com/musickit/")!)
+                Link("LRCLIB", destination: URL(string: "https://lrclib.net/")!)
             } header: { Text(L10n.text("Metadata services", "元数据服务")) }
         }
         .navigationTitle(L10n.text("Acknowledgements", "致谢"))

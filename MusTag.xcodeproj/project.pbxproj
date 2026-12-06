@@ -59,6 +59,7 @@
 		1B31D6057E31602157C08F3A /* spectrum.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 833075840DB6A1765275A01B /* spectrum.cpp */; };
 		1B8D4E1BC6934183D87E627A /* tagutils.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 795553513ECA32C267E8A344 /* tagutils.cpp */; };
 		1C1FE728A9F3BC06C06B280F /* chroma_filter.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 720F16D065EFC0AA46EE6C81 /* chroma_filter.cpp */; };
+		1C2CC932BB01F4356328C283 /* LRCLIBService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A471902FA80F0FE3BE39C49 /* LRCLIBService.swift */; };
 		1CCB36822A80837CB3AD1658 /* loopback-test-identity.p12.base64 in Resources */ = {isa = PBXBuildFile; fileRef = F840C5FE4B08DD4400402A42 /* loopback-test-identity.p12.base64 */; };
 		1D3FB15ED4F7E4397645AB0D /* NNFilterSSE2.cpp in Sources */ = {isa = PBXBuildFile; fileRef = CF8B7C440D290CC069CA14A3 /* NNFilterSSE2.cpp */; };
 		1F071C193898A9D7D7755902 /* StdLibFileIO.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 51540D05838449BE7280368A /* StdLibFileIO.cpp */; };
@@ -195,6 +196,7 @@
 		6E932CB51BC739CDE26B5AE2 /* matroskachapteredition.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 430EB0FDF27C5C78C54C491E /* matroskachapteredition.cpp */; };
 		6EDCFD4EE4F43AFCA7B18489 /* mp4coverart.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 63397286511FDB7C295194ED /* mp4coverart.cpp */; };
 		6F237C5E60DEB62848572C63 /* tables_LTP.c in Sources */ = {isa = PBXBuildFile; fileRef = 8DD154F44113CDD42A977040 /* tables_LTP.c */; };
+		6F3AD33D8C71179F74ACDAA3 /* LyricsViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = D951D436DA1959968D9DEEA2 /* LyricsViews.swift */; };
 		70CA0DE50AC459225E46F45E /* ServerCertificateTrust.swift in Sources */ = {isa = PBXBuildFile; fileRef = CFE5A8C2F87D7B3C77CA6DEC /* ServerCertificateTrust.swift */; };
 		710192168AF0E5348CDDCF98 /* registry.c in Sources */ = {isa = PBXBuildFile; fileRef = F0C9029AEC20ECB12FD68AB3 /* registry.c */; };
 		7158953F460B201CDB6A1421 /* MTWavPackDecoder.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5935B1496FB9A70944FE1235 /* MTWavPackDecoder.cpp */; };
@@ -305,6 +307,7 @@
 		ACAC0304B4AC4BB96B0BF985 /* resampler_private_down_FIR.c in Sources */ = {isa = PBXBuildFile; fileRef = B0ACAC6E2DDF604C426F7BB5 /* resampler_private_down_FIR.c */; };
 		ACB16F3E69C846C892B954CB /* entropy_utils.c in Sources */ = {isa = PBXBuildFile; fileRef = 5BD985A17387DEA423BDE99E /* entropy_utils.c */; };
 		AD8D25044D59B0ABB1CF612E /* quant_bands.c in Sources */ = {isa = PBXBuildFile; fileRef = DCC0D2B8798AA189460060B5 /* quant_bands.c */; };
+		AE3633A98E1341DFF705BD62 /* LyricsModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57AE5E06E674468E59C4AF90 /* LyricsModels.swift */; };
 		AFE5701FB104E3BAE3AB5E45 /* base64.cpp in Sources */ = {isa = PBXBuildFile; fileRef = FCA46A43D708974A1FDBF696 /* base64.cpp */; };
 		B288CD5B0A887F7902F7BD98 /* info.c in Sources */ = {isa = PBXBuildFile; fileRef = B4F5B1463A2A93722EDFA30A /* info.c */; };
 		B33D280C87784B37AF1F7EE8 /* codebook.c in Sources */ = {isa = PBXBuildFile; fileRef = 686B5AFC4C640D7150D5FF98 /* codebook.c */; };
@@ -426,6 +429,7 @@
 		FA09337CA4022194B64DE0E2 /* commentsframe.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C950580E9D09990179612E21 /* commentsframe.cpp */; };
 		FB82A9C3919444BDCD6EAA0F /* resampler_private_IIR_FIR.c in Sources */ = {isa = PBXBuildFile; fileRef = E052554ACFCD068F3BFDC9F5 /* resampler_private_IIR_FIR.c */; };
 		FC4283378C02E5D5B5704C87 /* FileHandle+AudioStreaming.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD2146295077FBB8E3CB49F5 /* FileHandle+AudioStreaming.swift */; };
+		FE3F8EF54D8EC6E8D82361E2 /* LRCLIBLyricsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C455009B75D60E6A0CEC71E6 /* LRCLIBLyricsTests.swift */; };
 		FE45AC2F3303A38931F1275C /* read_words.c in Sources */ = {isa = PBXBuildFile; fileRef = 418640FC88F75E37E8103151 /* read_words.c */; };
 		FE657393FBA6147AF4F3B356 /* mp4properties.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 9F52F98E7B295CB69345CAFA /* mp4properties.cpp */; };
 		FEC6744C5DAD748D5690A72C /* matroskacues.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C0B92ED808E744FCE26E1FE2 /* matroskacues.cpp */; };
@@ -631,6 +635,7 @@
 		48BC0B517232DAB174B723F4 /* smallft.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = smallft.c; sourceTree = "<group>"; };
 		491DB200D4452976DC8FBE73 /* RestorePreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RestorePreview.swift; sourceTree = "<group>"; };
 		494DB1BE153FE76602B0922E /* Thread.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = Thread.cpp; sourceTree = "<group>"; };
+		4A471902FA80F0FE3BE39C49 /* LRCLIBService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LRCLIBService.swift; sourceTree = "<group>"; };
 		4B4C5A3ADBC09B0A19F589FF /* modproperties.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = modproperties.cpp; sourceTree = "<group>"; };
 		4BDFE0F4FBC477A38BFFB08F /* opus_decoder.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = opus_decoder.c; sourceTree = "<group>"; };
 		4C0AB037859E5B63687DA51E /* APEDecompressCore.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = APEDecompressCore.cpp; sourceTree = "<group>"; };
@@ -664,6 +669,7 @@
 		568B165ADBEEF4E8A7115819 /* matroskaattachments.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = matroskaattachments.cpp; sourceTree = "<group>"; };
 		575D2E88ACD1D765B168A7B3 /* dsdiffproperties.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = dsdiffproperties.cpp; sourceTree = "<group>"; };
 		5772D831DB1FC2AB547D6E27 /* MTOpusDecoder.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = MTOpusDecoder.cpp; sourceTree = "<group>"; };
+		57AE5E06E674468E59C4AF90 /* LyricsModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricsModels.swift; sourceTree = "<group>"; };
 		590C3646416160AB4921137E /* ReviewSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewSheet.swift; sourceTree = "<group>"; };
 		5935B1496FB9A70944FE1235 /* MTWavPackDecoder.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = MTWavPackDecoder.cpp; sourceTree = "<group>"; };
 		595F7091203619E40733AEF8 /* MusTagUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusTagUITests.swift; sourceTree = "<group>"; };
@@ -829,6 +835,7 @@
 		C3AD5FDF8B23E8C17F4A81E5 /* NNFilterRVV.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = NNFilterRVV.cpp; sourceTree = "<group>"; };
 		C3AFEF4885EE408563D14718 /* ImageIO.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = ImageIO.framework; path = System/Library/Frameworks/ImageIO.framework; sourceTree = SDKROOT; };
 		C3D8953C347919506FA590C0 /* LocalFileDeletionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalFileDeletionTests.swift; sourceTree = "<group>"; };
+		C455009B75D60E6A0CEC71E6 /* LRCLIBLyricsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LRCLIBLyricsTests.swift; sourceTree = "<group>"; };
 		C46185F6ADAE2285B037B6D8 /* tbytevectorstream.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = tbytevectorstream.cpp; sourceTree = "<group>"; };
 		C47AC2F1CE86FD1BAEA84502 /* debug.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = debug.c; sourceTree = "<group>"; };
 		C55278699EA745C71FAFE90C /* asfattribute.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = asfattribute.cpp; sourceTree = "<group>"; };
@@ -870,6 +877,7 @@
 		D906A79E6776623383498AEC /* RemoteFileTransportSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteFileTransportSupport.swift; sourceTree = "<group>"; };
 		D9209EC15CF897D35DD50B65 /* oggflacfile.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = oggflacfile.cpp; sourceTree = "<group>"; };
 		D93CD27562154D464B60054C /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		D951D436DA1959968D9DEEA2 /* LyricsViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricsViews.swift; sourceTree = "<group>"; };
 		D968BE3701E03C8B0037F1CC /* simhash.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = simhash.cpp; sourceTree = "<group>"; };
 		DAA59B5041B8DE7D31CCE423 /* apefile.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = apefile.cpp; sourceTree = "<group>"; };
 		DB44DA1F4058B6FC344999D2 /* resampler.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = resampler.c; sourceTree = "<group>"; };
@@ -1150,6 +1158,7 @@
 				6898BDC066FE5BA0CFF26068 /* ConnectionsView.swift */,
 				4261E1C02FDC23A6F91D7442 /* LibraryView.swift */,
 				9A18643371B6B25DA3C457A2 /* LocalDeletionView.swift */,
+				D951D436DA1959968D9DEEA2 /* LyricsViews.swift */,
 				5A844FEB51E7438CF5763812 /* MainTabView.swift */,
 				4099F7FB93065DA4463CFFDB /* RestorePreviewSheet.swift */,
 				590C3646416160AB4921137E /* ReviewSheet.swift */,
@@ -1336,6 +1345,7 @@
 				DCA74A80C586142636C3C118 /* ConnectionModels.swift */,
 				A33E08AC468E73081E6181B2 /* GenreLocalization.swift */,
 				6DA3E51AB3F605128E71470B /* LocalFileDeletion.swift */,
+				57AE5E06E674468E59C4AF90 /* LyricsModels.swift */,
 				EA59E2E5A8D3236DD4852B67 /* Models.swift */,
 				491DB200D4452976DC8FBE73 /* RestorePreview.swift */,
 				AEA4AA8738E8481606FF1B46 /* SaveFilenamePolicy.swift */,
@@ -1425,6 +1435,7 @@
 				0CBA7BEF06C8019612986806 /* LibraryIndex.swift */,
 				3FD0C5696E0ACB3D35A88A4E /* LocalLibraryAccess.swift */,
 				B0324A08C5721C7EBC97FD7D /* LocalPCMStream.swift */,
+				4A471902FA80F0FE3BE39C49 /* LRCLIBService.swift */,
 				52FCF17EB854482C14D31D07 /* MusicRecognitionService.swift */,
 				1669584EDD2F27F9BC173519 /* NativeAudio.swift */,
 				F2FCB4BB1F1B457FAFC1B9B9 /* NativeMetadataCodec.swift */,
@@ -1884,6 +1895,7 @@
 				611076F922DC87F6F4D79C69 /* Fixtures */,
 				2C91B40993998C25BB81D43E /* LibraryFlowTests.swift */,
 				C3D8953C347919506FA590C0 /* LocalFileDeletionTests.swift */,
+				C455009B75D60E6A0CEC71E6 /* LRCLIBLyricsTests.swift */,
 				4004D5F6EF721D62A5F28880 /* MusicRecognitionTests.swift */,
 				3F2CA103A63E5AA8D34F74C8 /* MusicServerConnectionTests.swift */,
 				72097A2B45740AF7A85AAB7B /* NativeAudioTests.swift */,
@@ -2296,12 +2308,15 @@
 				8A04EA1AAC24930400EB352D /* FTPFileProvider.swift in Sources */,
 				FC4283378C02E5D5B5704C87 /* FileHandle+AudioStreaming.swift in Sources */,
 				EDD9CB70168FD24C320EF9EF /* GenreLocalization.swift in Sources */,
+				1C2CC932BB01F4356328C283 /* LRCLIBService.swift in Sources */,
 				0C81453152E73F1FE86DEFCF /* LibraryIndex.swift in Sources */,
 				7E157D4874CEAAC06DD7AC0A /* LibraryView.swift in Sources */,
 				5167545473A5FF444DCAD1FE /* LocalDeletionView.swift in Sources */,
 				74D5E676A187DD12AF23A644 /* LocalFileDeletion.swift in Sources */,
 				9DE6660A5DC3B4FFEA1C3979 /* LocalLibraryAccess.swift in Sources */,
 				484A38FF52A730104B70E8E0 /* LocalPCMStream.swift in Sources */,
+				AE3633A98E1341DFF705BD62 /* LyricsModels.swift in Sources */,
+				6F3AD33D8C71179F74ACDAA3 /* LyricsViews.swift in Sources */,
 				A8B16692A1AF8F0AD4F11003 /* MTAPEDecoder.cpp in Sources */,
 				D5908DC45C7628947A10FE8E /* MTAudioDecoderBridge.mm in Sources */,
 				DB2AB8D02EAC805FD99A29C7 /* MTDSFDecoder.cpp in Sources */,
@@ -2712,6 +2727,7 @@
 				545A1F13ED6D5F810F6FCB53 /* ConnectionAddressTests.swift in Sources */,
 				56554F31825228275DDDE5D2 /* ConnectionDownloadTests.swift in Sources */,
 				90189E0BD1E87E985E1C0225 /* CoverArtServiceTests.swift in Sources */,
+				FE3F8EF54D8EC6E8D82361E2 /* LRCLIBLyricsTests.swift in Sources */,
 				8C927EAD8FBC778AA0D9B425 /* LibraryFlowTests.swift in Sources */,
 				374A0E7BD0942F4C4E4398D1 /* LocalFileDeletionTests.swift in Sources */,
 				E42805FE005B783CE55F5851 /* MusicRecognitionTests.swift in Sources */,

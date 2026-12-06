@@ -36,12 +36,22 @@ struct RestorePreview: Sendable {
     let currentCover: AudioArtwork?
     let restoredCover: AudioArtwork?
     let coverChanged: Bool
+    let currentLyrics: AudioLyrics?
+    let restoredLyrics: AudioLyrics?
+    let recordedBeforeLyrics: LyricsReference?
+    let recordedAfterLyrics: LyricsReference?
+    let lyricsChanged: Bool
     let hasTagComparison: Bool
     let filename: FilenameDiff?
-    var onlyByteChanges: Bool { state == .ready && fields.isEmpty && !coverChanged && filename == nil }
+    var onlyByteChanges: Bool {
+        state == .ready && fields.isEmpty && !coverChanged && !lyricsChanged && filename == nil
+    }
 
     init(state: RestoreState, before: AudioTags?, after: AudioTags?,
-         currentCover: AudioArtwork? = nil, restoredCover: AudioArtwork? = nil, filename: FilenameDiff? = nil) {
+         currentCover: AudioArtwork? = nil, restoredCover: AudioArtwork? = nil,
+         currentLyrics: AudioLyrics? = nil, restoredLyrics: AudioLyrics? = nil,
+         recordedBeforeLyrics: LyricsReference? = nil, recordedAfterLyrics: LyricsReference? = nil,
+         filename: FilenameDiff? = nil) {
         self.filename = filename
         self.state = state
         hasTagComparison = before != nil && after != nil
@@ -49,5 +59,12 @@ struct RestorePreview: Sendable {
         coverChanged = currentCover != restoredCover
         self.currentCover = coverChanged ? currentCover : nil
         self.restoredCover = coverChanged ? restoredCover : nil
+        let liveLyricsChanged = currentLyrics != restoredLyrics
+        let recordedLyricsChanged = recordedBeforeLyrics != recordedAfterLyrics
+        lyricsChanged = state.canRestore ? liveLyricsChanged : recordedLyricsChanged
+        self.currentLyrics = liveLyricsChanged ? currentLyrics : nil
+        self.restoredLyrics = liveLyricsChanged ? restoredLyrics : nil
+        self.recordedBeforeLyrics = recordedLyricsChanged ? recordedBeforeLyrics : nil
+        self.recordedAfterLyrics = recordedLyricsChanged ? recordedAfterLyrics : nil
     }
 }

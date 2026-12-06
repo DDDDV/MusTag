@@ -5,10 +5,21 @@
 #include "tpropertymap.h"
 #include "tvariant.h"
 #include "apefile.h"
+#include "apetag.h"
 #include "wavpackfile.h"
 #include "wavfile.h"
 #include "infotag.h"
 #include "id3v1tag.h"
+#include "mpegfile.h"
+#include "aifffile.h"
+#include "dsffile.h"
+#include "flacfile.h"
+#include "mp4file.h"
+#include "xiphcomment.h"
+#include "id3v2tag.h"
+#include "textidentificationframe.h"
+#include "unsynchronizedlyricsframe.h"
+#include "synchronizedlyricsframe.h"
 
 @interface NativeTagPreservationTests : XCTestCase
 @end
@@ -129,6 +140,222 @@
                 XCTAssertEqualObjects(tags[@"title"], value, @"%@", ext);
                 XCTAssertEqualObjects(tags[@"artist"], @"Legacy artist", @"%@", ext);
             }
+        } @finally { [NSFileManager.defaultManager removeItemAtURL:url error:nullptr]; }
+    }
+}
+
+- (void)testLyricsEmbeddingSpecAcrossAllTenFormats {
+    NSString *syncedLRC = @"[00:01.20] Hello world\n[00:05.50] 你好世界 🎵";
+    NSArray<NSDictionary<NSString *, id> *> *syncedLines = @[
+        @{@"time": @(1200u), @"text": @"Hello world"},
+        @{@"time": @(5500u), @"text": @"你好世界 🎵"}
+    ];
+    NSString *plainLyrics = @"Plain line one\n纯文本第二行";
+
+    for(NSString *ext in @[@"mp3", @"flac", @"m4a", @"wav", @"aiff", @"dsf", @"ogg", @"opus", @"wv", @"ape"]) {
+        NSBundle *bundle = [NSBundle bundleForClass:self.class];
+        NSURL *original = [bundle URLForResource:@"sample" withExtension:ext subdirectory:@"Fixtures"];
+        NSURL *url = [[NSURL fileURLWithPath:NSTemporaryDirectory()] URLByAppendingPathComponent:
+            [NSUUID.UUID.UUIDString stringByAppendingPathExtension:ext]];
+        XCTAssertTrue([NSFileManager.defaultManager copyItemAtURL:original toURL:url error:nullptr]);
+        @try {
+            XCTAssertTrue([MTTagBridge writeTags:@{@"title": @"Song Title"} toURL:url error:nullptr], @"%@", ext);
+
+            // 1. Write synced lyrics and verify format-specific container layout.
+            XCTAssertTrue([MTTagBridge writeLyrics:syncedLRC syncedLines:syncedLines toURL:url error:nullptr], @"%@", ext);
+            NSDictionary *readSynced = [MTTagBridge readURL:url error:nullptr];
+            XCTAssertEqualObjects(readSynced[@"tags"][@"title"], @"Song Title", @"%@", ext);
+            XCTAssertEqualObjects(readSynced[@"lyrics"][@"text"], syncedLRC, @"%@", ext);
+
+            {
+                TagLib::FileRef ref(url.fileSystemRepresentation);
+                if([ext isEqualToString:@"mp3"] || [ext isEqualToString:@"wav"] ||
+                   [ext isEqualToString:@"aiff"] || [ext isEqualToString:@"dsf"]) {
+                    TagLib::ID3v2::Tag *id3 = nullptr;
+                    if(auto *f = dynamic_cast<TagLib::MPEG::File *>(ref.file())) id3 = f->ID3v2Tag(false);
+                    else if(auto *f = dynamic_cast<TagLib::RIFF::WAV::File *>(ref.file())) id3 = f->ID3v2Tag();
+                    else if(auto *f = dynamic_cast<TagLib::RIFF::AIFF::File *>(ref.file())) id3 = f->tag();
+                    else if(auto *f = dynamic_cast<TagLib::DSF::File *>(ref.file())) id3 = f->tag();
+                    XCTAssertNotEqual(id3, nullptr, @"%@", ext);
+                    XCTAssertEqual(id3->frameList("USLT").size(), 1u, @"%@", ext);
+                    XCTAssertEqual(id3->frameList("SYLT").size(), 1u, @"%@", ext);
+                    auto *uslt = dynamic_cast<TagLib::ID3v2::UnsynchronizedLyricsFrame *>(id3->frameList("USLT").front());
+                    auto *sylt = dynamic_cast<TagLib::ID3v2::SynchronizedLyricsFrame *>(id3->frameList("SYLT").front());
+                    XCTAssertNotEqual(uslt, nullptr, @"%@", ext);
+                    XCTAssertNotEqual(sylt, nullptr, @"%@", ext);
+                    XCTAssertEqual(uslt->language(), TagLib::ByteVector("und"), @"%@", ext);
+                    XCTAssertTrue(uslt->description().isEmpty(), @"%@", ext);
+                    XCTAssertEqual(sylt->language(), TagLib::ByteVector("und"), @"%@", ext);
+                    XCTAssertTrue(sylt->description().isEmpty(), @"%@", ext);
+                    XCTAssertEqual(sylt->timestampFormat(), TagLib::ID3v2::SynchronizedLyricsFrame::AbsoluteMilliseconds, @"%@", ext);
+                    XCTAssertEqual(sylt->type(), TagLib::ID3v2::SynchronizedLyricsFrame::Lyrics, @"%@", ext);
+                    XCTAssertEqual(sylt->synchedText().size(), 2u, @"%@", ext);
+                    XCTAssertEqual(sylt->synchedText()[0].time, 1200u, @"%@", ext);
+                    XCTAssertEqual(sylt->synchedText()[1].time, 5500u, @"%@", ext);
+                } else if([ext isEqualToString:@"flac"] || [ext isEqualToString:@"ogg"] || [ext isEqualToString:@"opus"]) {
+                    auto *flac = dynamic_cast<TagLib::FLAC::File *>(ref.file());
+                    auto *xiph = flac ? flac->xiphComment(false) : dynamic_cast<TagLib::Ogg::XiphComment *>(ref.tag());
+                    XCTAssertNotEqual(xiph, nullptr, @"%@", ext);
+                    XCTAssertTrue(xiph->contains("LYRICS"), @"%@", ext);
+                    XCTAssertFalse(xiph->contains("UNSYNCEDLYRICS"), @"%@", ext);
+                } else if([ext isEqualToString:@"m4a"]) {
+                    auto *mp4 = dynamic_cast<TagLib::MP4::File *>(ref.file());
+                    XCTAssertNotEqual(mp4, nullptr, @"%@", ext);
+                    XCTAssertTrue(mp4->tag()->contains("\251lyr"), @"%@", ext);
+                } else if([ext isEqualToString:@"ape"] || [ext isEqualToString:@"wv"]) {
+                    auto *apeFile = dynamic_cast<TagLib::APE::File *>(ref.file());
+                    auto *wvFile = dynamic_cast<TagLib::WavPack::File *>(ref.file());
+                    auto *ape = apeFile ? apeFile->APETag(false) : wvFile->APETag(false);
+                    XCTAssertNotEqual(ape, nullptr, @"%@", ext);
+                    auto it = ape->itemListMap().find("LYRICS");
+                    XCTAssertTrue(it != ape->itemListMap().end(), @"%@", ext);
+                    XCTAssertEqual(it->second.key(), TagLib::String("Lyrics"), @"%@", ext);
+                }
+            }
+
+            // 2. Downgrade to plain lyrics: ID3v2 must remove SYLT while updating USLT.
+            XCTAssertTrue([MTTagBridge writeLyrics:plainLyrics syncedLines:nil toURL:url error:nullptr], @"%@", ext);
+            NSDictionary *readPlain = [MTTagBridge readURL:url error:nullptr];
+            XCTAssertEqualObjects(readPlain[@"lyrics"][@"text"], plainLyrics, @"%@", ext);
+            XCTAssertNil(readPlain[@"lyrics"][@"syltLines"], @"%@", ext);
+
+            // 3. Clear lyrics: must leave no default lyrics frames/fields behind.
+            XCTAssertTrue([MTTagBridge writeLyrics:nil syncedLines:nil toURL:url error:nullptr], @"%@", ext);
+            NSDictionary *readCleared = [MTTagBridge readURL:url error:nullptr];
+            XCTAssertNil(readCleared[@"lyrics"], @"%@", ext);
+            XCTAssertEqualObjects(readCleared[@"tags"][@"title"], @"Song Title", @"%@", ext);
+        } @finally { [NSFileManager.defaultManager removeItemAtURL:url error:nullptr]; }
+    }
+}
+
+- (void)testID3v23PreservesVersionEncodingDateLanguageAndCustomDescriptionLyrics {
+    NSURL *original = [[NSBundle bundleForClass:self.class] URLForResource:@"sample" withExtension:@"mp3" subdirectory:@"Fixtures"];
+    NSURL *url = [[NSURL fileURLWithPath:NSTemporaryDirectory()] URLByAppendingPathComponent:
+        [NSUUID.UUID.UUIDString stringByAppendingPathExtension:@"mp3"]];
+    XCTAssertTrue([NSFileManager.defaultManager copyItemAtURL:original toURL:url error:nullptr]);
+    @try {
+        {
+            TagLib::MPEG::File seed(url.fileSystemRepresentation);
+            auto *tag = seed.ID3v2Tag(true);
+            auto *tyer = new TagLib::ID3v2::TextIdentificationFrame("TYER", TagLib::String::Latin1);
+            tyer->setText("2003");
+            tag->addFrame(tyer);
+            auto *defaultUSLT = new TagLib::ID3v2::UnsynchronizedLyricsFrame(TagLib::String::UTF16);
+            defaultUSLT->setLanguage("jpn");
+            defaultUSLT->setDescription("");
+            defaultUSLT->setText(TagLib::String("古い歌詞", TagLib::String::UTF8));
+            tag->addFrame(defaultUSLT);
+            auto *customUSLT = new TagLib::ID3v2::UnsynchronizedLyricsFrame(TagLib::String::UTF16);
+            customUSLT->setLanguage("zho");
+            customUSLT->setDescription("Translation");
+            customUSLT->setText(TagLib::String("保留的翻译歌词", TagLib::String::UTF8));
+            tag->addFrame(customUSLT);
+            XCTAssertTrue(seed.save(TagLib::MPEG::File::ID3v2, TagLib::File::StripNone, TagLib::ID3v2::v3));
+        }
+
+        NSString *syncedLRC = @"[00:02.00] 新しい歌詞";
+        NSArray *lines = @[@{@"time": @(2000u), @"text": @"新しい歌詞"}];
+        XCTAssertTrue([MTTagBridge writeLyrics:syncedLRC syncedLines:lines toURL:url error:nullptr]);
+
+        TagLib::MPEG::File check(url.fileSystemRepresentation);
+        auto *tag = check.ID3v2Tag(false);
+        XCTAssertNotEqual(tag, nullptr);
+        XCTAssertEqual(tag->header()->majorVersion(), 3u);
+        XCTAssertEqual(tag->frameList("USLT").size(), 2u);
+        XCTAssertEqual(tag->frameList("SYLT").size(), 1u);
+
+        bool foundDefault = false, foundTranslation = false;
+        for(auto *frame : tag->frameList("USLT")) {
+            auto *uslt = dynamic_cast<TagLib::ID3v2::UnsynchronizedLyricsFrame *>(frame);
+            if(uslt->description().isEmpty()) {
+                foundDefault = true;
+                XCTAssertEqual(uslt->language(), TagLib::ByteVector("jpn"));
+                XCTAssertEqual(uslt->textEncoding(), TagLib::String::UTF16);
+                XCTAssertEqual(uslt->text(), TagLib::String(syncedLRC.UTF8String, TagLib::String::UTF8));
+            } else if(uslt->description() == "Translation") {
+                foundTranslation = true;
+                XCTAssertEqual(uslt->language(), TagLib::ByteVector("zho"));
+                XCTAssertEqual(uslt->text(), TagLib::String("保留的翻译歌词", TagLib::String::UTF8));
+            }
+        }
+        XCTAssertTrue(foundDefault && foundTranslation);
+
+        auto *sylt = dynamic_cast<TagLib::ID3v2::SynchronizedLyricsFrame *>(tag->frameList("SYLT").front());
+        XCTAssertEqual(sylt->language(), TagLib::ByteVector("jpn"));
+        XCTAssertEqual(sylt->textEncoding(), TagLib::String::UTF16);
+        XCTAssertEqual(sylt->synchedText().size(), 1u);
+        XCTAssertEqual(sylt->synchedText()[0].time, 2000u);
+        XCTAssertEqualObjects([MTTagBridge readURL:url error:nullptr][@"tags"][@"year"], @"2003");
+    } @finally { [NSFileManager.defaultManager removeItemAtURL:url error:nullptr]; }
+}
+
+- (void)testSYLTOnlyAndLegacyAliasesReadAndCleanUp {
+    // 1. SYLT-only MP3 must read back synced lines.
+    {
+        NSURL *original = [[NSBundle bundleForClass:self.class] URLForResource:@"sample" withExtension:@"mp3" subdirectory:@"Fixtures"];
+        NSURL *url = [[NSURL fileURLWithPath:NSTemporaryDirectory()] URLByAppendingPathComponent:
+            [NSUUID.UUID.UUIDString stringByAppendingPathExtension:@"mp3"]];
+        XCTAssertTrue([NSFileManager.defaultManager copyItemAtURL:original toURL:url error:nullptr]);
+        @try {
+            {
+                TagLib::MPEG::File seed(url.fileSystemRepresentation);
+                auto *tag = seed.ID3v2Tag(true);
+                auto *sylt = new TagLib::ID3v2::SynchronizedLyricsFrame(TagLib::String::UTF8);
+                sylt->setLanguage("eng");
+                sylt->setTimestampFormat(TagLib::ID3v2::SynchronizedLyricsFrame::AbsoluteMilliseconds);
+                sylt->setType(TagLib::ID3v2::SynchronizedLyricsFrame::Lyrics);
+                TagLib::ID3v2::SynchronizedLyricsFrame::SynchedTextList list;
+                list.append(TagLib::ID3v2::SynchronizedLyricsFrame::SynchedText(3450, "SYLT only line"));
+                sylt->setSynchedText(list);
+                tag->addFrame(sylt);
+                XCTAssertTrue(seed.save());
+            }
+            NSDictionary *read = [MTTagBridge readURL:url error:nullptr];
+            NSArray *syltLines = read[@"lyrics"][@"syltLines"];
+            XCTAssertEqual(syltLines.count, 1u);
+            XCTAssertEqualObjects(syltLines[0][@"time"], @(3450));
+            XCTAssertEqualObjects(syltLines[0][@"text"], @"SYLT only line");
+        } @finally { [NSFileManager.defaultManager removeItemAtURL:url error:nullptr]; }
+    }
+
+    // 2. FLAC UNSYNCEDLYRICS alias reads and is cleaned up when writing LYRICS.
+    {
+        NSURL *original = [[NSBundle bundleForClass:self.class] URLForResource:@"sample" withExtension:@"flac" subdirectory:@"Fixtures"];
+        NSURL *url = [[NSURL fileURLWithPath:NSTemporaryDirectory()] URLByAppendingPathComponent:
+            [NSUUID.UUID.UUIDString stringByAppendingPathExtension:@"flac"]];
+        XCTAssertTrue([NSFileManager.defaultManager copyItemAtURL:original toURL:url error:nullptr]);
+        @try {
+            {
+                TagLib::FLAC::File seed(url.fileSystemRepresentation);
+                seed.xiphComment(true)->addField("UNSYNCEDLYRICS", "Legacy vorbis lyrics", true);
+                XCTAssertTrue(seed.save());
+            }
+            XCTAssertEqualObjects([MTTagBridge readURL:url error:nullptr][@"lyrics"][@"text"], @"Legacy vorbis lyrics");
+            NSArray *flacLines = @[@{@"time": @(1000u), @"text": @"New synced"}];
+            XCTAssertTrue([MTTagBridge writeLyrics:@"[00:01.00] New synced" syncedLines:flacLines toURL:url error:nullptr]);
+            TagLib::FLAC::File check(url.fileSystemRepresentation);
+            XCTAssertTrue(check.xiphComment(false)->contains("LYRICS"));
+            XCTAssertFalse(check.xiphComment(false)->contains("UNSYNCEDLYRICS"));
+        } @finally { [NSFileManager.defaultManager removeItemAtURL:url error:nullptr]; }
+    }
+
+    // 3. APE Unsynced Lyrics alias reads and is cleaned up when writing Lyrics.
+    {
+        NSURL *original = [[NSBundle bundleForClass:self.class] URLForResource:@"sample" withExtension:@"ape" subdirectory:@"Fixtures"];
+        NSURL *url = [[NSURL fileURLWithPath:NSTemporaryDirectory()] URLByAppendingPathComponent:
+            [NSUUID.UUID.UUIDString stringByAppendingPathExtension:@"ape"]];
+        XCTAssertTrue([NSFileManager.defaultManager copyItemAtURL:original toURL:url error:nullptr]);
+        @try {
+            {
+                TagLib::APE::File seed(url.fileSystemRepresentation);
+                seed.APETag(true)->addValue("Unsynced Lyrics", "Legacy ape lyrics", true);
+                XCTAssertTrue(seed.save());
+            }
+            XCTAssertEqualObjects([MTTagBridge readURL:url error:nullptr][@"lyrics"][@"text"], @"Legacy ape lyrics");
+            XCTAssertTrue([MTTagBridge writeLyrics:@"Fresh ape lyrics" syncedLines:nil toURL:url error:nullptr]);
+            TagLib::APE::File check(url.fileSystemRepresentation);
+            XCTAssertTrue(check.APETag(false)->itemListMap().contains("LYRICS"));
+            XCTAssertFalse(check.APETag(false)->itemListMap().contains("UNSYNCED LYRICS"));
         } @finally { [NSFileManager.defaultManager removeItemAtURL:url error:nullptr]; }
     }
 }

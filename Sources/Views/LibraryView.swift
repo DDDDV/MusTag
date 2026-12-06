@@ -482,6 +482,13 @@ private struct LibraryContentsView: View {
 
                     Divider()
                 }
+                Button {
+                    model.fetchLyrics([document.id], respectScrapeScope: false)
+                } label: {
+                    Label(L10n.text("Match lyrics", "匹配歌词"), systemImage: "text.quote")
+                }
+                .disabled(model.isWorking)
+                .accessibilityIdentifier("songMatchLyrics_\(document.fileName)")
                 Button(role: .destructive) { model.prepareDeletion(documentIDs: [document.id]) } label: {
                     Label(L10n.text("Delete local file", "删除本地文件"), systemImage: "trash")
                 }
@@ -523,6 +530,7 @@ private struct LibraryContentsView: View {
                     }
                     HStack(spacing: 10) {
                         cleanupMenuButton(targets: targets, canRemove: canRemove, canDelete: canDelete, canCleanup: canCleanup)
+                        selectionLyricsButton(targets: targets)
                         selectionIdentifyButton(targets: targets, compact: false)
                         if let exportable {
                             selectionExportButton(for: exportable)
@@ -532,6 +540,7 @@ private struct LibraryContentsView: View {
             } else {
                 HStack(spacing: 10) {
                     cleanupMenuButton(targets: targets, canRemove: canRemove, canDelete: canDelete, canCleanup: canCleanup)
+                    selectionLyricsButton(targets: targets)
                     if changed.isEmpty {
                         selectionIdentifyButton(targets: targets, compact: false)
                         if let exportable {
@@ -544,6 +553,24 @@ private struct LibraryContentsView: View {
                 }
             }
         }
+    }
+
+    private func selectionLyricsButton(targets: Set<UUID>) -> some View {
+        let enabled = !targets.isEmpty
+        return Button {
+            model.fetchLyrics(targets, respectScrapeScope: true)
+        } label: {
+            Image(systemName: "text.quote")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(enabled ? Color.indigo : Color.secondary.opacity(0.45))
+                .frame(width: 50, height: 50)
+                .floatingGlassCircle(colorScheme: colorScheme, interactive: enabled)
+                .contentShape(Circle())
+        }
+        .buttonStyle(FloatingGlassButtonStyle())
+        .disabled(!enabled)
+        .accessibilityLabel(L10n.text("Fetch lyrics", "仅刮削歌词"))
+        .accessibilityIdentifier("fetchLyricsButton")
     }
 
     @ViewBuilder
@@ -708,6 +735,7 @@ private struct LibraryContentsView: View {
                         browsingReviewPill(changed: changed, fullWidth: true)
                     }
                     browsingIdentifyPill(targets: targets, prominent: changed.isEmpty, fullWidth: true)
+                    browsingLyricsPill(targets: targets)
                 }
                 .padding(14)
                 .floatingGlassContainer(colorScheme: colorScheme, capsule: false)
@@ -715,6 +743,7 @@ private struct LibraryContentsView: View {
                 HStack(spacing: 8) {
                     browsingStatusLabel(text: summaryText, hasChanges: !changed.isEmpty)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                    browsingLyricsIconButton(targets: targets)
                     if changed.isEmpty {
                         browsingIdentifyPill(targets: targets, prominent: true, fullWidth: false)
                     } else {
@@ -762,6 +791,43 @@ private struct LibraryContentsView: View {
         }
     }
 
+    private func browsingLyricsIconButton(targets: Set<UUID>) -> some View {
+        Button {
+            model.fetchLyrics(targets, respectScrapeScope: true)
+        } label: {
+            Image(systemName: "text.quote")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.primary)
+                .frame(width: 34, height: 34)
+                .background(Color(uiColor: .secondarySystemFill), in: Circle())
+                .frame(minWidth: 40, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(FloatingGlassButtonStyle())
+        .disabled(targets.isEmpty)
+        .accessibilityLabel(L10n.text("Fetch lyrics", "仅刮削歌词"))
+        .accessibilityIdentifier("fetchLyricsButton")
+    }
+
+    private func browsingLyricsPill(targets: Set<UUID>) -> some View {
+        Button {
+            model.fetchLyrics(targets, respectScrapeScope: true)
+        } label: {
+            Label(L10n.text("Fetch lyrics", "仅刮削歌词"), systemImage: "text.quote")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color.primary)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(Color(uiColor: .secondarySystemFill), in: Capsule())
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(FloatingGlassButtonStyle())
+        .disabled(targets.isEmpty)
+        .accessibilityIdentifier("fetchLyricsButton")
+    }
+
     private func browsingIdentifyPill(targets: Set<UUID>, prominent: Bool, fullWidth: Bool) -> some View {
         Button {
             model.identify(targets, automaticallyApply: true, respectScrapeScope: true)
@@ -778,6 +844,18 @@ private struct LibraryContentsView: View {
         }
         .buttonStyle(FloatingGlassButtonStyle())
         .disabled(targets.isEmpty)
+        .contextMenu {
+            Button {
+                model.identify(targets, automaticallyApply: true, respectScrapeScope: true)
+            } label: {
+                Label(L10n.text("Auto-match tags & lyrics", "自动匹配标签与歌词"), systemImage: "waveform")
+            }
+            Button {
+                model.fetchLyrics(targets, respectScrapeScope: true)
+            } label: {
+                Label(L10n.text("Fetch lyrics only", "仅刮削歌词"), systemImage: "text.quote")
+            }
+        }
         .accessibilityIdentifier("identifyButton")
     }
 
@@ -946,6 +1024,9 @@ private struct AudioRow: View {
                 if !missingMetadataLabels.isEmpty {
                     MissingMetadataBadges(labels: missingMetadataLabels)
                         .padding(.top, 3)
+                }
+                if document.draftLyrics != nil || document.hasLyricsChanges {
+                    LyricsStatusBadge(document: document)
                 }
                 if let error = document.error {
                     Label(error, systemImage: "exclamationmark.circle")

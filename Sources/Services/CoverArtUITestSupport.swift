@@ -103,6 +103,44 @@ private final class CoverArtUITestProtocol: URLProtocol {
                 UIColor.systemTeal.setFill()
                 context.cgContext.fillEllipse(in: CGRect(x: 60, y: 60, width: 180, height: 180))
             }
+        } else if url.host == LRCLIBService.host {
+            let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            let items = Dictionary(uniqueKeysWithValues: (components?.queryItems ?? []).compactMap { item in
+                item.value.map { (item.name, $0) }
+            })
+            if url.path == "/api/get" {
+                let track = items["track_name"] ?? ""
+                if track.localizedCaseInsensitiveContains("Instrumental") {
+                    data = Data("""
+                    {"id":9001,"trackName":"\(track)","artistName":"\(items["artist_name"] ?? "Test artist")","albumName":"Test album","duration":1.0,"instrumental":true,"plainLyrics":null,"syncedLyrics":null}
+                    """.utf8)
+                } else if track.localizedCaseInsensitiveContains("Fallback") || track.localizedCaseInsensitiveContains("Missing") {
+                    let response = HTTPURLResponse(url: url, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: nil)!
+                    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                    client?.urlProtocol(self, didLoad: Data("{\"statusCode\":404}".utf8))
+                    client?.urlProtocolDidFinishLoading(self)
+                    return
+                } else {
+                    data = Data("""
+                    {"id":9002,"trackName":"\(track)","artistName":"\(items["artist_name"] ?? "Test artist")","albumName":"Test album","duration":1.0,"instrumental":false,"plainLyrics":"Line one of the song\\nSecond line in Chinese 晴天","syncedLyrics":"[00:00.50] Line one of the song\\n[00:01.25] Second line in Chinese 晴天"}
+                    """.utf8)
+                }
+            } else if url.path == "/api/search" {
+                let query = items["q"] ?? items["track_name"] ?? ""
+                if query.localizedCaseInsensitiveContains("Missing") {
+                    data = Data("[]".utf8)
+                } else {
+                    data = Data("""
+                    [
+                      {"id":9101,"trackName":"\(query.isEmpty ? "Original title" : query)","artistName":"Test artist","albumName":"Test album","duration":1.0,"instrumental":false,"plainLyrics":"Search synced line 1\\nSearch synced line 2","syncedLyrics":"[00:00.20] Search synced line 1\\n[00:00.80] Search synced line 2"},
+                      {"id":9102,"trackName":"\(query.isEmpty ? "Original title" : query) (Acoustic)","artistName":"Test artist","albumName":"Acoustic EP","duration":1.0,"instrumental":false,"plainLyrics":"Plain acoustic line 1\\nPlain acoustic line 2","syncedLyrics":null}
+                    ]
+                    """.utf8)
+                }
+            } else {
+                client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
+                return
+            }
         } else {
             client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
             return

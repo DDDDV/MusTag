@@ -12,6 +12,8 @@
 #include "unknownframe.h"
 #include "tutils.h"
 #include "attachedpictureframe.h"
+#include "unsynchronizedlyricsframe.h"
+#include "synchronizedlyricsframe.h"
 #include "flacfile.h"
 #include "flacpicture.h"
 #include "mp4file.h"
@@ -147,6 +149,177 @@ static NSDictionary *MTReadArtwork(TagLib::File *file) {
         }
     }
     return fallback;
+}
+
+static constexpr size_t MTMaxLyricsWriteBytes = 512 * 1024;
+static constexpr size_t MTMaxLyricsReadBytes = 2 * 1024 * 1024;
+
+static bool MTIsID3Container(TagLib::File *file) {
+    return dynamic_cast<TagLib::MPEG::File *>(file) != nullptr
+        || dynamic_cast<TagLib::RIFF::WAV::File *>(file) != nullptr
+        || dynamic_cast<TagLib::RIFF::AIFF::File *>(file) != nullptr
+        || dynamic_cast<TagLib::DSF::File *>(file) != nullptr;
+}
+
+static bool MTIsAPEContainer(TagLib::File *file) {
+    return dynamic_cast<TagLib::APE::File *>(file) != nullptr
+        || dynamic_cast<TagLib::WavPack::File *>(file) != nullptr;
+}
+
+static bool MTIsDefaultLyricsDescription(const TagLib::String &description) {
+    return description.isEmpty() || description.upper() == "LYRICS";
+}
+
+static bool MTIsValidLyricsLanguage(const TagLib::ByteVector &language) {
+    if(language.size() != 3) return false;
+    for(unsigned int i = 0; i < 3; ++i) {
+        unsigned char c = static_cast<unsigned char>(language[i]);
+        if(!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) return false;
+    }
+    auto lower = TagLib::String(language, TagLib::String::Latin1).upper();
+    return lower != "XXX";
+}
+
+static TagLib::ByteVector MTPreferredLyricsLanguage(TagLib::ID3v2::Tag *tag) {
+    if(!tag) return "und";
+    TagLib::ByteVector fallback;
+    for(auto *frame : tag->frameList("USLT")) {
+        auto *uslt = dynamic_cast<TagLib::ID3v2::UnsynchronizedLyricsFrame *>(frame);
+        if(!uslt || !MTIsDefaultLyricsDescription(uslt->description())) continue;
+        if(MTIsValidLyricsLanguage(uslt->language())) {
+            if(uslt->description().isEmpty()) return uslt->language();
+            if(fallback.isEmpty()) fallback = uslt->language();
+        }
+    }
+    for(auto *frame : tag->frameList("SYLT")) {
+        auto *sylt = dynamic_cast<TagLib::ID3v2::SynchronizedLyricsFrame *>(frame);
+        if(!sylt || sylt->type() != TagLib::ID3v2::SynchronizedLyricsFrame::Lyrics ||
+           !MTIsDefaultLyricsDescription(sylt->description())) continue;
+        if(MTIsValidLyricsLanguage(sylt->language())) {
+            if(sylt->description().isEmpty()) return sylt->language();
+            if(fallback.isEmpty()) fallback = sylt->language();
+        }
+    }
+    return fallback.isEmpty() ? TagLib::ByteVector("und") : fallback;
+}
+
+static NSString *MTLyricsNSString(const TagLib::String &value) {
+    if(value.isEmpty()) return nil;
+    auto bytes = value.to8Bit(true);
+    if(bytes.empty() || bytes.size() > MTMaxLyricsReadBytes) return nil;
+    return [[NSString alloc] initWithBytes:bytes.data() length:bytes.size() encoding:NSUTF8StringEncoding];
+}
+
+static NSString *MTLyricsFromStringList(const TagLib::StringList &values) {
+    if(values.isEmpty()) return nil;
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    size_t totalBytes = 0;
+    for(const auto &item : values) {
+        auto bytes = item.to8Bit(true);
+        if(bytes.empty()) continue;
+        totalBytes += bytes.size();
+        if(totalBytes > MTMaxLyricsReadBytes) return nil;
+        NSString *piece = [[NSString alloc] initWithBytes:bytes.data() length:bytes.size() encoding:NSUTF8StringEncoding];
+        if(piece.length > 0) [parts addObject:piece];
+    }
+    return parts.count > 0 ? [parts componentsJoinedByString:@"\n"] : nil;
+}
+
+static NSDictionary *MTReadLyrics(TagLib::File *file) {
+    if(auto *tag = MTID3(file)) {
+        NSString *emptyDescUSLT = nil;
+        NSString *namedDefaultUSLT = nil;
+        for(auto *frame : tag->frameList("USLT")) {
+            auto *uslt = dynamic_cast<TagLib::ID3v2::UnsynchronizedLyricsFrame *>(frame);
+            if(!uslt || !MTIsDefaultLyricsDescription(uslt->description())) continue;
+            NSString *text = MTLyricsNSString(uslt->text());
+            if(text.length == 0) continue;
+            if(uslt->description().isEmpty()) {
+                if(!emptyDescUSLT) emptyDescUSLT = text;
+            } else if(!namedDefaultUSLT) {
+                namedDefaultUSLT = text;
+            }
+        }
+        NSString *usltText = emptyDescUSLT ?: namedDefaultUSLT;
+
+        TagLib::ID3v2::SynchronizedLyricsFrame *emptyDescSYLT = nullptr;
+        TagLib::ID3v2::SynchronizedLyricsFrame *namedDefaultSYLT = nullptr;
+        for(auto *frame : tag->frameList("SYLT")) {
+            auto *sylt = dynamic_cast<TagLib::ID3v2::SynchronizedLyricsFrame *>(frame);
+            if(!sylt ||
+               sylt->type() != TagLib::ID3v2::SynchronizedLyricsFrame::Lyrics ||
+               sylt->timestampFormat() != TagLib::ID3v2::SynchronizedLyricsFrame::AbsoluteMilliseconds ||
+               !MTIsDefaultLyricsDescription(sylt->description())) continue;
+            if(sylt->synchedText().isEmpty()) continue;
+            if(sylt->description().isEmpty()) {
+                if(!emptyDescSYLT) emptyDescSYLT = sylt;
+            } else if(!namedDefaultSYLT) {
+                namedDefaultSYLT = sylt;
+            }
+        }
+        auto *chosenSYLT = emptyDescSYLT ?: namedDefaultSYLT;
+        NSMutableArray<NSDictionary<NSString *, id> *> *syltLines = nil;
+        if(chosenSYLT) {
+            syltLines = [NSMutableArray array];
+            size_t totalBytes = 0;
+            bool exceeded = false;
+            for(const auto &entry : chosenSYLT->synchedText()) {
+                auto bytes = entry.text.to8Bit(true);
+                totalBytes += bytes.size();
+                if(totalBytes > MTMaxLyricsReadBytes) { exceeded = true; break; }
+                NSString *lineText = bytes.empty()
+                    ? @""
+                    : ([[NSString alloc] initWithBytes:bytes.data() length:bytes.size() encoding:NSUTF8StringEncoding] ?: @"");
+                [syltLines addObject:@{@"time": @(entry.time), @"text": lineText}];
+            }
+            if(exceeded || syltLines.count == 0) syltLines = nil;
+        }
+        if(!usltText && !syltLines) return nil;
+        NSMutableDictionary *result = [NSMutableDictionary dictionary];
+        result[@"container"] = @"id3v2";
+        if(usltText) result[@"text"] = usltText;
+        if(syltLines) result[@"syltLines"] = syltLines;
+        return result;
+    } else if(auto *ape = MTAPE(file)) {
+        const auto &items = ape->itemListMap();
+        for(const char *candidate : {"LYRICS", "UNSYNCED LYRICS", "UNSYNCEDLYRICS"}) {
+            auto it = items.find(candidate);
+            if(it != items.end() && it->second.type() == TagLib::APE::Item::Text) {
+                if(NSString *text = MTLyricsFromStringList(it->second.values())) {
+                    return @{@"container": @"ape", @"text": text};
+                }
+            }
+        }
+    } else if(auto *flac = dynamic_cast<TagLib::FLAC::File *>(file)) {
+        if(auto *xiph = flac->xiphComment(false)) {
+            const auto &fields = xiph->fieldListMap();
+            for(const char *candidate : {"LYRICS", "UNSYNCEDLYRICS"}) {
+                auto it = fields.find(candidate);
+                if(it != fields.end()) {
+                    if(NSString *text = MTLyricsFromStringList(it->second)) {
+                        return @{@"container": @"vorbis", @"text": text};
+                    }
+                }
+            }
+        }
+    } else if(auto *xiph = dynamic_cast<TagLib::Ogg::XiphComment *>(file->tag())) {
+        const auto &fields = xiph->fieldListMap();
+        for(const char *candidate : {"LYRICS", "UNSYNCEDLYRICS"}) {
+            auto it = fields.find(candidate);
+            if(it != fields.end()) {
+                if(NSString *text = MTLyricsFromStringList(it->second)) {
+                    return @{@"container": @"vorbis", @"text": text};
+                }
+            }
+        }
+    } else if(auto *mp4 = dynamic_cast<TagLib::MP4::File *>(file)) {
+        if(auto *tag = mp4->tag(); tag && tag->contains("\251lyr")) {
+            if(NSString *text = MTLyricsFromStringList(tag->item("\251lyr").toStringList())) {
+                return @{@"container": @"mp4", @"text": text};
+            }
+        }
+    }
+    return nil;
 }
 
 // A v2.3 downgrade re-encodes all date parts using TYER's encoding. Replay the
@@ -328,6 +501,7 @@ static bool MTPreserveID3v1Year(TagLib::File *file, const TagLib::ID3v1::Tag *ta
         double duration = file.audioProperties() ? file.audioProperties()->lengthInMilliseconds() / 1000.0 : 0;
         NSMutableDictionary *result = [@{@"tags": tags, @"duration": @(duration)} mutableCopy];
         if(NSDictionary *artwork = MTReadArtwork(file.file())) result[@"artwork"] = artwork;
+        if(NSDictionary *lyrics = MTReadLyrics(file.file())) result[@"lyrics"] = lyrics;
         return result;
     } catch(...) { MTError(error, @"The audio metadata is malformed.", @"音频元数据格式无效。"); }
     return nil;
@@ -474,6 +648,136 @@ static bool MTPreserveID3v1Year(TagLib::File *file, const TagLib::ID3v1::Tag *ta
         if(!saved) MTError(error, @"Could not save the cover image.", @"无法保存封面图片。");
         return saved;
     } catch(...) { MTError(error, @"The cover image could not be written.", @"无法写入封面图片。"); }
+    return NO;
+}
+
++ (BOOL)writeLyrics:(nullable NSString *)lyrics
+        syncedLines:(nullable NSArray<NSDictionary<NSString *,id> *> *)syncedLines
+              toURL:(NSURL *)url
+              error:(NSError **)error {
+    bool hasLyrics = lyrics != nil && lyrics.length > 0;
+    if(hasLyrics && [lyrics lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > MTMaxLyricsWriteBytes) {
+        MTError(error, @"The lyrics exceed the 512 KB size limit.", @"歌词内容超过 512 KB 大小限制。");
+        return NO;
+    }
+    bool hasSynced = hasLyrics && syncedLines != nil && syncedLines.count > 0;
+    try {
+        MTDateFrameFactory factory;
+        auto file = MTOpenForEdit(url, factory);
+        if(!MTCanEdit(file, factory, error)) return NO;
+        auto *mpeg = dynamic_cast<TagLib::MPEG::File *>(file.file());
+        auto *id3v1 = (mpeg && mpeg->hasID3v1Tag()) ? mpeg->ID3v1Tag() : nullptr;
+        auto trailerYear = id3v1 ? id3v1->render().mid(MTID3v1YearOffset, 4) : TagLib::ByteVector();
+
+        if(MTIsID3Container(file.file())) {
+            if(!hasLyrics) {
+                bool hasTag = true;
+                if(mpeg) hasTag = mpeg->hasID3v2Tag();
+                else if(auto *wav = dynamic_cast<TagLib::RIFF::WAV::File *>(file.file())) hasTag = wav->hasID3v2Tag();
+                if(!hasTag) return YES;
+            }
+            auto *tag = MTID3(file.file(), hasLyrics);
+            if(!tag) return !hasLyrics;
+
+            auto language = MTPreferredLyricsLanguage(tag);
+            std::vector<TagLib::ID3v2::Frame *> framesToRemove;
+            for(auto *frame : tag->frameList("USLT")) {
+                auto *uslt = dynamic_cast<TagLib::ID3v2::UnsynchronizedLyricsFrame *>(frame);
+                if(uslt && MTIsDefaultLyricsDescription(uslt->description()))
+                    framesToRemove.push_back(frame);
+            }
+            for(auto *frame : tag->frameList("SYLT")) {
+                auto *sylt = dynamic_cast<TagLib::ID3v2::SynchronizedLyricsFrame *>(frame);
+                if(sylt && sylt->type() == TagLib::ID3v2::SynchronizedLyricsFrame::Lyrics &&
+                   MTIsDefaultLyricsDescription(sylt->description()))
+                    framesToRemove.push_back(frame);
+            }
+            if(!hasLyrics && framesToRemove.empty()) return YES;
+            for(auto *frame : framesToRemove) tag->removeFrame(frame, true);
+
+            if(hasLyrics) {
+                auto encoding = tag->header()->majorVersion() == 3 ? TagLib::String::UTF16 : TagLib::String::UTF8;
+                auto *uslt = new TagLib::ID3v2::UnsynchronizedLyricsFrame(encoding);
+                uslt->setLanguage(language);
+                uslt->setDescription(TagLib::String());
+                uslt->setText(TagLib::String(lyrics.UTF8String, TagLib::String::UTF8));
+                tag->addFrame(uslt);
+
+                if(hasSynced) {
+                    auto *sylt = new TagLib::ID3v2::SynchronizedLyricsFrame(encoding);
+                    sylt->setLanguage(language);
+                    sylt->setTimestampFormat(TagLib::ID3v2::SynchronizedLyricsFrame::AbsoluteMilliseconds);
+                    sylt->setType(TagLib::ID3v2::SynchronizedLyricsFrame::Lyrics);
+                    sylt->setDescription(TagLib::String());
+                    TagLib::ID3v2::SynchronizedLyricsFrame::SynchedTextList entries;
+                    for(NSDictionary<NSString *, id> *entry in syncedLines) {
+                        NSNumber *time = entry[@"time"];
+                        NSString *text = entry[@"text"];
+                        if(!time || !text) continue;
+                        entries.append(TagLib::ID3v2::SynchronizedLyricsFrame::SynchedText(
+                            time.unsignedIntValue,
+                            TagLib::String(text.UTF8String, TagLib::String::UTF8)
+                        ));
+                    }
+                    sylt->setSynchedText(entries);
+                    tag->addFrame(sylt);
+                }
+            }
+            factory.preserveUneditedDate(MTID3(file.file()));
+        } else if(MTIsAPEContainer(file.file())) {
+            if(!hasLyrics) {
+                bool hasTag = true;
+                if(auto *apeFile = dynamic_cast<TagLib::APE::File *>(file.file())) hasTag = apeFile->hasAPETag();
+                else if(auto *wvFile = dynamic_cast<TagLib::WavPack::File *>(file.file())) hasTag = wvFile->hasAPETag();
+                if(!hasTag) return YES;
+            }
+            auto *ape = MTAPE(file.file(), hasLyrics);
+            if(!ape) return !hasLyrics;
+            std::vector<TagLib::String> keysToRemove;
+            for(const auto &[key, item] : ape->itemListMap()) {
+                auto upper = key.upper();
+                if(upper == "LYRICS" || upper == "UNSYNCED LYRICS" || upper == "UNSYNCEDLYRICS")
+                    keysToRemove.push_back(key);
+            }
+            for(const auto &key : keysToRemove) ape->removeItem(key);
+            if(hasLyrics) {
+                ape->addValue("Lyrics", TagLib::String(lyrics.UTF8String, TagLib::String::UTF8), true);
+            }
+        } else if(dynamic_cast<TagLib::FLAC::File *>(file.file()) || dynamic_cast<TagLib::Ogg::XiphComment *>(file.tag())) {
+            auto *flac = dynamic_cast<TagLib::FLAC::File *>(file.file());
+            if(flac && !hasLyrics && !flac->hasXiphComment()) return YES;
+            auto *xiph = flac ? flac->xiphComment(hasLyrics) : dynamic_cast<TagLib::Ogg::XiphComment *>(file.tag());
+            if(!xiph) {
+                if(!hasLyrics) return YES;
+                MTError(error, @"This container cannot store lyrics.", @"此音频容器无法保存歌词。");
+                return NO;
+            }
+            xiph->removeFields("LYRICS");
+            xiph->removeFields("UNSYNCEDLYRICS");
+            if(hasLyrics) {
+                xiph->addField("LYRICS", TagLib::String(lyrics.UTF8String, TagLib::String::UTF8), true);
+            }
+        } else if(auto *mp4 = dynamic_cast<TagLib::MP4::File *>(file.file())) {
+            auto *tag = mp4->tag();
+            if(!tag) {
+                if(!hasLyrics) return YES;
+                MTError(error, @"This container cannot store lyrics.", @"此音频容器无法保存歌词。");
+                return NO;
+            }
+            if(hasLyrics) {
+                tag->setItem("\251lyr", TagLib::StringList(TagLib::String(lyrics.UTF8String, TagLib::String::UTF8)));
+            } else {
+                tag->removeItem("\251lyr");
+            }
+        } else {
+            MTError(error, @"This container cannot store lyrics.", @"此音频容器无法保存歌词。");
+            return NO;
+        }
+        bool saved = MTSave(file);
+        if(saved && id3v1) saved = MTPreserveID3v1Year(file.file(), id3v1, trailerYear);
+        if(!saved) MTError(error, @"Could not save the lyrics.", @"无法保存歌词。");
+        return saved;
+    } catch(...) { MTError(error, @"The lyrics could not be written.", @"无法写入歌词。"); }
     return NO;
 }
 

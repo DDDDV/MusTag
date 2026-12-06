@@ -69,6 +69,8 @@ struct AudioSnapshot: Sendable {
     var tags: AudioTags
     var duration: Double
     var artwork: AudioArtwork? = nil
+    var lyrics: AudioLyrics? = nil
+    var hasID3v2SyncedLyricsFrame: Bool = false
 }
 
 struct ShazamAttribution: Codable, Equatable, Sendable {
@@ -94,6 +96,8 @@ struct AudioDocument: Identifiable, Codable, Sendable {
     var localFileID: LocalFileObjectID? = nil
     var originalArtwork: ArtworkReference? = nil
     var draftArtwork: ArtworkReference? = nil
+    var originalLyrics: LyricsReference? = nil
+    var draftLyrics: LyricsReference? = nil
     // Missing on older entries and empty for individually imported files.
     var importFolderIDs: Set<String>? = nil
     var originalShazamAttribution: ShazamAttribution? = nil
@@ -107,7 +111,8 @@ struct AudioDocument: Identifiable, Codable, Sendable {
     var libraryRelativePath: String? = nil
     var fileName: String { url.lastPathComponent }
     var hasArtworkChanges: Bool { originalArtwork != draftArtwork }
-    var hasChanges: Bool { original != draft || hasArtworkChanges }
+    var hasLyricsChanges: Bool { originalLyrics != draftLyrics }
+    var hasChanges: Bool { original != draft || hasArtworkChanges || hasLyricsChanges }
     var effectiveOriginalScrapeStatus: ScrapeStatus {
         originalScrapeStatus ?? (originalShazamAttribution != nil ? .matched : .pending)
     }
@@ -203,7 +208,7 @@ struct MetadataApplicationPolicy: Codable, Equatable, Sendable {
     }
 
     enum Group: String, Codable, CaseIterable, Sendable {
-        case release, artwork, genre, titleAndArtist
+        case release, artwork, genre, titleAndArtist, lyrics
 
         var label: String {
             switch self {
@@ -211,6 +216,7 @@ struct MetadataApplicationPolicy: Codable, Equatable, Sendable {
             case .artwork: return L10n.text("Cover", "封面")
             case .genre: return TagField.genre.label
             case .titleAndArtist: return L10n.text("Title and artist", "歌名与艺术家")
+            case .lyrics: return L10n.text("Lyrics", "歌词")
             }
         }
 
@@ -220,15 +226,57 @@ struct MetadataApplicationPolicy: Codable, Equatable, Sendable {
             case .artwork: return []
             case .genre: return [.genre]
             case .titleAndArtist: return [.title, .artist]
+            case .lyrics: return []
             }
         }
     }
 
     var mode: Mode = .preferMatch
     var protectedGroups: Set<Group> = []
+    var upgradePlainLyricsWithSynced: Bool = true
+
+    init(mode: Mode = .preferMatch, protectedGroups: Set<Group> = [],
+         upgradePlainLyricsWithSynced: Bool = true) {
+        self.mode = mode
+        self.protectedGroups = protectedGroups
+        self.upgradePlainLyricsWithSynced = upgradePlainLyricsWithSynced
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case mode, protectedGroups, upgradePlainLyricsWithSynced
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        mode = try container.decodeIfPresent(Mode.self, forKey: .mode) ?? .preferMatch
+        protectedGroups = try container.decodeIfPresent(Set<Group>.self, forKey: .protectedGroups) ?? []
+        upgradePlainLyricsWithSynced = try container.decodeIfPresent(Bool.self, forKey: .upgradePlainLyricsWithSynced) ?? true
+    }
 
     func protects(_ group: Group) -> Bool {
         mode == .keepSelected && protectedGroups.contains(group)
+    }
+
+    func shouldApply(lyrics incoming: AudioLyrics, over original: AudioLyrics?) -> Bool {
+        guard let original else { return true }
+        guard protects(.lyrics) else { return true }
+        if original.kind == .plain && incoming.kind == .synced && upgradePlainLyricsWithSynced {
+            return true
+        }
+        if original.kind == incoming.kind,
+           LRCParser.normalizedComparisonText(original) == LRCParser.normalizedComparisonText(incoming) {
+            return true
+        }
+        return false
+    }
+
+    func needsLyricsFetch(for existing: LyricsReference?, scope: ScrapeScope) -> Bool {
+        if scope == .all { return true }
+        guard let existing else { return true }
+        switch existing.kind {
+        case .synced: return false
+        case .plain: return !protects(.lyrics) || upgradePlainLyricsWithSynced
+        }
     }
 
     func apply(_ matched: AudioTags, to original: AudioTags) -> (tags: AudioTags, retainedFields: Set<TagField>) {
@@ -265,12 +313,15 @@ struct AppliedMetadataCandidate: Equatable {
     let id: String
     let retainedFields: Set<TagField>
     let retainedArtwork: Bool
+    var retainedLyrics: Bool = false
 
     var retainedLabels: [String] {
         var labels: [String] = []
         for group in MetadataApplicationPolicy.Group.allCases {
             if group == .artwork {
                 if retainedArtwork { labels.append(group.label) }
+            } else if group == .lyrics {
+                if retainedLyrics { labels.append(group.label) }
             } else if group.fields.allSatisfy(retainedFields.contains) {
                 labels.append(group.label)
             } else {
@@ -279,6 +330,11 @@ struct AppliedMetadataCandidate: Equatable {
         }
         return labels
     }
+}
+
+struct LyricsFetchSettings: Codable, Equatable, Sendable {
+    var autoFetchDuringMatch: Bool = true
+    var syncedOnly: Bool = false
 }
 
 struct MetadataCandidate: Identifiable, Sendable {
@@ -323,6 +379,8 @@ struct BackupRecord: Identifiable, Codable, Equatable, Sendable {
     }
     var originalTags: AudioTags? = nil
     var writtenTags: AudioTags? = nil
+    var originalLyrics: LyricsReference? = nil
+    var writtenLyrics: LyricsReference? = nil
 }
 
 struct ImportResult: Sendable {
@@ -390,6 +448,7 @@ struct LibraryImportMerge: Sendable {
                 }
                 refreshed.draft = draft
                 if existing.hasArtworkChanges { refreshed.draftArtwork = existing.draftArtwork }
+                if existing.hasLyricsChanges { refreshed.draftLyrics = existing.draftLyrics }
                 refreshed.draftShazamAttribution = existing.draftShazamAttribution
                 refreshed.draftScrapeStatus = existing.effectiveScrapeStatus
                 refreshedDrafts += 1
@@ -425,11 +484,16 @@ protocol AudioMetadataCodec: Sendable {
     func read(from url: URL) throws -> AudioSnapshot
     func write(_ tags: AudioTags, to url: URL) throws
     func writeArtwork(_ artwork: AudioArtwork, to url: URL) throws
+    func writeLyrics(_ lyrics: AudioLyrics?, to url: URL) throws
 }
 
 extension AudioMetadataCodec {
     func writeArtwork(_ artwork: AudioArtwork, to url: URL) throws {
         throw MusTagError.message(L10n.text("This format cannot save cover art.", "此格式无法保存封面。"))
+    }
+
+    func writeLyrics(_ lyrics: AudioLyrics?, to url: URL) throws {
+        throw MusTagError.message(L10n.text("This format cannot save lyrics.", "此格式无法保存歌词。"))
     }
 }
 

@@ -2319,6 +2319,112 @@ final class MusTagUITests: XCTestCase {
         }
     }
 
+    func testLRCLIBStandaloneBatchFetchAndSettings() {
+        app.terminate()
+        app.launchArguments += ["--ui-testing-with-audio", "--ui-testing-lrclib"]
+        app.launch()
+
+        let audio = app.buttons["audioRow_UI Test.m4a"]
+        XCTAssertTrue(audio.waitForExistence(timeout: 10))
+
+        // Verify Lyrics (LRCLIB) settings page and Matching Rules lyrics protection toggle.
+        app.tabBars.buttons["Settings"].tap()
+        let lyricsSettings = app.buttons["lyricsSettingsButton"]
+        XCTAssertTrue(lyricsSettings.waitForExistence(timeout: 5))
+        lyricsSettings.tap()
+        XCTAssertTrue(app.switches["lyricsAutoFetchToggle"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.switches["lyricsSyncedOnlyToggle"].exists)
+        app.navigationBars["Lyrics (LRCLIB)"].buttons.element(boundBy: 0).tap()
+
+        app.buttons["matchingRulesButton"].tap()
+        app.descendants(matching: .any).matching(identifier: "matchingRule_keepSelected").firstMatch.tap()
+        let protectLyrics = app.switches["protectMetadata_lyrics"]
+        XCTAssertTrue(protectLyrics.waitForExistence(timeout: 5))
+        protectLyrics.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        XCTAssertTrue(app.switches["upgradePlainLyricsToggle"].waitForExistence(timeout: 3))
+        app.descendants(matching: .any).matching(identifier: "matchingRule_preferMatch").firstMatch.tap()
+        app.navigationBars["Match write rules"].buttons.element(boundBy: 0).tap()
+
+        // Run standalone batch lyrics fetch directly from library bar.
+        app.tabBars.buttons["Home"].tap()
+        let fetchButton = app.buttons["fetchLyricsButton"]
+        XCTAssertTrue(fetchButton.waitForExistence(timeout: 5))
+        fetchButton.tap()
+        let notice = app.alerts["Notice"]
+        XCTAssertTrue(notice.waitForExistence(timeout: 15))
+        XCTAssertTrue(notice.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Synced lyrics added to drafts: 1")).firstMatch.exists)
+        notice.buttons["OK"].tap()
+
+        XCTAssertEqual(app.buttons["reviewButton"].label, "Review 1")
+    }
+
+    func testLRCLIBAutoMatchSearchEditReviewSaveAndRestore() {
+        app.terminate()
+        app.launchArguments += ["--ui-testing-with-audio", "--ui-testing-shazam", "--ui-testing-lrclib"]
+        app.launch()
+
+        let audio = app.buttons["audioRow_UI Test.m4a"]
+        XCTAssertTrue(audio.waitForExistence(timeout: 10))
+        app.buttons["identifyButton"].tap()
+        let notice = app.alerts["Notice"]
+        XCTAssertTrue(notice.waitForExistence(timeout: 15))
+        notice.buttons["OK"].tap()
+
+        audio.tap()
+        XCTAssertTrue(app.navigationBars["Edit tags"].waitForExistence(timeout: 5))
+        let lyricsStatus = app.descendants(matching: .any).matching(identifier: "trackLyricsStatus").firstMatch
+        reveal(lyricsStatus)
+        XCTAssertTrue(lyricsStatus.label.contains("Synced lyrics"))
+
+        // Manual LRCLIB search sheet & applying a candidate.
+        let searchButton = app.buttons["searchLyricsButton"]
+        reveal(searchButton)
+        searchButton.tap()
+        XCTAssertTrue(app.navigationBars["Search lyrics"].waitForExistence(timeout: 5))
+        let applyCandidate = app.buttons["lrclibApply_9101"]
+        XCTAssertTrue(applyCandidate.waitForExistence(timeout: 10))
+        applyCandidate.tap()
+        XCTAssertTrue(app.navigationBars["Edit tags"].waitForExistence(timeout: 5))
+
+        // Manual lyrics editor sheet.
+        let editButton = app.buttons["editLyricsButton"]
+        reveal(editButton)
+        editButton.tap()
+        XCTAssertTrue(app.navigationBars["Edit lyrics"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textViews["lyricsTextEditor"].exists)
+        app.buttons["lyricsEditorDoneButton"].tap()
+        XCTAssertTrue(app.navigationBars["Edit tags"].waitForExistence(timeout: 5))
+
+        // Review sheet shows lyrics diff & comparison sheet, then save.
+        app.buttons["trackReviewButton"].tap()
+        XCTAssertTrue(app.navigationBars["Review changes"].waitForExistence(timeout: 5))
+        let compare = app.buttons["compareLyricsButton"]
+        reveal(compare)
+        compare.tap()
+        XCTAssertTrue(app.navigationBars["Lyrics comparison"].waitForExistence(timeout: 5))
+        app.buttons["lyricsComparisonDoneButton"].tap()
+        XCTAssertTrue(app.navigationBars["Review changes"].waitForExistence(timeout: 5))
+        app.buttons["confirmSaveButton"].tap()
+        XCTAssertTrue(app.navigationBars["Edit tags"].waitForExistence(timeout: 15))
+
+        // Verify undo history preview shows lyrics comparison and restores cleanly.
+        app.navigationBars["Edit tags"].buttons.element(boundBy: 0).tap()
+        app.tabBars.buttons["Settings"].tap()
+        let backups = app.buttons["backupHistoryButton"]
+        for _ in 0..<4 where !backups.isHittable { app.swipeUp() }
+        backups.tap()
+        let firstRecord = app.buttons["Restore original"]
+        XCTAssertTrue(firstRecord.waitForExistence(timeout: 10))
+        firstRecord.tap()
+        XCTAssertTrue(app.navigationBars["Restore preview"].waitForExistence(timeout: 5))
+        let restoreLyrics = app.descendants(matching: .any).matching(identifier: "restoreLyricsDiff").firstMatch
+        reveal(restoreLyrics)
+        XCTAssertTrue(restoreLyrics.exists)
+        app.buttons["confirmRestoreButton"].tap()
+        XCTAssertTrue(app.navigationBars["Undo changes"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["Restored"].waitForExistence(timeout: 15))
+    }
+
     private func capture(_ name: String) {
         let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         attachment.name = name

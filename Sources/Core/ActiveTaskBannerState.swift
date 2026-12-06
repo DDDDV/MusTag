@@ -1,7 +1,7 @@
 import Foundation
 
 enum ActiveTaskPhase: Equatable, Sendable {
-    case scanning, downloading, verifying, importing, identifying, readingMatch, downloadingCover
+    case scanning, downloading, verifying, importing, identifying, readingMatch, downloadingCover, fetchingLyrics
     case saving, restoring, checking, deleting
 
     var title: String {
@@ -13,6 +13,7 @@ enum ActiveTaskPhase: Equatable, Sendable {
         case .identifying: L10n.text("Identifying", "正在识别")
         case .readingMatch: L10n.text("Loading match", "正在读取匹配结果")
         case .downloadingCover: L10n.text("Downloading cover", "正在下载封面")
+        case .fetchingLyrics: L10n.text("Fetching lyrics", "正在获取歌词")
         case .saving: L10n.text("Saving", "正在保存")
         case .restoring: L10n.text("Restoring", "正在恢复")
         case .checking: L10n.text("Checking local files…", "正在检查本地文件…")
@@ -29,6 +30,7 @@ enum ActiveTaskPhase: Equatable, Sendable {
         case .identifying: L10n.text("Identifying", "识别中")
         case .readingMatch: L10n.text("Reading match", "读取匹配")
         case .downloadingCover: L10n.text("Downloading cover", "下载封面")
+        case .fetchingLyrics: L10n.text("Fetching lyrics", "获取歌词")
         case .saving: L10n.text("Saving tags", "保存标签")
         case .restoring: L10n.text("Restoring", "恢复中")
         case .checking: L10n.text("Checking", "检查中")
@@ -126,7 +128,8 @@ struct ActiveTaskBannerState: Equatable {
 
     var title: String {
         switch status {
-        case .working(.downloading), .working(.verifying), .working(.identifying), .working(.saving), .working(.deleting):
+        case .working(.downloading), .working(.verifying), .working(.identifying),
+             .working(.fetchingLyrics), .working(.saving), .working(.deleting):
             if let countText { return heading + " · " + countText }
         default: break
         }
@@ -149,7 +152,7 @@ struct ActiveTaskBannerState: Equatable {
             let concurrency = parallel > 0 ? L10n.text("\(parallel) active", "\(parallel) 个并行") : nil
             return [bytesText, concurrency].compactMap { $0 }.joined(separator: " · ")
         case .working(let phase):
-            let active = items.filter { $0.phase == phase || phase == .identifying }
+            let active = items.filter { $0.phase == phase || phase == .identifying || phase == .fetchingLyrics }
             guard let first = active.first else { return nil }
             return active.count == 1 ? first.fileName :
                 L10n.text("\(first.fileName) and \(active.count - 1) more", "\(first.fileName) 等 \(active.count) 个文件")

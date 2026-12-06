@@ -42,6 +42,7 @@ actor AudioFileStore {
     }
 
     private var artworkDirectory: URL { storageDirectory.appendingPathComponent("Artworks", isDirectory: true) }
+    private var lyricsDirectory: URL { storageDirectory.appendingPathComponent("Lyrics", isDirectory: true) }
     private var documentsURL: URL { storageDirectory.appendingPathComponent("documents.json") }
     private var journalURL: URL { storageDirectory.appendingPathComponent("backups.json") }
     private var backupDirectory: URL { storageDirectory.appendingPathComponent("Backups", isDirectory: true) }
@@ -124,6 +125,7 @@ actor AudioFileStore {
         var folders: [AudioFolder] = []
         var seen: [String: Int] = [:]
         var storedCovers = Set<String>()
+        var storedLyrics = Set<String>()
         let library = try readLibrary()
         let libraryIndex = ImportLibraryIndex(library)
         var locations = try readImportLocations(library: library)
@@ -191,7 +193,7 @@ actor AudioFileStore {
                                       AudioFormats.supports(file.pathExtension) else { continue }
                                 progress?(FileProgress(url: file))
                                 try importOne(file, folderID: folder.id, locations: &locations, libraryIndex: libraryIndex,
-                                              storedCovers: &storedCovers, seen: &seen, documents: &documents)
+                                              storedCovers: &storedCovers, storedLyrics: &storedLyrics, seen: &seen, documents: &documents)
                             } catch is CancellationError {
                                 throw CancellationError()
                             } catch {
@@ -203,7 +205,7 @@ actor AudioFileStore {
                             throw MusTagError.message(AudioFormats.chooseFiles)
                         }
                         progress?(FileProgress(url: root))
-                        try importOne(root, locations: &locations, libraryIndex: libraryIndex, storedCovers: &storedCovers, seen: &seen, documents: &documents)
+                        try importOne(root, locations: &locations, libraryIndex: libraryIndex, storedCovers: &storedCovers, storedLyrics: &storedLyrics, seen: &seen, documents: &documents)
                     }
                 } catch is CancellationError {
                     throw CancellationError()
@@ -290,6 +292,12 @@ actor AudioFileStore {
             try codec.writeArtwork(artwork, to: staged)
             expectedArtwork = artwork
         } else { expectedArtwork = originalSnapshot.artwork }
+        let expectedLyrics: AudioLyrics?
+        if document.hasLyricsChanges {
+            let lyrics = try document.draftLyrics.map(readLyrics)
+            try codec.writeLyrics(lyrics, to: staged)
+            expectedLyrics = lyrics
+        } else { expectedLyrics = originalSnapshot.lyrics }
         let verified = try codec.read(from: staged)
         guard tagsEquivalent(verified.tags, document.draft) else {
             throw message("This file format did not preserve the requested tags. The original was not changed.",
@@ -303,7 +311,19 @@ actor AudioFileStore {
             throw message("Cover art verification failed. The original was not changed.",
                           "封面校验失败，原文件未修改。")
         }
+        guard verified.lyrics == expectedLyrics else {
+            throw message("Lyrics verification failed. The original was not changed.",
+                          "歌词校验失败，原文件未修改。")
+        }
+        if document.hasLyricsChanges, codec is NativeMetadataCodec,
+           let format = AudioFormats.format(forExtension: source.pathExtension),
+           [.mp3, .wav, .aiff, .dsf].contains(format),
+           verified.hasID3v2SyncedLyricsFrame != (expectedLyrics?.kind == .synced) {
+            throw message("Synchronized lyrics verification failed. The original was not changed.",
+                          "同步歌词帧校验失败，原文件未修改。")
+        }
         let verifiedCover = try verified.artwork.map(storeArtwork)
+        let verifiedLyrics = try verified.lyrics.map(storeLyrics)
         let writtenHash = try Self.fileHash(staged)
         // Prove the persisted metadata and the edited file's audio can reproduce
         // the exact original, including fields the editor does not expose.
@@ -340,7 +360,8 @@ actor AudioFileStore {
             libraryRelativePath: try relativeLibraryPath(source),
             writtenLibraryRelativePath: renaming ? try relativeLibraryPath(target) : nil,
             renamePending: renaming ? true : nil,
-            originalTags: originalSnapshot.tags, writtenTags: verified.tags
+            originalTags: originalSnapshot.tags, writtenTags: verified.tags,
+            originalLyrics: originalSnapshot.lyrics.map(LyricsReference.init), writtenLyrics: verifiedLyrics
         )
         try writeJournalRecord(backup)
         journaled = true
@@ -377,6 +398,8 @@ actor AudioFileStore {
         updated.draft = verified.tags
         updated.originalArtwork = verifiedCover
         updated.draftArtwork = verifiedCover
+        updated.originalLyrics = verifiedLyrics
+        updated.draftLyrics = verifiedLyrics
         updated.originalShazamAttribution = document.draftShazamAttribution
         updated.originalScrapeStatus = document.effectiveScrapeStatus
         updated.draftScrapeStatus = document.effectiveScrapeStatus
@@ -574,12 +597,15 @@ actor AudioFileStore {
             let change = backup.renamedFilename == nil || source.lastPathComponent == originalName ? nil :
                 FilenameDiff(before: source.lastPathComponent, after: originalName)
             guard state.canRestore else {
-                return RestorePreview(state: state, before: backup.writtenTags, after: backup.originalTags, filename: change)
+                return RestorePreview(state: state, before: backup.writtenTags, after: backup.originalTags,
+                                      recordedBeforeLyrics: backup.writtenLyrics, recordedAfterLyrics: backup.originalLyrics,
+                                      filename: change)
             }
             let before = try codec.read(from: current)
             let after = try stageOriginal(backup, archive: archive, current: current, original: original)
             return RestorePreview(state: state, before: before.tags, after: after.tags,
-                                  currentCover: before.artwork, restoredCover: after.artwork, filename: change)
+                                  currentCover: before.artwork, restoredCover: after.artwork,
+                                  currentLyrics: before.lyrics, restoredLyrics: after.lyrics, filename: change)
         }
     }
 
@@ -590,11 +616,12 @@ actor AudioFileStore {
         let (backup, archive) = try verifiedBackup(requestedBackup.id, in: journal)
         let paths = try restorePaths(backup)
         let destination = paths.before
-        let (snapshot, restoredCover, mappingWarning, pendingAtOriginal) = try withRestoreCopies(backup, journal: journal) {
+        let (snapshot, restoredCover, restoredLyrics, mappingWarning, pendingAtOriginal) = try withRestoreCopies(backup, journal: journal) {
             source, current, original, state in
             guard state.canRestore else { throw MusTagError.message(state.message) }
             let snapshot = try stageOriginal(backup, archive: archive, current: current, original: original)
             let cover = try snapshot.artwork.map(storeArtwork)
+            let lyrics = try snapshot.lyrics.map(storeLyrics)
             let atOriginal = Self.sameFileLocation(source, destination)
             var warning: String?
             if let from = backup.writtenLibraryRelativePath, let to = backup.libraryRelativePath,
@@ -609,7 +636,7 @@ actor AudioFileStore {
                 try coordinatedReplace(destination, with: original, expectedHash: backup.writtenHash, resultHash: backup.originalHash,
                                        checkingCancellation: atOriginal)
             }
-            return (snapshot, cover, warning, backup.renamePending == true && atOriginal)
+            return (snapshot, cover, lyrics, warning, backup.renamePending == true && atOriginal)
         }
         let source = destination
         // Equal-to-original also covers a save cancelled before replacement, or a
@@ -634,7 +661,8 @@ actor AudioFileStore {
             id: backup.documentID, url: source,
             original: snapshot.tags, draft: snapshot.tags, duration: snapshot.duration,
             error: warning, sourceHash: backup.originalHash,
-            originalArtwork: restoredCover, draftArtwork: restoredCover
+            originalArtwork: restoredCover, draftArtwork: restoredCover,
+            originalLyrics: restoredLyrics, draftLyrics: restoredLyrics
         )
         document.localFileID = restored.committedFileID
         document.originalShazamAttribution = backup.originalShazamAttribution
@@ -720,7 +748,10 @@ actor AudioFileStore {
     func persistLibrary(_ library: AudioLibrary, collectArtwork: Bool = true) throws {
         try prepareStorage()
         try writeLibrary(library)
-        if collectArtwork { collectUnusedArtwork(in: library) }
+        if collectArtwork {
+            collectUnusedArtwork(in: library)
+            collectUnusedLyrics(in: library)
+        }
     }
 
     func localFiles(in directory: URL) throws -> [LocalFileEntry] {
@@ -1174,7 +1205,8 @@ actor AudioFileStore {
 
     private func importOne(_ source: URL, folderID: String? = nil, locations: inout ImportLocations,
                            libraryIndex: ImportLibraryIndex,
-                           storedCovers: inout Set<String>, seen: inout [String: Int], documents: inout [AudioDocument]) throws {
+                           storedCovers: inout Set<String>, storedLyrics: inout Set<String>,
+                           seen: inout [String: Int], documents: inout [AudioDocument]) throws {
         guard source.isFileURL else { throw localImportRequired() }
         let identity = source.standardizedFileURL.absoluteString
         if let index = seen[identity] {
@@ -1232,12 +1264,14 @@ actor AudioFileStore {
         }
         let previous = libraryIndex.document(relativePath: relativePath, local: local, source: source)
         let cover = try snapshot.artwork.map { try storeArtwork($0, verified: &storedCovers) }
+        let lyrics = try snapshot.lyrics.map { try storeLyrics($0, verified: &storedLyrics) }
         documents.append(AudioDocument(
             id: previous?.id ?? UUID(),
             url: local,
             original: snapshot.tags, draft: snapshot.tags, duration: snapshot.duration,
             error: nil, sourceHash: hash, localFileID: try deletionIdentity(at: local)?.identity.objectID,
             originalArtwork: cover, draftArtwork: cover,
+            originalLyrics: lyrics, draftLyrics: lyrics,
             importFolderIDs: folderID.map { Set([$0]) },
             sourceURL: isLibraryLocation(source) ? previous?.sourceURL : source.standardizedFileURL,
             libraryRelativePath: relativePath
@@ -1255,10 +1289,15 @@ actor AudioFileStore {
         }
         let library = try readLibrary()
         let retained = Set(library.documents.flatMap { [$0.originalArtwork?.digest, $0.draftArtwork?.digest].compactMap { $0 } })
+        let retainedLyrics = Set(library.documents.flatMap { [$0.originalLyrics?.digest, $0.draftLyrics?.digest].compactMap { $0 } })
         try sweepDirectory(stagingDirectory, root: storageDirectory) { _, _ in true }
         try sweepDirectory(artworkDirectory, root: storageDirectory) { name, info in
             guard info.st_mode & S_IFMT == S_IFREG else { return false }
             return !retained.contains(name)
+        }
+        try sweepDirectory(lyricsDirectory, root: storageDirectory) { name, info in
+            guard info.st_mode & S_IFMT == S_IFREG else { return false }
+            return !retainedLyrics.contains(name)
         }
         guard let cutoff else {
             throw message("Could not determine when this session started. Temporary downloads were kept.",
@@ -2201,6 +2240,70 @@ actor AudioFileStore {
         guard let data = try? indexData(),
               let library = try? decodeLibrary(data) else { return }
         collectUnusedArtwork(in: library)
+        collectUnusedLyrics(in: library)
+    }
+
+    func storeLyrics(_ lyrics: AudioLyrics) throws -> LyricsReference {
+        var verified = Set<String>()
+        return try storeLyrics(lyrics, verified: &verified)
+    }
+
+    private func storeLyrics(_ lyrics: AudioLyrics, verified: inout Set<String>) throws -> LyricsReference {
+        let ref = LyricsReference(lyrics)
+        if verified.contains(ref.digest) { return ref }
+        let url = lyricsDirectory.appendingPathComponent(ref.digest)
+        _ = try validatedOwnedURL(url, root: storageDirectory)
+        if !manager.fileExists(atPath: url.path) {
+            try manager.createDirectory(at: lyricsDirectory, withIntermediateDirectories: true)
+            try synchronizeDirectory(storageDirectory)
+            let temporary = lyricsDirectory.appendingPathComponent(UUID().uuidString + ".tmp")
+            defer { try? manager.removeItem(at: temporary) }
+            try Data(lyrics.text.utf8).write(to: temporary, options: .withoutOverwriting)
+            try synchronizeFile(temporary)
+            do { try manager.moveItem(at: temporary, to: url) }
+            catch let error as CocoaError where error.code == .fileWriteFileExists {
+                // A simultaneous import published the same digest. Verify it below.
+            }
+        }
+        try synchronizeDirectory(lyricsDirectory)
+        _ = try readLyrics(ref)
+        verified.insert(ref.digest)
+        return ref
+    }
+
+    func readLyrics(_ reference: LyricsReference) throws -> AudioLyrics {
+        guard SHA256.isDigest(reference.digest) else { throw lyricsError() }
+        let url = try validatedOwnedURL(lyricsDirectory.appendingPathComponent(reference.digest),
+                                        root: storageDirectory, requireRegularFile: true)
+        let data = try Data(contentsOf: url, options: .mappedIfSafe)
+        guard data.count == reference.byteCount,
+              let text = String(data: data, encoding: .utf8),
+              let lyrics = AudioLyrics(text: text),
+              LyricsReference(lyrics) == reference else { throw lyricsError() }
+        return lyrics
+    }
+
+    private func lyricsError() -> MusTagError {
+        message("Stored lyrics failed verification.", "已存储的歌词未通过校验。")
+    }
+
+    private func collectUnusedLyrics(in library: AudioLibrary) {
+        guard (try? validatedOwnedURL(lyricsDirectory, root: storageDirectory)) != nil,
+              let files = try? manager.contentsOfDirectory(atPath: lyricsDirectory.path) else { return }
+        var retained = Set<String>()
+        for doc in library.documents {
+            if let ref = doc.originalLyrics { retained.insert(ref.digest) }
+            if let ref = doc.draftLyrics { retained.insert(ref.digest) }
+        }
+        let directory = open(lyricsDirectory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard directory >= 0 else { return }
+        defer { close(directory) }
+        for name in files where !retained.contains(name) && SHA256.isDigest(name) {
+            var info = stat()
+            if fstatat(directory, name, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_mode & S_IFMT == S_IFREG {
+                _ = unlinkat(directory, name, 0)
+            }
+        }
     }
 
     private func collectUnusedArtwork(in library: AudioLibrary) {
@@ -2295,6 +2398,7 @@ struct StorageUsage: Equatable, Sendable {
     var otherVisibleFiles: Int64?
     var undo: Int64?
     var artwork: Int64?
+    var lyrics: Int64?
     var recentlyDeleted: Int64?
 }
 
@@ -2326,6 +2430,7 @@ extension AudioFileStore {
             if fd >= 0 {
                 defer { close(fd) }
                 usage.artwork = try? Self.directoryBytes("Artworks", in: fd)
+                usage.lyrics = try? Self.directoryBytes("Lyrics", in: fd)
                 usage.undo = try? Self.directoryBytes("Backups", in: fd) + Self.regularBytes("backups.json", in: fd)
             }
         }

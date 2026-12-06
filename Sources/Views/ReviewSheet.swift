@@ -6,6 +6,7 @@ enum ReviewFilter: String, CaseIterable, Identifiable, Sendable {
     case all
     case overwrites
     case artwork
+    case lyrics
     case additionsOnly
     case excluded
 
@@ -16,6 +17,7 @@ enum ReviewFilter: String, CaseIterable, Identifiable, Sendable {
         case .all: return L10n.text("All", "全部")
         case .overwrites: return L10n.text("Overwrites", "覆盖原值")
         case .artwork: return L10n.text("Covers", "封面变更")
+        case .lyrics: return L10n.text("Lyrics", "歌词变更")
         case .additionsOnly: return L10n.text("Fill empty", "仅补全")
         case .excluded: return L10n.text("Skipped", "已跳过")
         }
@@ -32,6 +34,7 @@ struct ReviewItem: Identifiable, Equatable, Sendable {
     let hasArtworkChange: Bool
     let originalArtwork: ArtworkReference?
     let draftArtwork: ArtworkReference?
+    let lyricsDiff: LyricsDiff?
     let draftShazamAttribution: ShazamAttribution?
     let originalShazamAttribution: ShazamAttribution?
     let addedCount: Int
@@ -39,12 +42,15 @@ struct ReviewItem: Identifiable, Equatable, Sendable {
     let clearedCount: Int
     let searchIndex: String
 
+    var hasLyricsChange: Bool { lyricsDiff != nil }
+
     var hasOverwrite: Bool {
         modifiedCount > 0 || clearedCount > 0 || (hasArtworkChange && originalArtwork != nil)
+            || (lyricsDiff?.isOverwrite == true)
     }
 
     var isAdditionsOnly: Bool {
-        !hasOverwrite && (addedCount > 0 || (hasArtworkChange && originalArtwork == nil))
+        !hasOverwrite && (addedCount > 0 || (hasArtworkChange && originalArtwork == nil) || lyricsDiff?.kind == .added)
     }
 
     var changeSummary: String {
@@ -58,11 +64,14 @@ struct ReviewItem: Identifiable, Equatable, Sendable {
                 parts.append(L10n.text("Replace cover", "替换封面"))
             }
         }
+        if let lyricsDiff {
+            parts.append(lyricsDiff.changeLabel)
+        }
         let count = fieldDiffs.count
-        guard count > 0 else { return parts.joined() }
+        guard count > 0 else { return parts.joined(separator: " · ") }
         let tags = L10n.text(count == 1 ? "1 tag" : "\(count) tags", "\(count) 项标签")
         if addedCount == count {
-            if hasArtworkChange && originalArtwork == nil {
+            if hasArtworkChange && originalArtwork == nil && lyricsDiff == nil {
                 return parts.joined() + L10n.text(" and ", "及 ") + tags
             }
             parts.append(L10n.text("Add ", "补全 ") + tags)
@@ -88,8 +97,9 @@ struct ReviewItem: Identifiable, Equatable, Sendable {
         }
 
         let artworkChanged = document.hasArtworkChanges
+        let lyricsDiff = LyricsDiff(before: document.originalLyrics, after: document.draftLyrics)
 
-        guard !diffs.isEmpty || artworkChanged else { return nil }
+        guard !diffs.isEmpty || artworkChanged || lyricsDiff != nil else { return nil }
 
         let trimmedTitle = document.draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
         let title = trimmedTitle.isEmpty ? document.fileName : trimmedTitle
@@ -128,6 +138,7 @@ struct ReviewItem: Identifiable, Equatable, Sendable {
         self.hasArtworkChange = artworkChanged
         self.originalArtwork = document.originalArtwork
         self.draftArtwork = document.draftArtwork
+        self.lyricsDiff = lyricsDiff
         self.draftShazamAttribution = document.draftShazamAttribution
         self.originalShazamAttribution = document.originalShazamAttribution
         self.addedCount = added
@@ -144,6 +155,7 @@ struct ReviewSummary: Equatable, Sendable {
     var modifiedFieldCount = 0
     var clearedFieldCount = 0
     var artworkChangeCount = 0
+    var lyricsChangeCount = 0
     var overwriteFileCount = 0
     var additionsOnlyFileCount = 0
 }
@@ -152,6 +164,7 @@ struct ReviewSelectionSummary: Equatable, Sendable {
     var fileCount = 0
     var fieldChangeCount = 0
     var artworkChangeCount = 0
+    var lyricsChangeCount = 0
 }
 
 struct ReviewSnapshot: Equatable, Sendable {
@@ -173,6 +186,7 @@ struct ReviewSnapshot: Equatable, Sendable {
             summary.modifiedFieldCount += item.modifiedCount
             summary.clearedFieldCount += item.clearedCount
             if item.hasArtworkChange { summary.artworkChangeCount += 1 }
+            if item.hasLyricsChange { summary.lyricsChangeCount += 1 }
             if item.hasOverwrite { summary.overwriteFileCount += 1 }
             if item.isAdditionsOnly { summary.additionsOnlyFileCount += 1 }
         }
@@ -189,6 +203,7 @@ struct ReviewSnapshot: Equatable, Sendable {
             case .all: break
             case .overwrites: if !item.hasOverwrite { return false }
             case .artwork: if !item.hasArtworkChange { return false }
+            case .lyrics: if !item.hasLyricsChange { return false }
             case .additionsOnly: if !item.isAdditionsOnly { return false }
             case .excluded: if !excludedIDs.contains(item.id) { return false }
             }
@@ -204,6 +219,7 @@ struct ReviewSnapshot: Equatable, Sendable {
         case .all: return summary.fileCount
         case .overwrites: return summary.overwriteFileCount
         case .artwork: return summary.artworkChangeCount
+        case .lyrics: return summary.lyricsChangeCount
         case .additionsOnly: return summary.additionsOnlyFileCount
         case .excluded:
             guard !excludedIDs.isEmpty else { return 0 }
@@ -223,13 +239,15 @@ struct ReviewSnapshot: Equatable, Sendable {
     func selectionSummary(excludedIDs: Set<UUID>) -> ReviewSelectionSummary {
         if excludedIDs.isEmpty {
             return ReviewSelectionSummary(fileCount: summary.fileCount, fieldChangeCount: summary.totalFieldChanges,
-                                          artworkChangeCount: summary.artworkChangeCount)
+                                          artworkChangeCount: summary.artworkChangeCount,
+                                          lyricsChangeCount: summary.lyricsChangeCount)
         }
         var result = ReviewSelectionSummary()
         for item in items where !excludedIDs.contains(item.id) {
             result.fileCount += 1
             result.fieldChangeCount += item.fieldDiffs.count
             if item.hasArtworkChange { result.artworkChangeCount += 1 }
+            if item.hasLyricsChange { result.lyricsChangeCount += 1 }
         }
         return result
     }
@@ -517,6 +535,7 @@ struct ReviewSheet: View {
                     }
                 }, revertField: { model.revertField($0, for: item.id) },
                    resetCover: { model.resetArtwork(for: item.id) },
+                   resetLyrics: { model.resetLyrics(for: item.id) },
                    discard: { model.discardChanges(for: item.id) })
                 .listRowInsets(EdgeInsets(top: 0, leading: isBatch ? 4 : 16, bottom: 0, trailing: 16))
                 .listRowSeparator(.hidden)
@@ -599,6 +618,9 @@ private extension ReviewSelectionSummary {
         if artworkChangeCount > 0 {
             parts.append(L10n.text(artworkChangeCount == 1 ? "1 cover" : "\(artworkChangeCount) covers", "\(artworkChangeCount) 张封面"))
         }
+        if lyricsChangeCount > 0 {
+            parts.append(L10n.text(lyricsChangeCount == 1 ? "1 lyrics" : "\(lyricsChangeCount) lyrics", "\(lyricsChangeCount) 份歌词"))
+        }
         return parts.joined(separator: " · ")
     }
 }
@@ -617,6 +639,7 @@ private struct ReviewTrackRows: View {
     let toggleExpansion: () -> Void
     let revertField: (TagField) -> Void
     let resetCover: () -> Void
+    let resetLyrics: () -> Void
     let discard: () -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -714,6 +737,20 @@ private struct ReviewTrackRows: View {
                                     identifier: "draftArtworkPreview")
                 }
             }
+            if let lyricsDiff = item.lyricsDiff {
+                LyricsDiffCard(diff: lyricsDiff) {
+                    Button(L10n.text("Revert", "撤销"), action: resetLyrics)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(minHeight: 44)
+                        .buttonStyle(.borderless)
+                        .disabled(isWorking)
+                        .accessibilityLabel(L10n.text("Revert lyrics", "恢复原歌词"))
+                        .accessibilityIdentifier("reviewRevertLyrics_\(item.id)")
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("reviewLyricsDiff_\(item.id)")
+            }
             ForEach(item.fieldDiffs) { diff in
                 TagFieldDiffRow(diff: diff) {
                     Button(L10n.text("Revert", "撤销")) { revertField(diff.field) }
@@ -801,6 +838,11 @@ private struct ReviewTrackRows: View {
             Button(L10n.text("Keep original cover", "保留原封面"), action: resetCover)
                 .disabled(isWorking)
                 .accessibilityIdentifier("reviewResetArtwork_\(item.id)")
+        }
+        if item.hasLyricsChange {
+            Button(L10n.text("Keep original lyrics", "保留原歌词"), action: resetLyrics)
+                .disabled(isWorking)
+                .accessibilityIdentifier("reviewResetLyrics_\(item.id)")
         }
         Button(L10n.text("Discard draft changes", "撤销此文件全部修改"), role: .destructive, action: discard)
             .disabled(isWorking)

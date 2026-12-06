@@ -119,9 +119,22 @@ struct RestorePreviewSheet: View {
                 ComparisonCover(memoryArtwork: preview.restoredCover, label: afterLabel, identifier: "restoreOriginalCover")
             }
         }
+        if preview.lyricsChanged {
+            comparisonHeading(L10n.text("Lyrics comparison", "歌词对比"))
+            LyricsDiffCard(
+                currentLyrics: preview.currentLyrics,
+                restoredLyrics: preview.restoredLyrics,
+                recordedBefore: preview.recordedBeforeLyrics,
+                recordedAfter: preview.recordedAfterLyrics,
+                beforeLabel: preview.state.canRestore ? beforeLabel : L10n.text("Recorded lyrics", "当时写入歌词"),
+                afterLabel: afterLabel
+            )
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("restoreLyricsDiff")
+        }
         if preview.onlyByteChanges {
-            notice(L10n.text("The eight tags and main cover match. Restoring returns the underlying metadata to its exact pre-save bytes, including other frames, images and padding.",
-                             "八项标签和主封面均相同。恢复会将其他标签帧、附加图片、填充等底层元数据精确还原到保存前的原始字节。"), blocked: false)
+            notice(L10n.text("The eight tags, main cover and lyrics match. Restoring returns the underlying metadata to its exact pre-save bytes, including other frames, images and padding.",
+                             "八项标签、主封面和歌词均相同。恢复会将其他标签帧、附加图片、填充等底层元数据精确还原到保存前的原始字节。"), blocked: false)
         }
         if preview.state.canRestore, document?.originalShazamAttribution != backup.originalShazamAttribution {
             comparisonHeading(L10n.text("Shazam recognition record", "Shazam 识别记录"))

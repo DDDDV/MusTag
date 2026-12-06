@@ -9,6 +9,9 @@ struct TrackEditorView: View {
     let documentID: UUID
     @State private var showsReview = false
     @State private var showsDiscard = false
+    @State private var showsLyricsEditor = false
+    @State private var showsLyricsSearch = false
+    @State private var lyricsPreview: String?
     @FocusState private var focusedField: TagField?
 
     var body: some View {
@@ -79,6 +82,8 @@ struct TrackEditorView: View {
                     } footer: {
                         Text(L10n.text("Choose a matching result to download its cover. Tap the image to preview it; it is written only when you review and save.", "选择匹配结果后下载对应封面。点击图片可放大预览，确认保存后才会写入文件。"))
                     }
+
+                    lyricsSection(for: document)
 
                     if let error = document.error {
                         Section {
@@ -204,12 +209,161 @@ struct TrackEditorView: View {
                     Button(L10n.text("Discard changes", "撤销修改"), role: .destructive) { model.discardChanges(for: documentID) }
                 }
                 .sheet(isPresented: $showsReview) { ReviewSheet(documentIDs: [documentID]) }
+                .sheet(isPresented: $showsLyricsEditor) {
+                    LyricsEditorSheet(documentID: documentID, initialReference: document.draftLyrics)
+                }
+                .sheet(isPresented: $showsLyricsSearch) {
+                    LyricsSearchSheet(
+                        documentID: documentID,
+                        initialTitle: document.draft.title,
+                        initialArtist: document.draft.artist,
+                        initialAlbum: document.draft.album,
+                        trackDuration: document.duration,
+                        preloadedCandidates: model.lyricsCandidates[documentID] ?? []
+                    )
+                }
+                .task(id: document.draftLyrics) {
+                    if let ref = document.draftLyrics,
+                       let content = try? await model.lyricsContent(ref) {
+                        lyricsPreview = content.previewText(maxLines: 4)
+                    } else {
+                        lyricsPreview = nil
+                    }
+                }
             } else {
                 ContentUnavailableView(L10n.text("File removed", "文件已移除"), systemImage: "doc")
             }
         }
         .onChange(of: model.document(documentID) == nil) { _, missing in
             if missing { dismiss() }
+        }
+    }
+
+    private func lyricsSection(for document: AudioDocument) -> some View {
+        Section {
+            VStack(alignment: .leading, spacing: 8) {
+                if let lyrics = document.draftLyrics {
+                    HStack(spacing: 8) {
+                        Label(lyrics.summaryLabel,
+                              systemImage: lyrics.kind == .synced ? "text.quote" : "doc.plaintext")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(lyrics.kind == .synced ? Color.indigo : .primary)
+                            .accessibilityIdentifier("trackLyricsStatus")
+                        Spacer()
+                        if document.hasLyricsChanges {
+                            Text(L10n.text("Not saved", "未保存"))
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.indigo)
+                        }
+                    }
+                    if let lyricsPreview, !lyricsPreview.isEmpty {
+                        Text(lyricsPreview)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(4)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 2)
+                            .accessibilityIdentifier("trackLyricsPreview")
+                    }
+                } else if document.hasLyricsChanges {
+                    Label(L10n.text("Lyrics cleared · not saved", "已清空歌词 · 尚未保存"),
+                          systemImage: "text.badge.minus")
+                        .font(.subheadline)
+                        .foregroundStyle(.indigo)
+                        .accessibilityIdentifier("trackLyricsStatus")
+                } else {
+                    Text(L10n.text("No embedded lyrics", "文件暂无内嵌歌词"))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("trackLyricsStatus")
+                }
+
+                if let lyricsNotice = model.lyricsNotices[documentID], !lyricsNotice.isEmpty {
+                    Text(lyricsNotice)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("trackLyricsNotice")
+                }
+
+                if let offer = model.retainedLyricsOffers[documentID] {
+                    Button {
+                        model.applyRetainedLyrics(for: documentID)
+                    } label: {
+                        Label(
+                            L10n.text("Use matched lyrics (\(offer.kind.shortLabel))",
+                                      "采用匹配歌词（\(offer.kind.shortLabel)）"),
+                            systemImage: "arrow.down.circle"
+                        )
+                        .font(.subheadline)
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(model.isWorking)
+                    .accessibilityIdentifier("applyRetainedLyricsButton")
+                }
+
+                if let ambiguous = model.lyricsCandidates[documentID], !ambiguous.isEmpty {
+                    Button {
+                        showsLyricsSearch = true
+                    } label: {
+                        Label(
+                            L10n.text("Choose from \(ambiguous.count) LRCLIB versions",
+                                      "查看 \(ambiguous.count) 个 LRCLIB 候选版本"),
+                            systemImage: "list.bullet"
+                        )
+                        .font(.subheadline)
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(model.isWorking)
+                    .accessibilityIdentifier("chooseAmbiguousLyricsButton")
+                }
+            }
+            .padding(.vertical, 4)
+
+            Button {
+                showsLyricsEditor = true
+            } label: {
+                Label(document.draftLyrics == nil
+                      ? L10n.text("Add or paste lyrics", "手动添加或粘贴歌词")
+                      : L10n.text("View or edit lyrics", "查看或编辑歌词"),
+                      systemImage: "square.and.pencil")
+            }
+            .accessibilityIdentifier("editLyricsButton")
+
+            Button {
+                model.fetchLyrics([documentID], respectScrapeScope: false)
+            } label: {
+                Label(L10n.text("Auto-match lyrics (LRCLIB)", "自动匹配歌词（LRCLIB）"),
+                      systemImage: "text.quote")
+            }
+            .disabled(model.isWorking)
+            .accessibilityIdentifier("autoMatchLyricsButton")
+
+            Button {
+                showsLyricsSearch = true
+            } label: {
+                Label(L10n.text("Search LRCLIB lyrics…", "手动搜索 LRCLIB 歌词…"),
+                      systemImage: "magnifyingglass")
+            }
+            .disabled(model.isWorking)
+            .accessibilityIdentifier("searchLyricsButton")
+
+            if document.hasLyricsChanges {
+                Button {
+                    model.resetLyrics(for: documentID)
+                } label: {
+                    Text(document.originalLyrics == nil
+                         ? L10n.text("Discard lyrics change", "撤销歌词修改")
+                         : L10n.text("Keep original lyrics", "保留原歌词"))
+                }
+                .accessibilityIdentifier("resetLyricsButton")
+            }
+        } header: {
+            Text(L10n.text("Lyrics", "歌词"))
+        } footer: {
+            Text(L10n.text(
+                "LRCLIB searches using title, artist, album and duration. Synced lyrics embed per format spec (ID3v2 writes SYLT + USLT; FLAC/OGG/OPUS/M4A/APE/WV embed LRC) only after you review and save.",
+                "LRCLIB 仅依据歌名、艺术家、专辑与时长查询歌词。同步歌词按各音频格式规范内嵌（ID3v2 双写 SYLT + USLT；FLAC/OGG/OPUS/M4A/APE/WV 写入 LRC），预览确认后才会写入文件。"
+            ))
         }
     }
 
