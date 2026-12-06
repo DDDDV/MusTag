@@ -28,10 +28,11 @@ struct NativeMetadataCodec: AudioMetadataCodec {
         guard let payload else { return (nil, false) }
         let rawText = payload["text"] as? String
         let rawSYLT = payload["syltLines"] as? [[String: Any]]
-        let syltLines: [LyricsLine] = (rawSYLT ?? []).compactMap { entry in
+        let rawSYLTLines: [LyricsLine] = (rawSYLT ?? []).compactMap { entry in
             guard let time = entry["time"] as? NSNumber, let text = entry["text"] as? String else { return nil }
             return LyricsLine(timeMilliseconds: time.uint32Value, text: text)
         }
+        let syltLines = LRCParser.linesFromSYLT(rawSYLTLines)
         let hasSYLT = !syltLines.isEmpty
         if let rawText, let parsed = AudioLyrics(text: rawText), parsed.kind == .synced {
             return (parsed, hasSYLT)

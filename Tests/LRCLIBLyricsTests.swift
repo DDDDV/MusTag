@@ -53,6 +53,82 @@ final class LRCLIBLyricsTests: XCTestCase {
         XCTAssertNil(AudioLyrics(text: String(repeating: "a", count: AudioLyrics.maximumByteCount + 1)))
     }
 
+    func testLRCParserAppliesOffsetHeaderAndDropsShadowingEmptySameTimestampLines() {
+        let earlier = """
+        [offset:+500]
+        [00:00.20] Clamped to zero
+        [00:10.50] Shifted earlier
+        [00:10.50] 翻译同行保留
+        [00:10.50]
+        [00:15.00]
+        [00:15.00]
+        """
+        XCTAssertEqual(LRCParser.parseSyncedLines(earlier), [
+            LyricsLine(timeMilliseconds: 0, text: "Clamped to zero"),
+            LyricsLine(timeMilliseconds: 10_000, text: "Shifted earlier"),
+            LyricsLine(timeMilliseconds: 10_000, text: "翻译同行保留"),
+            LyricsLine(timeMilliseconds: 14_500, text: "")
+        ])
+
+        let later = """
+        [OFFSET: -750]
+        [00:01.00] Delayed line
+        """
+        XCTAssertEqual(LRCParser.parseSyncedLines(later), [
+            LyricsLine(timeMilliseconds: 1_750, text: "Delayed line")
+        ])
+    }
+
+    func testLinesFromSYLTHandlesNewlinePrefixedLegacyTrailingAndSyllableFrames() {
+        // 1. Standard ID3v2 `$0A`-prefixed line stream (what MusTag writes)
+        let prefixed = [
+            LyricsLine(timeMilliseconds: 1_200, text: "First line"),
+            LyricsLine(timeMilliseconds: 5_500, text: "\n第二行"),
+            LyricsLine(timeMilliseconds: 9_000, text: "\n"),
+            LyricsLine(timeMilliseconds: 12_000, text: "\nThird line"),
+            LyricsLine(timeMilliseconds: 15_000, text: "\n")
+        ]
+        XCTAssertEqual(LRCParser.linesFromSYLT(prefixed), [
+            LyricsLine(timeMilliseconds: 1_200, text: "First line"),
+            LyricsLine(timeMilliseconds: 5_500, text: "第二行"),
+            LyricsLine(timeMilliseconds: 9_000, text: ""),
+            LyricsLine(timeMilliseconds: 12_000, text: "Third line"),
+            LyricsLine(timeMilliseconds: 15_000, text: "")
+        ])
+
+        // 2. Legacy newline-free line entries
+        let legacy = [
+            LyricsLine(timeMilliseconds: 1_000, text: "Line A"),
+            LyricsLine(timeMilliseconds: 2_000, text: "Line B")
+        ]
+        XCTAssertEqual(LRCParser.linesFromSYLT(legacy), legacy)
+
+        // 3. Trailing newline per line
+        let trailing = [
+            LyricsLine(timeMilliseconds: 1_000, text: "Line A\n"),
+            LyricsLine(timeMilliseconds: 2_000, text: "Line B\n")
+        ]
+        XCTAssertEqual(LRCParser.linesFromSYLT(trailing), legacy)
+
+        // 4. ID3v2 spec syllable stream with `$0A` starting the next line
+        let syllables = [
+            LyricsLine(timeMilliseconds: 1_000, text: "Strang"),
+            LyricsLine(timeMilliseconds: 1_200, text: "ers"),
+            LyricsLine(timeMilliseconds: 1_500, text: " in"),
+            LyricsLine(timeMilliseconds: 1_800, text: " the"),
+            LyricsLine(timeMilliseconds: 2_200, text: " night"),
+            LyricsLine(timeMilliseconds: 3_000, text: "\nEx"),
+            LyricsLine(timeMilliseconds: 3_400, text: "chang"),
+            LyricsLine(timeMilliseconds: 3_600, text: "ing"),
+            LyricsLine(timeMilliseconds: 3_800, text: " glan"),
+            LyricsLine(timeMilliseconds: 4_000, text: "ces")
+        ]
+        XCTAssertEqual(LRCParser.linesFromSYLT(syllables), [
+            LyricsLine(timeMilliseconds: 1_000, text: "Strangers in the night"),
+            LyricsLine(timeMilliseconds: 3_000, text: "Exchanging glances")
+        ])
+    }
+
     // MARK: - LRCLIBService
 
     func testTwoLevelLookupExactThenDropsAlbumThenFallsBackToSearch() async throws {
@@ -276,6 +352,78 @@ final class LRCLIBLyricsTests: XCTestCase {
         try await store.persistLibrary(AudioLibrary(documents: [], folders: []), collectArtwork: true)
         let usageAfter = await store.storageUsage()
         XCTAssertEqual(usageAfter.lyrics, 0)
+    }
+
+    func testMP3SYLTBytesIncludeID3v2NewlineDelimitersAndApplyOffset() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("MusTag-SYLTBytes-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let fixture = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "sample", withExtension: "mp3", subdirectory: "Fixtures"))
+        let url = root.appendingPathComponent("sylt-spec.mp3")
+        try FileManager.default.copyItem(at: fixture, to: url)
+
+        let lrc = try XCTUnwrap(AudioLyrics(text: """
+        [offset:+500]
+        [00:02.00] First line
+        [00:05.50] 第二行
+        [00:05.50]
+        [00:09.00]
+        """))
+        try NativeMetadataCodec().writeLyrics(lrc, to: url)
+
+        let data = try Data(contentsOf: url)
+        XCTAssertEqual(String(data: data.prefix(3), encoding: .ascii), "ID3")
+        let majorVersion = data[3]
+        let tagSize = (Int(data[6] & 0x7F) << 21) | (Int(data[7] & 0x7F) << 14)
+            | (Int(data[8] & 0x7F) << 7) | Int(data[9] & 0x7F)
+        let tagEnd = min(data.count, 10 + tagSize)
+        var offset = 10
+        var syltPayload: Data?
+        while offset + 10 <= tagEnd, data[offset] != 0 {
+            let id = String(data: data.subdata(in: offset..<(offset + 4)), encoding: .ascii)
+            let frameSize: Int
+            if majorVersion == 4 {
+                frameSize = (Int(data[offset + 4] & 0x7F) << 21) | (Int(data[offset + 5] & 0x7F) << 14)
+                    | (Int(data[offset + 6] & 0x7F) << 7) | Int(data[offset + 7] & 0x7F)
+            } else {
+                frameSize = (Int(data[offset + 4]) << 24) | (Int(data[offset + 5]) << 16)
+                    | (Int(data[offset + 6]) << 8) | Int(data[offset + 7])
+            }
+            if id == "SYLT" {
+                syltPayload = data.subdata(in: (offset + 10)..<(offset + 10 + frameSize))
+                break
+            }
+            offset += 10 + frameSize
+        }
+
+        let payload = try XCTUnwrap(syltPayload)
+        XCTAssertEqual(payload[0], 3, "ID3v2.4 SYLT must use UTF-8 encoding (0x03)")
+        XCTAssertEqual(String(data: payload.subdata(in: 1..<4), encoding: .ascii), "und")
+        XCTAssertEqual(payload[4], 2, "Timestamp format must be absolute milliseconds (0x02)")
+        XCTAssertEqual(payload[5], 1, "Content type must be lyrics (0x01)")
+        XCTAssertEqual(payload[6], 0, "Empty descriptor terminated by single NUL")
+
+        var cursor = 7
+        var decoded: [(UInt32, String)] = []
+        while cursor < payload.count {
+            let nul = try XCTUnwrap(payload[cursor...].firstIndex(of: 0))
+            let text = try XCTUnwrap(String(data: payload.subdata(in: cursor..<nul), encoding: .utf8))
+            let tsStart = nul + 1
+            XCTAssertLessThanOrEqual(tsStart + 4, payload.count)
+            let ts = (UInt32(payload[tsStart]) << 24) | (UInt32(payload[tsStart + 1]) << 16)
+                | (UInt32(payload[tsStart + 2]) << 8) | UInt32(payload[tsStart + 3])
+            decoded.append((ts, text))
+            cursor = tsStart + 4
+        }
+        XCTAssertEqual(cursor, payload.count)
+        XCTAssertEqual(decoded.count, 3)
+        XCTAssertEqual(decoded[0].0, 1_500)
+        XCTAssertEqual(decoded[0].1, "First line")
+        XCTAssertEqual(decoded[1].0, 5_000)
+        XCTAssertEqual(decoded[1].1, "\n第二行")
+        XCTAssertEqual(decoded[2].0, 8_500)
+        XCTAssertEqual(decoded[2].1, "\n")
     }
 
     // MARK: - AppModel Flows (Linked Auto-Match, Standalone Fetch, Review)

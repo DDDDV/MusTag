@@ -191,7 +191,9 @@
                     XCTAssertEqual(sylt->type(), TagLib::ID3v2::SynchronizedLyricsFrame::Lyrics, @"%@", ext);
                     XCTAssertEqual(sylt->synchedText().size(), 2u, @"%@", ext);
                     XCTAssertEqual(sylt->synchedText()[0].time, 1200u, @"%@", ext);
+                    XCTAssertEqual(sylt->synchedText()[0].text, TagLib::String("Hello world", TagLib::String::UTF8), @"%@", ext);
                     XCTAssertEqual(sylt->synchedText()[1].time, 5500u, @"%@", ext);
+                    XCTAssertEqual(sylt->synchedText()[1].text, TagLib::String("\n你好世界 🎵", TagLib::String::UTF8), @"%@", ext);
                 } else if([ext isEqualToString:@"flac"] || [ext isEqualToString:@"ogg"] || [ext isEqualToString:@"opus"]) {
                     auto *flac = dynamic_cast<TagLib::FLAC::File *>(ref.file());
                     auto *xiph = flac ? flac->xiphComment(false) : dynamic_cast<TagLib::Ogg::XiphComment *>(ref.tag());
@@ -241,7 +243,7 @@
             tyer->setText("2003");
             tag->addFrame(tyer);
             auto *defaultUSLT = new TagLib::ID3v2::UnsynchronizedLyricsFrame(TagLib::String::UTF16);
-            defaultUSLT->setLanguage("jpn");
+            defaultUSLT->setLanguage("JPN");
             defaultUSLT->setDescription("");
             defaultUSLT->setText(TagLib::String("古い歌詞", TagLib::String::UTF8));
             tag->addFrame(defaultUSLT);
@@ -253,9 +255,15 @@
             XCTAssertTrue(seed.save(TagLib::MPEG::File::ID3v2, TagLib::File::StripNone, TagLib::ID3v2::v3));
         }
 
-        NSString *syncedLRC = @"[00:02.00] 新しい歌詞";
-        NSArray *lines = @[@{@"time": @(2000u), @"text": @"新しい歌詞"}];
+        NSString *syncedLRC = @"[00:02.00] 新しい歌詞\n[00:05.50] 二行目\n[00:08.00]";
+        NSArray *lines = @[
+            @{@"time": @(2000u), @"text": @"新しい歌詞"},
+            @{@"time": @(5500u), @"text": @"二行目"},
+            @{@"time": @(8000u), @"text": @""}
+        ];
         XCTAssertTrue([MTTagBridge writeLyrics:syncedLRC syncedLines:lines toURL:url error:nullptr]);
+        // Subsequent tag edits must keep both USLT and SYLT intact in ID3v2.3.
+        XCTAssertTrue([MTTagBridge writeTags:@{@"title": @"Updated Title"} toURL:url error:nullptr]);
 
         TagLib::MPEG::File check(url.fileSystemRepresentation);
         auto *tag = check.ID3v2Tag(false);
@@ -283,9 +291,16 @@
         auto *sylt = dynamic_cast<TagLib::ID3v2::SynchronizedLyricsFrame *>(tag->frameList("SYLT").front());
         XCTAssertEqual(sylt->language(), TagLib::ByteVector("jpn"));
         XCTAssertEqual(sylt->textEncoding(), TagLib::String::UTF16);
-        XCTAssertEqual(sylt->synchedText().size(), 1u);
+        XCTAssertEqual(sylt->synchedText().size(), 3u);
         XCTAssertEqual(sylt->synchedText()[0].time, 2000u);
-        XCTAssertEqualObjects([MTTagBridge readURL:url error:nullptr][@"tags"][@"year"], @"2003");
+        XCTAssertEqual(sylt->synchedText()[0].text, TagLib::String("新しい歌詞", TagLib::String::UTF8));
+        XCTAssertEqual(sylt->synchedText()[1].time, 5500u);
+        XCTAssertEqual(sylt->synchedText()[1].text, TagLib::String("\n二行目", TagLib::String::UTF8));
+        XCTAssertEqual(sylt->synchedText()[2].time, 8000u);
+        XCTAssertEqual(sylt->synchedText()[2].text, TagLib::String("\n", TagLib::String::UTF8));
+        NSDictionary *readBack = [MTTagBridge readURL:url error:nullptr];
+        XCTAssertEqualObjects(readBack[@"tags"][@"year"], @"2003");
+        XCTAssertEqualObjects(readBack[@"tags"][@"title"], @"Updated Title");
     } @finally { [NSFileManager.defaultManager removeItemAtURL:url error:nullptr]; }
 }
 

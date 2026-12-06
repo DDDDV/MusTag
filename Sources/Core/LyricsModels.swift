@@ -186,6 +186,11 @@ enum LRCParser {
     private static let metadataHeaderRegex = try! NSRegularExpression(
         pattern: #"^\[[a-zA-Z]{2,12}:[^\]]*\]$"#
     )
+    // Standard LRC global millisecond timing offset header (positive = earlier, negative = later).
+    private static let offsetHeaderRegex = try! NSRegularExpression(
+        pattern: #"^\[offset:\s*([+-]?\d+)\s*\]$"#,
+        options: [.caseInsensitive]
+    )
 
     static func normalize(_ raw: String) -> String {
         let unified = raw
@@ -215,13 +220,27 @@ enum LRCParser {
     }
 
     /// Parses LRC text into ordered millisecond entries suitable for ID3v2 SYLT.
-    /// Multi-timestamp lines are expanded and stably sorted so equal timestamps retain order.
+    /// Multi-timestamp lines are expanded, `[offset:±ms]` headers are applied,
+    /// redundant empty entries sharing a timestamp with non-empty lyrics are dropped,
+    /// and equal timestamps retain their original order.
     static func parseSyncedLines(_ text: String) -> [LyricsLine] {
         let normalized = normalize(text)
         guard !normalized.isEmpty else { return [] }
+        let rawLines = normalized.components(separatedBy: "\n")
+        var offsetMilliseconds: Int64 = 0
+        for rawLine in rawLines {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty else { continue }
+            let ns = trimmed as NSString
+            if let match = offsetHeaderRegex.firstMatch(in: trimmed, range: NSRange(location: 0, length: ns.length)),
+               match.numberOfRanges >= 2,
+               let parsed = Int64(ns.substring(with: match.range(at: 1))) {
+                offsetMilliseconds = parsed
+            }
+        }
         var indexed: [(order: Int, line: LyricsLine)] = []
         var order = 0
-        for rawLine in normalized.components(separatedBy: "\n") {
+        for rawLine in rawLines {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             guard !line.isEmpty else { continue }
             var cursor = line
@@ -231,7 +250,7 @@ enum LRCParser {
                 let range = NSRange(location: 0, length: ns.length)
                 guard let match = leadingTimestampRegex.firstMatch(in: cursor, range: range) else { break }
                 if let ms = milliseconds(from: match, in: ns) {
-                    timestamps.append(ms)
+                    timestamps.append(applyingOffset(offsetMilliseconds, to: ms))
                 }
                 cursor = ns.substring(from: match.range.length)
             }
@@ -248,7 +267,71 @@ enum LRCParser {
             }
             return lhs.order < rhs.order
         }
-        return indexed.map(\.line)
+        let nonEmptyTimestamps = Set(indexed.lazy.filter { !$0.line.text.isEmpty }.map(\.line.timeMilliseconds))
+        var result: [LyricsLine] = []
+        result.reserveCapacity(indexed.count)
+        for item in indexed {
+            let line = item.line
+            if line.text.isEmpty {
+                if nonEmptyTimestamps.contains(line.timeMilliseconds) { continue }
+                if let previous = result.last, previous.text.isEmpty,
+                   previous.timeMilliseconds == line.timeMilliseconds { continue }
+            }
+            result.append(line)
+        }
+        return result
+    }
+
+    /// Reconstructs logical lyric lines from raw ID3v2 SYLT entries.
+    /// Supports both spec-compliant `$0A`-delimited line/syllable streams and legacy newline-free line entries.
+    static func linesFromSYLT(_ entries: [LyricsLine]) -> [LyricsLine] {
+        guard !entries.isEmpty else { return [] }
+        let hasNewline = entries.contains { $0.text.contains("\n") || $0.text.contains("\r") }
+        guard hasNewline else { return entries }
+
+        var result: [LyricsLine] = []
+        var currentTime: UInt32?
+        var currentText = ""
+
+        func flush() {
+            guard let time = currentTime else { return }
+            result.append(LyricsLine(timeMilliseconds: time, text: currentText.trimmingCharacters(in: .whitespaces)))
+            currentTime = nil
+            currentText = ""
+        }
+
+        for entry in entries {
+            let normalized = entry.text
+                .replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\r", with: "\n")
+            if normalized.isEmpty {
+                if currentTime == nil {
+                    currentTime = entry.timeMilliseconds
+                }
+                continue
+            }
+            if normalized == "\n" {
+                let hadOpenLine = currentTime != nil
+                flush()
+                if hadOpenLine || !result.isEmpty {
+                    result.append(LyricsLine(timeMilliseconds: entry.timeMilliseconds, text: ""))
+                }
+                continue
+            }
+            let parts = normalized.components(separatedBy: "\n")
+            for (index, part) in parts.enumerated() {
+                if index > 0 {
+                    flush()
+                }
+                guard !part.isEmpty else { continue }
+                if currentTime == nil {
+                    currentTime = entry.timeMilliseconds
+                }
+                currentText += part
+            }
+        }
+        flush()
+        return result
     }
 
     /// Formats ID3v2 SYLT millisecond entries back into standard LRC text.
@@ -326,6 +409,19 @@ enum LRCParser {
             range: NSRange(location: 0, length: ns.length),
             withTemplate: ""
         )
+    }
+
+    private static func applyingOffset(_ offsetMilliseconds: Int64, to timeMilliseconds: UInt32) -> UInt32 {
+        guard offsetMilliseconds != 0 else { return timeMilliseconds }
+        let raw = Int64(timeMilliseconds)
+        // LRC [offset:+N] shifts lyrics earlier by N ms; [offset:-N] delays lyrics by N ms.
+        let (adjusted, overflow) = raw.subtractingReportingOverflow(offsetMilliseconds)
+        if overflow {
+            return offsetMilliseconds > 0 ? 0 : UInt32.max
+        }
+        if adjusted <= 0 { return 0 }
+        if adjusted >= Int64(UInt32.max) { return UInt32.max }
+        return UInt32(adjusted)
     }
 
     private static func milliseconds(from match: NSTextCheckingResult, in text: NSString) -> UInt32? {
