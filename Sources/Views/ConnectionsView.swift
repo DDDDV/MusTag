@@ -384,7 +384,8 @@ struct LocalMusicFilesView: View {
                             .accessibilityIdentifier("localFilesBatchExportMenu")
                         } else {
                             Button {
-                                model.requestShare(localURLs: selectedURLs)
+                                let title = selectedEntries.count == 1 && selectedEntries[0].isDirectory ? selectedEntries[0].name : nil
+                                model.requestShare(localURLs: selectedURLs, collectionTitle: title)
                             } label: {
                                 Label(L10n.text("Share", "分享"), systemImage: "square.and.arrow.up")
                                     .frame(maxWidth: .infinity)
@@ -466,7 +467,7 @@ struct LocalMusicFilesView: View {
                         Divider()
                     } else {
                         Button {
-                            model.requestShare(localURLs: [entry.url])
+                            model.requestShare(localURLs: [entry.url], collectionTitle: entry.name)
                         } label: {
                             Label(L10n.text("Share files in folder", "分享文件夹内文件"), systemImage: "square.and.arrow.up")
                         }

@@ -2191,6 +2191,57 @@ final class MusTagUITests: XCTestCase {
         XCTAssertTrue(app.buttons["localFilesBatchDeleteButton"].exists)
     }
 
+    func testBulkFolderShareOpensQuicklyAndSupportsSaveToFiles() {
+        app.terminate()
+        app.launchEnvironment["MUSTAG_UI_TEST_LIBRARY_ID"] = UUID().uuidString
+        app.launchArguments += ["--ui-testing-with-bulk-audio"]
+        app.launch()
+
+        let folder = app.buttons["folderRow_Bulk Downloads"]
+        XCTAssertTrue(folder.waitForExistence(timeout: 45))
+        let addButton = app.buttons["addAudioButton"]
+        XCTAssertTrue(addButton.waitForExistence(timeout: 15))
+        let ready = NSPredicate(format: "isEnabled == true")
+        expectation(for: ready, evaluatedWith: addButton)
+        waitForExpectations(timeout: 30)
+
+        folder.press(forDuration: 1.0)
+        let shareButton = app.buttons["Share audio (600 files)"]
+        XCTAssertTrue(shareButton.waitForExistence(timeout: 5))
+        shareButton.tap()
+
+        let shareSheet = app.otherElements["ActivityListView"]
+        XCTAssertTrue(shareSheet.waitForExistence(timeout: 8))
+        let header = shareSheet.descendants(matching: .any)["LP.CaptionBar.TopCaption"]
+        XCTAssertTrue(header.waitForExistence(timeout: 3))
+        XCTAssertEqual(header.label, "Bulk Downloads · 600 audio files")
+        capture("export-bulk-600-share-sheet")
+
+        // Verify Save to Files actually opens with lazy item sources (match both EN and ZH system labels)
+        let savePredicate = NSPredicate(format: "label == %@ OR label == %@", "Save to Files", "保存到“文件”")
+        let saveToFiles = shareSheet.descendants(matching: .any).matching(savePredicate).firstMatch
+        XCTAssertTrue(saveToFiles.waitForExistence(timeout: 3))
+        saveToFiles.tap()
+        let saveConfirmPredicate = NSPredicate(format: "label == %@ OR label == %@", "Save", "存储")
+        let saveConfirm = app.navigationBars.buttons.matching(saveConfirmPredicate).firstMatch
+        let filesDialogAppeared = saveConfirm.waitForExistence(timeout: 20)
+        capture("export-bulk-600-save-to-files")
+        XCTAssertTrue(filesDialogAppeared, "Save to Files destination picker must open for bulk lazy share items")
+        let cancelPredicate = NSPredicate(format: "label == %@ OR label == %@", "Cancel", "取消")
+        let cancelFiles = app.navigationBars.buttons.matching(cancelPredicate).firstMatch
+        if cancelFiles.exists {
+            cancelFiles.tap()
+        }
+        let closePredicate = NSPredicate(format: "label == %@ OR label == %@", "Close", "关闭")
+        let closeShare = app.buttons.matching(closePredicate).firstMatch
+        if closeShare.waitForExistence(timeout: 3), closeShare.isHittable {
+            closeShare.tap()
+        } else if shareSheet.exists {
+            app.swipeDown()
+        }
+        XCTAssertTrue(shareSheet.waitForNonExistence(timeout: 5))
+    }
+
     private func launchWithAudio() {
         app.terminate()
         app.launchArguments.append("--ui-testing-with-audio")

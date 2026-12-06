@@ -227,6 +227,196 @@ final class AudioExportTests: XCTestCase {
         await flushScheduledPersistence(model)
     }
 
+    func testShareSheetBuilderSwitchesToLazySourcesForLargeBatches() throws {
+        let single = AudioExportItem(document: makeDocument(name: "01.m4a", title: "Track 1", artist: "Artist"))
+        let singleRequest = AudioExportRequest(kind: .share, items: [single])
+        let singleItems = AudioShareSheetBuilder.makeActivityItems(for: singleRequest, thumbnail: nil)
+        XCTAssertEqual(singleItems.count, 1)
+        XCTAssertTrue(singleItems[0] is AudioShareActivityItemSource)
+        XCTAssertFalse(AudioShareSheetBuilder.excludedActivityTypes(for: 1).contains(.message))
+        XCTAssertTrue(AudioShareSheetBuilder.excludedActivityTypes(for: 1).contains(.print))
+
+        let smallCount = AudioShareSheetBuilder.lazyBatchThreshold
+        let smallExportItems = (0..<smallCount).map { index in
+            AudioExportItem(document: makeDocument(name: String(format: "%02d.flac", index + 1), title: "Track \(index + 1)"))
+        }
+        let smallRequest = AudioExportRequest(kind: .share, items: smallExportItems, collectionTitle: "EP")
+        let smallActivityItems = AudioShareSheetBuilder.makeActivityItems(for: smallRequest, thumbnail: nil)
+        XCTAssertEqual(smallActivityItems.count, smallCount)
+        XCTAssertEqual(smallActivityItems.compactMap { $0 as? URL }, smallExportItems.map(\.url))
+        XCTAssertFalse(AudioShareSheetBuilder.excludedActivityTypes(for: smallCount).contains(.message))
+
+        let largeCount = 500
+        let extensions = ["m4a", "flac", "mp3", "ape", "dsf"]
+        let largeExportItems = (0..<largeCount).map { index in
+            let ext = extensions[index % extensions.count]
+            return AudioExportItem(document: makeDocument(name: String(format: "%03d.%@", index + 1, ext), title: "Song \(index + 1)"))
+        }
+        let largeRequest = AudioExportRequest(kind: .share, items: largeExportItems, collectionTitle: "BigAlbum")
+        let largeActivityItems = AudioShareSheetBuilder.makeActivityItems(for: largeRequest, thumbnail: nil)
+        XCTAssertEqual(largeActivityItems.count, largeCount)
+        XCTAssertTrue(AudioShareSheetBuilder.excludedActivityTypes(for: largeCount).contains(.message))
+
+        let dummyVC = UIActivityViewController(activityItems: [], applicationActivities: nil)
+        let sources = try XCTUnwrap(largeActivityItems as? [AudioBatchShareItemSource])
+        XCTAssertEqual(sources.count, largeCount)
+
+        // Placeholders must not expose file URLs (which trigger ShareSheet's synchronous per-URL main-thread probes).
+        for (index, source) in sources.enumerated() {
+            XCTAssertTrue(source.activityViewControllerPlaceholderItem(dummyVC) is Data)
+            XCTAssertEqual(source.activityViewController(dummyVC, itemForActivityType: .airDrop) as? URL, largeExportItems[index].url)
+            let expectedUTI = AudioExportUTI.resolvedUTI(for: largeExportItems[index].url)
+            XCTAssertEqual(source.activityViewController(dummyVC, dataTypeIdentifierForActivityType: nil), expectedUTI)
+            if index == 0 {
+                let metadata = try XCTUnwrap(source.activityViewControllerLinkMetadata(dummyVC))
+                XCTAssertEqual(metadata.title, largeRequest.shareSummaryTitle)
+                XCTAssertTrue(metadata.title?.contains("BigAlbum") == true)
+                XCTAssertTrue(metadata.title?.contains("500") == true)
+                XCTAssertNotNil(metadata.iconProvider)
+            } else {
+                XCTAssertNil(source.activityViewControllerLinkMetadata(dummyVC))
+            }
+        }
+
+        // Mixed non-audio files in local browser use generic "files" summary instead of "audio files".
+        let mixedItems = [
+            AudioExportItem(localURL: root.appendingPathComponent("track.flac")),
+            AudioExportItem(localURL: root.appendingPathComponent("notes.txt"))
+        ]
+        let mixedRequest = AudioExportRequest(kind: .share, items: mixedItems, collectionTitle: "Mixed")
+        XCTAssertTrue(mixedRequest.shareSummaryTitle.contains("Mixed"))
+        XCTAssertTrue(mixedRequest.shareSummaryTitle.contains("2"))
+        XCTAssertEqual(AudioExportUTI.resolvedShareUTIs(for: [AudioExportItem(localURL: root.appendingPathComponent("README"))]), ["public.data"])
+    }
+
+    func testFileStoreVerifies500FilesQuicklyAndRejectsTrashAndSymlinkedAncestors() async throws {
+        let state = root.appendingPathComponent("StateBulk", isDirectory: true)
+        let store = AudioFileStore(codec: NativeMetadataCodec(), storageDirectory: state)
+        let libraryDir = store.libraryDirectory
+        let folderURL = libraryDir.appendingPathComponent("BigAlbum", isDirectory: true)
+        let nestedURL = folderURL.appendingPathComponent("Disc 2", isDirectory: true)
+        let trashURL = libraryDir.appendingPathComponent(".Trash", isDirectory: true)
+        try FileManager.default.createDirectory(at: nestedURL, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: trashURL, withIntermediateDirectories: true)
+
+        let fixture = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "sample", withExtension: "m4a", subdirectory: "Fixtures"))
+        let fixtureData = try Data(contentsOf: fixture)
+
+        var docs: [AudioDocument] = []
+        docs.reserveCapacity(500)
+        for index in 0..<500 {
+            let parent = index < 450 ? folderURL : nestedURL
+            let relPrefix = index < 450 ? "BigAlbum" : "BigAlbum/Disc 2"
+            let name = String(format: "%03d - Track %03d.m4a", index + 1, index + 1)
+            let url = parent.appendingPathComponent(name)
+            try fixtureData.write(to: url)
+            let tags = AudioTags(title: "Track \(index + 1)", artist: "Artist", album: "BigAlbum")
+            docs.append(AudioDocument(
+                url: url,
+                original: tags,
+                draft: tags,
+                duration: 180,
+                importFolderIDs: ["big-album"],
+                libraryRelativePath: "\(relPrefix)/\(name)"
+            ))
+        }
+
+        // Hidden file, symlinked leaf, symlinked folder, and .Trash entry must all be rejected.
+        try Data([0x01]).write(to: folderURL.appendingPathComponent(".hidden.m4a"))
+        let trashedFile = trashURL.appendingPathComponent("deleted.m4a")
+        try fixtureData.write(to: trashedFile)
+        let outsideDir = try directory("OutsideDir")
+        let outsideTrack = try audio("Escaped", in: outsideDir)
+        let linkedDir = libraryDir.appendingPathComponent("LinkedFolder")
+        try FileManager.default.createSymbolicLink(at: linkedDir, withDestinationURL: outsideDir)
+        let linkedLeaf = folderURL.appendingPathComponent("linked.m4a")
+        try FileManager.default.createSymbolicLink(at: linkedLeaf, withDestinationURL: outsideTrack)
+
+        let docStart = CFAbsoluteTimeGetCurrent()
+        let verifiedDocs = await store.verifiedExportFiles(for: docs)
+        let docElapsed = CFAbsoluteTimeGetCurrent() - docStart
+        XCTAssertTrue(verifiedDocs.missing.isEmpty)
+        XCTAssertEqual(verifiedDocs.files.count, 500)
+        XCTAssertTrue(verifiedDocs.files.allSatisfy { $0.fileSize == Int64(fixtureData.count) })
+        XCTAssertLessThan(docElapsed, 0.2, "Verifying 500 library documents should stay fast, took \(docElapsed)s")
+
+        let dirStart = CFAbsoluteTimeGetCurrent()
+        let expanded = await store.verifiedExportFiles(for: [folderURL], expandDirectories: true)
+        let dirElapsed = CFAbsoluteTimeGetCurrent() - dirStart
+        XCTAssertTrue(expanded.missing.isEmpty)
+        XCTAssertEqual(expanded.files.count, 500)
+        XCTAssertLessThan(dirElapsed, 0.2, "Expanding a 500-file folder should stay fast, took \(dirElapsed)s")
+
+        let rejected = await store.verifiedExportFiles(
+            for: [trashedFile, linkedDir, linkedDir.appendingPathComponent("Escaped.m4a"), linkedLeaf],
+            expandDirectories: true
+        )
+        XCTAssertTrue(rejected.files.isEmpty)
+        XCTAssertEqual(rejected.missing.count, 4)
+
+        // Expanding libraryDirectory itself must never include .Trash or symlinked folders.
+        let rootExpanded = await store.verifiedExportFiles(for: [libraryDir], expandDirectories: true)
+        XCTAssertTrue(rootExpanded.missing.isEmpty)
+        XCTAssertEqual(rootExpanded.files.count, 500)
+    }
+
+    @MainActor
+    func testPresenting500AudioShareSheetAvoidsMainThreadHang() async throws {
+        let state = root.appendingPathComponent("StatePresent500", isDirectory: true)
+        let store = AudioFileStore(codec: NativeMetadataCodec(), storageDirectory: state)
+        let folderURL = store.libraryDirectory.appendingPathComponent("BigAlbum", isDirectory: true)
+        try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
+        let fixture = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "sample", withExtension: "m4a", subdirectory: "Fixtures"))
+        let fixtureData = try Data(contentsOf: fixture)
+
+        var items: [AudioExportItem] = []
+        items.reserveCapacity(500)
+        for index in 0..<500 {
+            let name = String(format: "%03d - Track %03d.m4a", index + 1, index + 1)
+            let url = folderURL.appendingPathComponent(name)
+            try fixtureData.write(to: url)
+            let tags = AudioTags(title: "Track \(index + 1)", artist: "Artist", album: "BigAlbum")
+            let doc = AudioDocument(url: url, original: tags, draft: tags, duration: 180)
+            items.append(AudioExportItem(document: doc, url: url, fileSize: Int64(fixtureData.count)))
+        }
+
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let window = scenes.first?.windows.first { $0.isKeyWindow } ?? scenes.first?.windows.first
+        let presenter = try XCTUnwrap(window?.rootViewController)
+
+        // Warm up ShareSheet framework once so we measure steady-state presentation cost.
+        let warmup = UIActivityViewController(activityItems: [items[0].url], applicationActivities: nil)
+        if let popover = warmup.popoverPresentationController {
+            popover.sourceView = presenter.view
+            popover.sourceRect = CGRect(x: 100, y: 100, width: 1, height: 1)
+        }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            presenter.present(warmup, animated: false) { cont.resume() }
+        }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            warmup.dismiss(animated: false) { cont.resume() }
+        }
+
+        let request = AudioExportRequest(kind: .share, items: items, collectionTitle: "BigAlbum")
+        let t0 = CFAbsoluteTimeGetCurrent()
+        let activityItems = AudioShareSheetBuilder.makeActivityItems(for: request, thumbnail: nil)
+        let controller = UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
+        controller.excludedActivityTypes = AudioShareSheetBuilder.excludedActivityTypes(for: request.items.count)
+        if let popover = controller.popoverPresentationController {
+            popover.sourceView = presenter.view
+            popover.sourceRect = CGRect(x: 100, y: 100, width: 1, height: 1)
+        }
+        var syncDuration: TimeInterval = 0
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            presenter.present(controller, animated: true) { cont.resume() }
+            syncDuration = CFAbsoluteTimeGetCurrent() - t0
+        }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            controller.dismiss(animated: false) { cont.resume() }
+        }
+        XCTAssertLessThan(syncDuration, 0.8, "Presenting 500-song share sheet blocked main thread for \(Int(syncDuration * 1000))ms")
+    }
+
     // MARK: - Helpers
 
     private func makeDocument(name: String, title: String, artist: String = "", album: String = "",

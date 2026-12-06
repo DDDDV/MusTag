@@ -1100,7 +1100,7 @@ final class AppModel: ObservableObject {
         prepareDocumentExport([doc], kind: .openInOtherApp, fromSaveSummary: fromSaveSummary)
     }
 
-    func requestShare(documentIDs: [UUID], fromSaveSummary: Bool = false) {
+    func requestShare(documentIDs: [UUID], collectionTitle: String? = nil, fromSaveSummary: Bool = false) {
         guard canExportLocalFiles, !documentIDs.isEmpty else { return }
         let byID = Dictionary(uniqueKeysWithValues: documents.map { ($0.id, $0) })
         var seen = Set<UUID>()
@@ -1111,7 +1111,7 @@ final class AppModel: ObservableObject {
             targets.append(doc)
         }
         guard !targets.isEmpty else { return }
-        prepareDocumentExport(targets, kind: .share, fromSaveSummary: fromSaveSummary)
+        prepareDocumentExport(targets, kind: .share, collectionTitle: collectionTitle, fromSaveSummary: fromSaveSummary)
     }
 
     func hasUnsavedDraft(at localURL: URL, isDirectory: Bool) -> Bool {
@@ -1129,9 +1129,9 @@ final class AppModel: ObservableObject {
         prepareLocalExport([localURL], kind: .openInOtherApp, expandDirectories: false)
     }
 
-    func requestShare(localURLs: [URL]) {
+    func requestShare(localURLs: [URL], collectionTitle: String? = nil) {
         guard canExportLocalFiles, !localURLs.isEmpty else { return }
-        prepareLocalExport(localURLs, kind: .share, expandDirectories: true)
+        prepareLocalExport(localURLs, kind: .share, expandDirectories: true, collectionTitle: collectionTitle)
     }
 
     func completeExport(requestID: UUID, completed: Bool) {
@@ -1163,7 +1163,10 @@ final class AppModel: ObservableObject {
         )
     }
 
-    private func prepareDocumentExport(_ targets: [AudioDocument], kind: AudioExportKind, fromSaveSummary: Bool) {
+    private func prepareDocumentExport(_ targets: [AudioDocument],
+                                       kind: AudioExportKind,
+                                       collectionTitle: String? = nil,
+                                       fromSaveSummary: Bool) {
         exportPreparationTask?.cancel()
         exportFallback = nil
         exportPreparationTask = Task { [self] in
@@ -1190,11 +1193,19 @@ final class AppModel: ObservableObject {
                 items.append(AudioExportItem(document: current, url: verified.url, fileSize: verified.fileSize))
             }
             guard !items.isEmpty else { return }
-            activeExportRequest = AudioExportRequest(kind: kind, items: items, dismissesSaveSummaryOnComplete: fromSaveSummary)
+            activeExportRequest = AudioExportRequest(
+                kind: kind,
+                items: items,
+                collectionTitle: collectionTitle,
+                dismissesSaveSummaryOnComplete: fromSaveSummary
+            )
         }
     }
 
-    private func prepareLocalExport(_ urls: [URL], kind: AudioExportKind, expandDirectories: Bool) {
+    private func prepareLocalExport(_ urls: [URL],
+                                    kind: AudioExportKind,
+                                    expandDirectories: Bool,
+                                    collectionTitle: String? = nil) {
         exportPreparationTask?.cancel()
         exportFallback = nil
         exportPreparationTask = Task { [self] in
@@ -1227,7 +1238,7 @@ final class AppModel: ObservableObject {
                 }
                 return AudioExportItem(localURL: verified.url, fileSize: verified.fileSize)
             }
-            activeExportRequest = AudioExportRequest(kind: kind, items: items)
+            activeExportRequest = AudioExportRequest(kind: kind, items: items, collectionTitle: collectionTitle)
         }
     }
 

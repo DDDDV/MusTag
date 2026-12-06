@@ -1497,9 +1497,104 @@ actor AudioFileStore {
         var missing: [String] = []
     }
 
+    /// Validates `libraryDirectory` once per export batch and reuses `O_NOFOLLOW`
+    /// directory descriptors so verifying hundreds of files in the same folder
+    /// avoids repeated `resolvingSymlinksInPath()` and per-component `lstat`.
+    private final class ExportLibraryCursor {
+        private static let maxCachedDirectories = 32
+        private let root: URL
+        private let rootPath: [String]
+        private let rootFD: Int32
+        private var directoryFDs: [String: Int32] = [:]
+
+        init?(libraryDirectory: URL) {
+            let rootPath = AudioFileStore.filePathComponents(libraryDirectory)
+            guard AudioFileStore.filePathComponents(libraryDirectory.resolvingSymlinksInPath()) == rootPath else {
+                return nil
+            }
+            let fd = LocalFileTree.openReadOnly(libraryDirectory, flags: O_DIRECTORY)
+            guard fd >= 0 else { return nil }
+            self.root = libraryDirectory
+            self.rootPath = rootPath
+            self.rootFD = fd
+        }
+
+        deinit {
+            for fd in directoryFDs.values { close(fd) }
+            close(rootFD)
+        }
+
+        private func relativeComponents(for url: URL) -> [String]? {
+            guard url.isFileURL, url.host == root.host, !url.pathComponents.contains("..") else { return nil }
+            let path = AudioFileStore.filePathComponents(url)
+            guard path.starts(with: rootPath) else { return nil }
+            let suffix = Array(path.dropFirst(rootPath.count))
+            if let top = suffix.first, top.caseInsensitiveCompare(".Trash") == .orderedSame { return nil }
+            return suffix
+        }
+
+        private func openParentDirectory(segments: ArraySlice<String>, transientFDs: inout [Int32]) -> Int32? {
+            guard !segments.isEmpty else { return rootFD }
+            if segments.count == 1, let only = segments.first, let cached = directoryFDs[only] {
+                return cached
+            }
+            let fullKey = segments.count == 1 ? segments.first! : segments.joined(separator: "/")
+            if let cached = directoryFDs[fullKey] { return cached }
+            if directoryFDs.count + segments.count > Self.maxCachedDirectories {
+                for fd in directoryFDs.values { close(fd) }
+                directoryFDs.removeAll(keepingCapacity: true)
+            }
+            var currentFD = rootFD
+            var key = ""
+            for segment in segments {
+                key = key.isEmpty ? segment : key + "/" + segment
+                if let cached = directoryFDs[key] {
+                    currentFD = cached
+                } else {
+                    let nextFD = openat(currentFD, segment, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+                    guard nextFD >= 0 else { return nil }
+                    if directoryFDs.count < Self.maxCachedDirectories {
+                        directoryFDs[key] = nextFD
+                    } else {
+                        transientFDs.append(nextFD)
+                    }
+                    currentFD = nextFD
+                }
+            }
+            return currentFD
+        }
+
+        func withEntry<T>(
+            at url: URL,
+            body: (_ normalized: URL, _ suffix: [String], _ parentFD: Int32, _ name: String?, _ info: stat) throws -> T
+        ) rethrows -> T? {
+            guard let suffix = relativeComponents(for: url) else { return nil }
+            let normalized = url.standardizedFileURL
+            if suffix.isEmpty {
+                var info = stat()
+                guard fstat(rootFD, &info) == 0 else { return nil }
+                return try body(normalized, suffix, rootFD, nil, info)
+            }
+            var transientFDs: [Int32] = []
+            defer { for fd in transientFDs { close(fd) } }
+            guard let parentFD = openParentDirectory(segments: suffix.dropLast(), transientFDs: &transientFDs),
+                  let leaf = suffix.last else { return nil }
+            var info = stat()
+            guard fstatat(parentFD, leaf, &info, AT_SYMLINK_NOFOLLOW) == 0 else { return nil }
+            return try body(normalized, suffix, parentFD, leaf, info)
+        }
+    }
+
     func verifiedExportFiles(for documents: [AudioDocument]) -> ExportVerificationResult {
         var result = ExportVerificationResult()
+        guard !documents.isEmpty else { return result }
+        guard let cursor = ExportLibraryCursor(libraryDirectory: libraryDirectory) else {
+            result.missing = documents.map(\.fileName)
+            return result
+        }
+        result.files.reserveCapacity(documents.count)
         var seen = Set<String>()
+        seen.reserveCapacity(documents.count)
         for document in documents {
             let candidateURL: URL
             if let path = document.libraryRelativePath, let lexical = try? lexicalURL(path) {
@@ -1507,14 +1602,15 @@ actor AudioFileStore {
             } else {
                 candidateURL = document.url
             }
-            do {
-                let validated = try validatedLibraryURL(candidateURL, requireRegularFile: true)
-                let attributes = try manager.attributesOfItem(atPath: validated.path)
-                let size = (attributes[.size] as? NSNumber)?.int64Value ?? 0
-                if seen.insert(validated.path).inserted {
-                    result.files.append(VerifiedExportFile(documentID: document.id, url: validated, fileSize: size))
+            let verified: (url: URL, size: Int64)? = cursor.withEntry(at: candidateURL) { normalized, _, _, _, info in
+                guard (info.st_mode & S_IFMT) == S_IFREG else { return nil }
+                return (normalized, Int64(info.st_size))
+            } ?? nil
+            if let verified {
+                if seen.insert(verified.url.path).inserted {
+                    result.files.append(VerifiedExportFile(documentID: document.id, url: verified.url, fileSize: verified.size))
                 }
-            } catch {
+            } else {
                 result.missing.append(document.fileName)
             }
         }
@@ -1523,50 +1619,58 @@ actor AudioFileStore {
 
     func verifiedExportFiles(for urls: [URL], expandDirectories: Bool = false) -> ExportVerificationResult {
         var result = ExportVerificationResult()
+        guard !urls.isEmpty else { return result }
+        guard let cursor = ExportLibraryCursor(libraryDirectory: libraryDirectory) else {
+            result.missing = urls.map(\.lastPathComponent)
+            return result
+        }
         var seen = Set<String>()
         for rawURL in urls {
-            let validated: URL
-            do {
-                validated = try validatedLibraryURL(rawURL)
-            } catch {
-                result.missing.append(rawURL.lastPathComponent)
-                continue
-            }
-            guard let attributes = try? manager.attributesOfItem(atPath: validated.path),
-                  let type = attributes[.type] as? FileAttributeType else {
-                result.missing.append(validated.lastPathComponent)
-                continue
-            }
-            if type == .typeRegular {
-                let size = (attributes[.size] as? NSNumber)?.int64Value ?? 0
-                if seen.insert(validated.path).inserted {
-                    result.files.append(VerifiedExportFile(url: validated, fileSize: size))
+            let handled: Bool = cursor.withEntry(at: rawURL) { normalized, suffix, parentFD, name, info in
+                let mode = info.st_mode & S_IFMT
+                if mode == S_IFREG {
+                    if seen.insert(normalized.path).inserted {
+                        result.files.append(VerifiedExportFile(url: normalized, fileSize: Int64(info.st_size)))
+                    }
+                    return true
                 }
-            } else if type == .typeDirectory, expandDirectories {
-                let fd = LocalFileTree.openReadOnly(validated, flags: O_DIRECTORY)
-                guard fd >= 0 else {
-                    result.missing.append(validated.lastPathComponent)
-                    continue
+                guard mode == S_IFDIR, expandDirectories else { return false }
+                let dirFD: Int32
+                if let name {
+                    dirFD = openat(parentFD, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+                } else {
+                    dirFD = openat(parentFD, ".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
                 }
-                defer { close(fd) }
+                guard dirFD >= 0 else { return false }
+                defer { close(dirFD) }
+                var opened = stat()
+                guard fstat(dirFD, &opened) == 0, opened.st_dev == info.st_dev, opened.st_ino == info.st_ino else {
+                    return false
+                }
                 var collected: [(relative: String, file: VerifiedExportFile)] = []
                 do {
-                    try LocalFileTree.walk(fd, includeHidden: false) { _, _, info, relative in
-                        let child = validated.appendingPathComponent(relative).standardizedFileURL
-                        if let validChild = try? self.validatedLibraryURL(child, requireRegularFile: true) {
-                            collected.append((relative, VerifiedExportFile(url: validChild, fileSize: Int64(info.st_size))))
+                    // `LocalFileTree.walk` opens every subdirectory with O_DIRECTORY | O_NOFOLLOW
+                    // and stats entries with AT_SYMLINK_NOFOLLOW, skipping symlinks and hidden files.
+                    try LocalFileTree.walk(dirFD, includeHidden: false) { _, _, childInfo, relative in
+                        if suffix.isEmpty,
+                           let first = relative.split(separator: "/").first,
+                           String(first).caseInsensitiveCompare(".Trash") == .orderedSame {
+                            return
                         }
+                        let child = normalized.appendingPathComponent(relative, isDirectory: false).standardizedFileURL
+                        collected.append((relative, VerifiedExportFile(url: child, fileSize: Int64(childInfo.st_size))))
                     }
                 } catch {
-                    result.missing.append(validated.lastPathComponent)
-                    continue
+                    return false
                 }
                 collected.sort { $0.relative.localizedStandardCompare($1.relative) == .orderedAscending }
                 for entry in collected where seen.insert(entry.file.url.path).inserted {
                     result.files.append(entry.file)
                 }
-            } else {
-                result.missing.append(validated.lastPathComponent)
+                return true
+            } ?? false
+            if !handled {
+                result.missing.append(rawURL.lastPathComponent)
             }
         }
         return result

@@ -87,16 +87,40 @@ struct AudioExportRequest: Identifiable, Equatable, Sendable {
     let id: UUID
     let kind: AudioExportKind
     let items: [AudioExportItem]
+    let collectionTitle: String?
     let dismissesSaveSummaryOnComplete: Bool
 
-    init(id: UUID = UUID(), kind: AudioExportKind, items: [AudioExportItem], dismissesSaveSummaryOnComplete: Bool = false) {
+    init(id: UUID = UUID(),
+         kind: AudioExportKind,
+         items: [AudioExportItem],
+         collectionTitle: String? = nil,
+         dismissesSaveSummaryOnComplete: Bool = false) {
         self.id = id
         self.kind = kind
         self.items = items
+        self.collectionTitle = collectionTitle
         self.dismissesSaveSummaryOnComplete = dismissesSaveSummaryOnComplete
     }
 
     var primaryItem: AudioExportItem? { items.first }
+
+    var shareSummaryTitle: String {
+        let allAudio = items.allSatisfy { AudioFormats.supports($0.url.pathExtension) }
+        let countLabel: String
+        if allAudio {
+            countLabel = L10n.text(
+                items.count == 1 ? "1 audio file" : "\(items.count) audio files",
+                "\(items.count) 首音频"
+            )
+        } else {
+            countLabel = L10n.text(
+                items.count == 1 ? "1 file" : "\(items.count) files",
+                "\(items.count) 个文件"
+            )
+        }
+        let trimmed = collectionTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? countLabel : "\(trimmed) · \(countLabel)"
+    }
 }
 
 struct AudioExportFallback: Identifiable, Equatable, Sendable {
@@ -118,9 +142,10 @@ enum AudioExportEligibility {
     }
 
     static func exportableDocuments(in folder: AudioFolder, groups: LibraryGroups) -> [AudioDocument]? {
-        let docs = groups.byFolder[folder.id]?.documents ?? []
-        guard !docs.isEmpty, docs.allSatisfy(canExport) else { return nil }
-        return docs
+        guard let group = groups.byFolder[folder.id], !group.documents.isEmpty, group.changedIDs.isEmpty else {
+            return nil
+        }
+        return group.documents
     }
 
     static func exportableDocuments(for ids: Set<UUID>, in documents: [AudioDocument]) -> [AudioDocument]? {

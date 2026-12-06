@@ -404,7 +404,7 @@ private struct LibraryContentsView: View {
             if !selecting, model.libraryLoadState == .ready {
                 if let exportable = AudioExportEligibility.exportableDocuments(in: folder, groups: model.groups) {
                     Button {
-                        model.requestShare(documentIDs: exportable.map(\.id))
+                        model.requestShare(documentIDs: exportable.map(\.id), collectionTitle: folder.name)
                     } label: {
                         Label(
                             L10n.text(
@@ -580,7 +580,15 @@ private struct LibraryContentsView: View {
             .accessibilityIdentifier("batchExportMenu")
         } else {
             Button {
-                model.requestShare(documentIDs: exportable.map(\.id))
+                let title: String?
+                if let folder {
+                    title = folder.name
+                } else if selectedFolders.count == 1, selected.isEmpty, let folderID = selectedFolders.first {
+                    title = model.folders.first { $0.id == folderID }?.name
+                } else {
+                    title = nil
+                }
+                model.requestShare(documentIDs: exportable.map(\.id), collectionTitle: title)
             } label: {
                 circleIcon
             }
