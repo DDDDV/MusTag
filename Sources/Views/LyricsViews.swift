@@ -37,6 +37,7 @@ struct LyricsEditorSheet: View {
 
     @State private var text = ""
     @State private var isLoading = true
+    @State private var initialLoadFailed = false
     @State private var isSaving = false
     @State private var errorMessage: String?
 
@@ -72,6 +73,9 @@ struct LyricsEditorSheet: View {
 
                 if isLoading {
                     ProgressView(L10n.text("Loading lyrics…", "正在加载歌词…"))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if initialLoadFailed {
+                    Button(L10n.text("Retry", "重试")) { Task { await loadInitial() } }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     TextEditor(text: $text)
@@ -117,7 +121,7 @@ struct LyricsEditorSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(L10n.text("Done", "完成")) { commitEdit() }
-                        .disabled(isLoading || isSaving || exceedsLimit)
+                        .disabled(isLoading || initialLoadFailed || isSaving || exceedsLimit)
                         .accessibilityIdentifier("lyricsEditorDoneButton")
                 }
             }
@@ -143,6 +147,9 @@ struct LyricsEditorSheet: View {
     }
 
     private func loadInitial() async {
+        isLoading = true
+        initialLoadFailed = false
+        errorMessage = nil
         defer { isLoading = false }
         guard let initialReference else {
             text = ""
@@ -151,12 +158,13 @@ struct LyricsEditorSheet: View {
         do {
             text = try await model.lyricsContent(initialReference).text
         } catch {
+            initialLoadFailed = true
             errorMessage = error.localizedDescription
         }
     }
 
     private func commitEdit() {
-        guard !isSaving, !exceedsLimit else { return }
+        guard !isLoading, !initialLoadFailed, !isSaving, !exceedsLimit else { return }
         isSaving = true
         let trimmedEmpty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let nextLyrics = trimmedEmpty ? nil : AudioLyrics(text: text)

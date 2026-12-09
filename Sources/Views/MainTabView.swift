@@ -152,13 +152,20 @@ private struct LibraryNotice: ViewModifier {
     let isEnabled: Bool
 
     func body(content: Content) -> some View {
+        let presentedNotice = model.notice
         content.alert(L10n.text("Notice", "提示"), isPresented: Binding(
-            get: { isEnabled && model.notice != nil },
-            set: { if !$0 && isEnabled { model.notice = nil } }
+            get: { isEnabled && presentedNotice != nil },
+            set: { presented in
+                guard !presented, isEnabled, let presentedNotice else { return }
+                // SwiftUI can dismiss the alert while updating the presenting view.
+                Task { @MainActor in
+                    if model.notice == presentedNotice { model.notice = nil }
+                }
+            }
         )) {
-            Button(L10n.text("OK", "好"), role: .cancel) { model.notice = nil }
+            Button(L10n.text("OK", "好"), role: .cancel) {}
         } message: {
-            Text(model.notice ?? "")
+            Text(presentedNotice ?? "")
         }
     }
 }

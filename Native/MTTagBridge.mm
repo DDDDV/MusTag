@@ -171,15 +171,15 @@ static bool MTIsDefaultLyricsDescription(const TagLib::String &description) {
 }
 
 static TagLib::ByteVector MTNormalizedLyricsLanguage(const TagLib::ByteVector &language) {
-    if(language.size() != 3) return {};
+    if(language.size() != 3) return "und";
     TagLib::ByteVector normalized(3, '\0');
     for(unsigned int i = 0; i < 3; ++i) {
         unsigned char c = static_cast<unsigned char>(language[i]);
         if(c >= 'A' && c <= 'Z') c = static_cast<unsigned char>(c - 'A' + 'a');
-        else if(!(c >= 'a' && c <= 'z')) return {};
+        else if(!(c >= 'a' && c <= 'z')) return "und";
         normalized[i] = static_cast<char>(c);
     }
-    return normalized == "xxx" ? TagLib::ByteVector() : normalized;
+    return normalized == "xxx" ? TagLib::ByteVector("und") : normalized;
 }
 
 static TagLib::ByteVector MTPreferredLyricsLanguage(TagLib::ID3v2::Tag *tag) {
@@ -187,22 +187,20 @@ static TagLib::ByteVector MTPreferredLyricsLanguage(TagLib::ID3v2::Tag *tag) {
     TagLib::ByteVector fallback;
     for(auto *frame : tag->frameList("USLT")) {
         auto *uslt = dynamic_cast<TagLib::ID3v2::UnsynchronizedLyricsFrame *>(frame);
-        if(!uslt || !MTIsDefaultLyricsDescription(uslt->description())) continue;
+        if(!uslt || uslt->text().isEmpty() || !MTIsDefaultLyricsDescription(uslt->description())) continue;
         auto normalized = MTNormalizedLyricsLanguage(uslt->language());
-        if(!normalized.isEmpty()) {
-            if(uslt->description().isEmpty()) return normalized;
-            if(fallback.isEmpty()) fallback = normalized;
-        }
+        if(uslt->description().isEmpty()) return normalized;
+        if(fallback.isEmpty()) fallback = normalized;
     }
     for(auto *frame : tag->frameList("SYLT")) {
         auto *sylt = dynamic_cast<TagLib::ID3v2::SynchronizedLyricsFrame *>(frame);
-        if(!sylt || sylt->type() != TagLib::ID3v2::SynchronizedLyricsFrame::Lyrics ||
+        if(!sylt || sylt->synchedText().isEmpty() ||
+           sylt->timestampFormat() != TagLib::ID3v2::SynchronizedLyricsFrame::AbsoluteMilliseconds ||
+           sylt->type() != TagLib::ID3v2::SynchronizedLyricsFrame::Lyrics ||
            !MTIsDefaultLyricsDescription(sylt->description())) continue;
         auto normalized = MTNormalizedLyricsLanguage(sylt->language());
-        if(!normalized.isEmpty()) {
-            if(sylt->description().isEmpty()) return normalized;
-            if(fallback.isEmpty()) fallback = normalized;
-        }
+        if(sylt->description().isEmpty()) return normalized;
+        if(fallback.isEmpty()) fallback = normalized;
     }
     return fallback.isEmpty() ? TagLib::ByteVector("und") : fallback;
 }
@@ -231,11 +229,12 @@ static NSString *MTLyricsFromStringList(const TagLib::StringList &values) {
 
 static NSDictionary *MTReadLyrics(TagLib::File *file) {
     if(auto *tag = MTID3(file)) {
+        const auto language = MTPreferredLyricsLanguage(tag);
         NSString *emptyDescUSLT = nil;
         NSString *namedDefaultUSLT = nil;
         for(auto *frame : tag->frameList("USLT")) {
             auto *uslt = dynamic_cast<TagLib::ID3v2::UnsynchronizedLyricsFrame *>(frame);
-            if(!uslt || !MTIsDefaultLyricsDescription(uslt->description())) continue;
+            if(!uslt || MTNormalizedLyricsLanguage(uslt->language()) != language || !MTIsDefaultLyricsDescription(uslt->description())) continue;
             NSString *text = MTLyricsNSString(uslt->text());
             if(text.length == 0) continue;
             if(uslt->description().isEmpty()) {
@@ -250,7 +249,7 @@ static NSDictionary *MTReadLyrics(TagLib::File *file) {
         TagLib::ID3v2::SynchronizedLyricsFrame *namedDefaultSYLT = nullptr;
         for(auto *frame : tag->frameList("SYLT")) {
             auto *sylt = dynamic_cast<TagLib::ID3v2::SynchronizedLyricsFrame *>(frame);
-            if(!sylt ||
+            if(!sylt || MTNormalizedLyricsLanguage(sylt->language()) != language ||
                sylt->type() != TagLib::ID3v2::SynchronizedLyricsFrame::Lyrics ||
                sylt->timestampFormat() != TagLib::ID3v2::SynchronizedLyricsFrame::AbsoluteMilliseconds ||
                !MTIsDefaultLyricsDescription(sylt->description())) continue;
@@ -281,6 +280,7 @@ static NSDictionary *MTReadLyrics(TagLib::File *file) {
         if(!usltText && !syltLines) return nil;
         NSMutableDictionary *result = [NSMutableDictionary dictionary];
         result[@"container"] = @"id3v2";
+        result[@"language"] = [[NSString alloc] initWithBytes:language.data() length:language.size() encoding:NSASCIIStringEncoding];
         if(usltText) result[@"text"] = usltText;
         if(syltLines) result[@"syltLines"] = syltLines;
         return result;
@@ -684,15 +684,19 @@ static bool MTPreserveID3v1Year(TagLib::File *file, const TagLib::ID3v1::Tag *ta
             if(!tag) return !hasLyrics;
 
             auto language = MTPreferredLyricsLanguage(tag);
+            TagLib::ID3v2::UnsynchronizedLyricsFrame *primaryUSLT = nullptr;
             std::vector<TagLib::ID3v2::Frame *> framesToRemove;
             for(auto *frame : tag->frameList("USLT")) {
                 auto *uslt = dynamic_cast<TagLib::ID3v2::UnsynchronizedLyricsFrame *>(frame);
-                if(uslt && MTIsDefaultLyricsDescription(uslt->description()))
-                    framesToRemove.push_back(frame);
+                if(!uslt || MTNormalizedLyricsLanguage(uslt->language()) != language ||
+                   !MTIsDefaultLyricsDescription(uslt->description())) continue;
+                // Keep this slot so the edited language stays first after reopening the file.
+                if(hasLyrics && !primaryUSLT) primaryUSLT = uslt;
+                else framesToRemove.push_back(frame);
             }
             for(auto *frame : tag->frameList("SYLT")) {
                 auto *sylt = dynamic_cast<TagLib::ID3v2::SynchronizedLyricsFrame *>(frame);
-                if(sylt && sylt->type() == TagLib::ID3v2::SynchronizedLyricsFrame::Lyrics &&
+                if(sylt && MTNormalizedLyricsLanguage(sylt->language()) == language && sylt->type() == TagLib::ID3v2::SynchronizedLyricsFrame::Lyrics &&
                    MTIsDefaultLyricsDescription(sylt->description()))
                     framesToRemove.push_back(frame);
             }
@@ -701,11 +705,12 @@ static bool MTPreserveID3v1Year(TagLib::File *file, const TagLib::ID3v1::Tag *ta
 
             if(hasLyrics) {
                 auto encoding = tag->header()->majorVersion() == 3 ? TagLib::String::UTF16 : TagLib::String::UTF8;
-                auto *uslt = new TagLib::ID3v2::UnsynchronizedLyricsFrame(encoding);
+                auto *uslt = primaryUSLT ? primaryUSLT : new TagLib::ID3v2::UnsynchronizedLyricsFrame(encoding);
+                uslt->setTextEncoding(encoding);
                 uslt->setLanguage(language);
                 uslt->setDescription(TagLib::String());
                 uslt->setText(TagLib::String(lyrics.UTF8String, TagLib::String::UTF8));
-                tag->addFrame(uslt);
+                if(!primaryUSLT) tag->addFrame(uslt);
 
                 if(hasSynced) {
                     TagLib::ID3v2::SynchronizedLyricsFrame::SynchedTextList entries;

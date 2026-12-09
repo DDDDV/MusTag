@@ -71,6 +71,7 @@ struct AudioSnapshot: Sendable {
     var artwork: AudioArtwork? = nil
     var lyrics: AudioLyrics? = nil
     var hasID3v2SyncedLyricsFrame: Bool = false
+    var id3LyricsLanguage: String? = nil
 }
 
 struct ShazamAttribution: Codable, Equatable, Sendable {
@@ -96,6 +97,8 @@ struct AudioDocument: Identifiable, Codable, Sendable {
     var localFileID: LocalFileObjectID? = nil
     var originalArtwork: ArtworkReference? = nil
     var draftArtwork: ArtworkReference? = nil
+    // Absent in indexes written before embedded lyrics were inventoried.
+    var lyricsIndexed: Bool? = true
     var originalLyrics: LyricsReference? = nil
     var draftLyrics: LyricsReference? = nil
     // Missing on older entries and empty for individually imported files.
@@ -263,11 +266,7 @@ struct MetadataApplicationPolicy: Codable, Equatable, Sendable {
         if original.kind == .plain && incoming.kind == .synced && upgradePlainLyricsWithSynced {
             return true
         }
-        if original.kind == incoming.kind,
-           LRCParser.normalizedComparisonText(original) == LRCParser.normalizedComparisonText(incoming) {
-            return true
-        }
-        return false
+        return original == incoming
     }
 
     func needsLyricsFetch(for existing: LyricsReference?, scope: ScrapeScope) -> Bool {

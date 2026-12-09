@@ -73,18 +73,19 @@ final class DiscoveryHTTP: NSObject, URLSessionTaskDelegate, @unchecked Sendable
                 break
             }
         }
-        if !foundDAV && exactPath == "/" {
+        if exactPath == "/" {
             var extra = endpoint.hints.map(\.path).filter { $0.hasPrefix("/") && !$0.contains("?") && !$0.contains("#") }
+            let advertisedPaths = Set(extra)
             extra += ["/dav", "/webdav"]
             var visited: Set<String> = ["/"]
             for path in extra where visited.insert(path).inserted {
                 guard !Task.isCancelled, !blocked else { break }
+                if foundDAV && !advertisedPaths.contains(path) { continue }
                 guard (try? RemoteFilePaths.components(path)) != nil,
                       var parts = URLComponents(url: base, resolvingAgainstBaseURL: false) else { continue }
                 parts.path = path
                 if let url = parts.url, let reply = await request("OPTIONS", url) {
-                    foundDAV = await checkDAV(reply, advertised: endpoint.hints, report: report)
-                    if foundDAV { break }
+                    if await checkDAV(reply, advertised: endpoint.hints, report: report) { foundDAV = true }
                 }
             }
         }

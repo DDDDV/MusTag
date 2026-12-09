@@ -13,7 +13,7 @@ enum AudioExportUTI {
     static func resolvedUTI(forExtension rawExtension: String) -> String? {
         let ext = rawExtension.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !ext.isEmpty else { return nil }
-        if let audioType = UTType(filenameExtension: ext, conformingTo: .audio) {
+        if AudioFormats.supports(ext), let audioType = UTType(filenameExtension: ext, conformingTo: .audio) {
             return audioType.identifier
         }
         return UTType(filenameExtension: ext)?.identifier
@@ -198,6 +198,8 @@ final class AudioExportCoordinator: NSObject, UIDocumentInteractionControllerDel
     private var documentController: UIDocumentInteractionController?
     private var openInCompletion: ((Bool) -> Void)?
     private var didSendToApplication = false
+    // The menu may dismiss before the receiving app has finished copying the file.
+    private var pendingOpenItems: [ObjectIdentifier: (UIDocumentInteractionController, AudioExportItem)] = [:]
     private var presentationTask: Task<Void, Never>?
 
     func present(_ request: AudioExportRequest,
@@ -259,10 +261,12 @@ final class AudioExportCoordinator: NSObject, UIDocumentInteractionControllerDel
         didSendToApplication = false
         openInCompletion = onComplete
         documentController = controller
+        pendingOpenItems[ObjectIdentifier(controller)] = (controller, item)
 
         let anchor = Self.popoverAnchor(in: presenter.view)
         let presented = controller.presentOpenInMenu(from: anchor, in: presenter.view, animated: true)
         if !presented {
+            pendingOpenItems.removeValue(forKey: ObjectIdentifier(controller))
             documentController = nil
             openInCompletion = nil
             didSendToApplication = false
@@ -281,11 +285,19 @@ final class AudioExportCoordinator: NSObject, UIDocumentInteractionControllerDel
         Task { @MainActor [weak self] in
             guard let self else { return }
             let sent = self.didSendToApplication
+            if !sent { self.pendingOpenItems.removeValue(forKey: ObjectIdentifier(controller)) }
             let completion = self.openInCompletion
             self.documentController = nil
             self.openInCompletion = nil
             self.didSendToApplication = false
             completion?(sent)
+        }
+    }
+
+    nonisolated func documentInteractionController(_ controller: UIDocumentInteractionController,
+                                                   didEndSendingToApplication application: String?) {
+        Task { @MainActor [weak self] in
+            self?.pendingOpenItems.removeValue(forKey: ObjectIdentifier(controller))
         }
     }
 

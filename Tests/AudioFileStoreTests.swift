@@ -99,6 +99,34 @@ final class AudioFileStoreTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: partial.path))
     }
 
+    func testPreviousDirectoryIndexMigratesAndPreservesDraftAndFileIdentity() async throws {
+        let store = makeStore()
+        var doc = try await firstDocument(fixture(), store: store)
+        doc.localFileID = nil
+        doc.lyricsIndexed = nil
+        doc.draft.genre = "Manual edit"
+        let library = AudioLibrary(documents: [doc], folders: [])
+        // Reproduce the byte layout of the last unversioned writer.
+        let encoder = JSONEncoder()
+        var legacy = Data("{\"directory\":".utf8)
+        legacy.append(try encoder.encode(LibraryDirectory(library)))
+        legacy.append(contentsOf: ",\n".utf8)
+        legacy.append(try encoder.encode(library).dropFirst())
+        let index = root.appendingPathComponent("State/documents.json")
+        try legacy.write(to: index)
+        let snapshot = try await store.startupSnapshot()
+        let loaded = try await store.loadLibrary(from: snapshot)
+        let current = try XCTUnwrap(loaded.documents.first)
+        XCTAssertEqual(current.id, doc.id)
+        XCTAssertEqual(current.draft.genre, "Manual edit")
+        XCTAssertNotNil(current.localFileID)
+        XCTAssertEqual(current.lyricsIndexed, true)
+        let rewritten = try Data(contentsOf: index)
+        XCTAssertFalse(LibraryIndex.isLegacyDirectoryIndex(rewritten))
+        _ = try await store.loadLibrary()
+        XCTAssertEqual(try Data(contentsOf: index), rewritten)
+    }
+
     func testVersionedIndexRejectsUnsupportedAndUnversionedDataWithoutWriting() async throws {
         let store = makeStore()
         let song = try fixture()
@@ -1665,6 +1693,25 @@ private enum RawID3 {
 }
 
 extension AudioFileStoreTests {
+    func testClearingOneID3LanguageRevealsTranslationAndCanBeUndone() async throws {
+        let song = root.appendingPathComponent("translations.mp3")
+        try FileManager.default.copyItem(at: sample("mp3"), to: song)
+        try RawID3.seed(song, frames: [
+            RawID3.frame("USLT", "eng\0English lyrics"),
+            RawID3.frame("USLT", "jpn\0Japanese lyrics")
+        ])
+        let store = AudioFileStore(codec: NativeMetadataCodec(), storageDirectory: root.appendingPathComponent("State"))
+        var doc = try await firstDocument(song, store: store)
+        XCTAssertEqual(doc.originalLyrics, AudioLyrics(text: "English lyrics").map(LyricsReference.init))
+        doc.draftLyrics = nil
+        let (saved, backup) = try await store.save(doc)
+        XCTAssertEqual(saved.originalLyrics, AudioLyrics(text: "Japanese lyrics").map(LyricsReference.init))
+        XCTAssertFalse(saved.hasLyricsChanges)
+        let restored = try await store.restore(backup)
+        XCTAssertEqual(restored.originalLyrics, doc.originalLyrics)
+        XCTAssertEqual(try Data(contentsOf: restored.url), try Data(contentsOf: song))
+    }
+
     func testTrackTitleSaveAndUndoForAPE() async throws {
         let source = try ProcessInfo.processInfo.environment["MUSTAG_APE_SAVE_SAMPLE"]
             .map { URL(fileURLWithPath: $0) } ?? sample("ape")

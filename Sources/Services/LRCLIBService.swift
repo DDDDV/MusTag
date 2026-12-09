@@ -182,8 +182,11 @@ actor LRCLIBService {
         if let albumName, !albumName.isEmpty {
             items.append(URLQueryItem(name: "album_name", value: albumName))
         }
-        if let duration, duration.isFinite, duration > 0 {
-            items.append(URLQueryItem(name: "duration", value: String(Int(duration.rounded()))))
+        if let duration {
+            let seconds = duration.rounded()
+            // A duration-less exact match could select a shorter edition of a long recording.
+            guard (1...3600).contains(seconds) else { return nil }
+            items.append(URLQueryItem(name: "duration", value: String(Int(seconds))))
         }
         guard let url = Self.endpointURL(path: "/api/get", queryItems: items) else {
             throw Self.invalidResponse()
@@ -308,15 +311,12 @@ actor LRCLIBService {
         let best = ranked[0]
         guard let bestLyrics = best.record.preferredLyrics(syncedOnly: syncedOnly) else { return .notFound }
 
-        if ranked.count > 1 {
-            let second = ranked[1]
-            let sameMetadataTier = best.exactTitle == second.exactTitle
-                && best.exactArtist == second.exactArtist
-                && best.albumMatches == second.albumMatches
-            let closeDuration = abs(best.durationDiff - second.durationDiff) <= 1.0
-            if sameMetadataTier && closeDuration,
-               let secondLyrics = second.record.preferredLyrics(syncedOnly: syncedOnly),
-               LRCParser.normalizedComparisonText(bestLyrics) != LRCParser.normalizedComparisonText(secondLyrics) {
+        let bestText = LRCParser.normalizedComparisonText(bestLyrics)
+        for candidate in ranked.dropFirst() where candidate.exactTitle == best.exactTitle
+            && candidate.exactArtist == best.exactArtist && candidate.albumMatches == best.albumMatches
+            && abs(candidate.durationDiff - best.durationDiff) <= 1 {
+            if let lyrics = candidate.record.preferredLyrics(syncedOnly: syncedOnly),
+               LRCParser.normalizedComparisonText(lyrics) != bestText {
                 return .ambiguous(candidates: ranked.map(\.record))
             }
         }
@@ -329,12 +329,12 @@ actor LRCLIBService {
         components.host = Self.host
         components.path = path
         components.queryItems = queryItems
+        components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         guard let url = components.url, LRCLIBRedirectDelegate.allows(url) else { return nil }
         return url
     }
 
     private func waitForSlot() async throws {
-        guard minimumRequestInterval > 0 else { return }
         while true {
             try Task.checkCancellation()
             let now = Date()
@@ -343,7 +343,7 @@ actor LRCLIBService {
                 nextRequestTime = now.addingTimeInterval(minimumRequestInterval)
                 return
             }
-            try await Task.sleep(for: .seconds(delay))
+            try await Task.sleep(for: .seconds(min(delay, 60)))
         }
     }
 
@@ -357,47 +357,50 @@ actor LRCLIBService {
         for attempt in 0...1 {
             try await waitForSlot()
             try Task.checkCancellation()
-            let data: Data
-            let response: URLResponse
             do {
-                (data, response) = try await session.data(for: request, delegate: redirectDelegate)
+                let (bytes, response) = try await session.bytes(for: request, delegate: redirectDelegate)
+                defer { bytes.task.cancel() }
+                try Task.checkCancellation()
+                guard let http = response as? HTTPURLResponse, LRCLIBRedirectDelegate.allows(http.url) else {
+                    throw Self.invalidResponse()
+                }
+                if http.statusCode == 404, allowNotFound { return nil }
+                if http.statusCode == 429 || http.statusCode == 503 {
+                    let seconds = Double(http.value(forHTTPHeaderField: "Retry-After") ?? "")
+                    let delay = seconds.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil } ?? 2
+                    nextRequestTime = max(nextRequestTime, Date().addingTimeInterval(delay))
+                    if attempt == 0 { continue }
+                }
+                guard (200..<300).contains(http.statusCode) else {
+                    throw MusTagError.message(L10n.text(
+                        "LRCLIB is unavailable (HTTP \(http.statusCode)). Try again later.",
+                        "LRCLIB 歌词服务暂不可用（HTTP \(http.statusCode)），请稍后重试。"))
+                }
+                guard response.expectedContentLength <= Self.maximumResponseBytes else { throw Self.responseTooLarge() }
+                var data = Data()
+                if response.expectedContentLength > 0 { data.reserveCapacity(Int(response.expectedContentLength)) }
+                for try await byte in bytes {
+                    guard data.count < Self.maximumResponseBytes else { throw Self.responseTooLarge() }
+                    data.append(byte)
+                    if data.count.isMultiple(of: 16_384) { try Task.checkCancellation() }
+                }
+                try Task.checkCancellation()
+                return data
             } catch is CancellationError {
                 throw CancellationError()
             } catch let error as URLError where error.code == .cancelled {
                 throw CancellationError()
             } catch let error as URLError {
-                if Task.isCancelled { throw CancellationError() }
+                try Task.checkCancellation()
                 throw Self.networkError(error)
+            } catch let error as MusTagError {
+                throw error
             } catch {
-                if Task.isCancelled { throw CancellationError() }
+                try Task.checkCancellation()
                 throw MusTagError.message(L10n.text(
-                    "Unable to reach LRCLIB. Check your connection and retry.",
-                    "无法连接 LRCLIB 歌词服务，请检查网络后重试。"))
+                    "Unable to reach LRCLIB. Check your connection and retry.\n",
+                    "无法连接 LRCLIB 歌词服务，请检查网络后重试。\n") + error.localizedDescription)
             }
-            try Task.checkCancellation()
-            guard let http = response as? HTTPURLResponse,
-                  LRCLIBRedirectDelegate.allows(http.url) else {
-                throw Self.invalidResponse()
-            }
-            if http.statusCode == 404, allowNotFound {
-                return nil
-            }
-            if (http.statusCode == 429 || http.statusCode == 503), attempt == 0 {
-                let retry = min(max(Double(http.value(forHTTPHeaderField: "Retry-After") ?? "") ?? 2, 1), 10)
-                try await Task.sleep(nanoseconds: UInt64(retry * 1_000_000_000))
-                continue
-            }
-            guard data.count <= Self.maximumResponseBytes else {
-                throw MusTagError.message(L10n.text(
-                    "The LRCLIB response was too large.",
-                    "LRCLIB 返回的数据过大。"))
-            }
-            guard (200..<300).contains(http.statusCode) else {
-                throw MusTagError.message(L10n.text(
-                    "LRCLIB is unavailable (HTTP \(http.statusCode)). Try again later.",
-                    "LRCLIB 歌词服务暂不可用（HTTP \(http.statusCode)），请稍后重试。"))
-            }
-            return data
         }
         throw MusTagError.message(L10n.text(
             "LRCLIB is busy. Try again later.",
@@ -407,6 +410,10 @@ actor LRCLIBService {
     private func decode<T: Decodable>(_ data: Data) throws -> T {
         do { return try JSONDecoder().decode(T.self, from: data) }
         catch { throw Self.invalidResponse() }
+    }
+
+    private static func responseTooLarge() -> MusTagError {
+        .message(L10n.text("The LRCLIB response was too large.", "LRCLIB 返回的数据过大。"))
     }
 
     private static func invalidResponse() -> MusTagError {

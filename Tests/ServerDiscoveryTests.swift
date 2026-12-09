@@ -306,3 +306,30 @@ private actor RecordingDiscoveryProbe: DiscoveryProbing {
         catch { cancellation?.fulfill() }
     }
 }
+
+extension ServerDiscoveryTests {
+    func testMultipleAdvertisedDAVMounts() async {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MultipleMountDAVProtocol.self]
+        let http = DiscoveryHTTP(host: "nas.local", configuration: config)
+        defer { http.cancel() }
+        let paths = ["/music", "/archive"]
+        let hints = paths.map { BonjourServiceHint(type: "_webdav._tcp", port: 8080, path: $0) }
+        let endpoint = DiscoveryEndpoint(host: "nas.local", port: 8080, scheme: "http", path: "", explicitPort: true, hints: hints)
+        let results = CapturedDiscoveries()
+        _ = await http.identify(scheme: "http", endpoint: endpoint) { results.append($0) }
+        XCTAssertEqual(results.values.filter { $0.kind == .webDAV }.map { $0.url.path }, paths)
+    }
+}
+private final class MultipleMountDAVProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        let url = request.url!
+        let dav = ["/music", "/archive"].contains(url.path) && request.httpMethod == "OPTIONS"
+        let response = HTTPURLResponse(url: url, statusCode: dav ? 200 : 404, httpVersion: "HTTP/1.1", headerFields: dav ? ["DAV":"1, 2"] : [:])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}

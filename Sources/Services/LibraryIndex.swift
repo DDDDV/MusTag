@@ -67,6 +67,17 @@ enum LibraryIndex {
     static let schemaVersion = 1
     private static let prefix = Data("{\"schemaVersion\":\(schemaVersion),\"directory\":".utf8)
 
+    // The immediately preceding writer emitted this directory line and stored relative paths.
+    private static let legacyPrefix = Data("{\"directory\":".utf8)
+
+    static func isLegacyDirectoryIndex(_ data: Data) -> Bool {
+        guard data.starts(with: legacyPrefix), let newline = data.firstIndex(of: 10),
+              newline > legacyPrefix.count, data[newline - 1] == 44 else { return false }
+        guard let header = try? JSONDecoder().decode(Header.self, from: data), header.schemaVersion == nil else { return false }
+        return (try? JSONDecoder().decode(Summary.self, from: data)) != nil
+            && (try? JSONDecoder().decode(AudioLibrary.self, from: data)) != nil
+    }
+
     static func encode(_ library: AudioLibrary) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.withoutEscapingSlashes]
@@ -77,11 +88,11 @@ enum LibraryIndex {
         return data
     }
 
-    private struct Header: Decodable { let schemaVersion: Int }
+    private struct Header: Decodable { let schemaVersion: Int? }
     private struct Summary: Decodable { let directory: LibraryDirectory }
 
     static func validateVersion(_ data: Data) throws {
-        if data.starts(with: prefix) { return }
+        if data.starts(with: prefix) || isLegacyDirectoryIndex(data) { return }
         guard (try? JSONDecoder().decode(Header.self, from: data).schemaVersion) == schemaVersion else {
             throw MusTagError.message(L10n.text(
                 "The library index is unreadable or uses another format. Open it with the matching app version. To start fresh, first copy your music out of MusTag using Files, then reinstall and import the copies.",

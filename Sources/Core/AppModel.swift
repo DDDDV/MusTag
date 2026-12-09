@@ -21,6 +21,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var libraryLoadState: LibraryLoadState = .loading
     @Published var documents: [AudioDocument] = [] {
         didSet {
+            cachedUnsavedPaths = nil
             invalidateLibrary()
             pruneSaveSummary()
             if backupHistoryUsesLibrary { indexBackupHistory() }
@@ -117,6 +118,7 @@ final class AppModel: ObservableObject {
     private var isLoadingLibrary = false
     private var canPersist = false
     private(set) var startupDirectory: LibraryDirectory?
+    private var cachedUnsavedPaths: (files: Set<String>, directories: Set<String>)?
     private var cachedGroups: LibraryGroups?
     private var revision: UInt64 = 0
     private var persistedRevision: UInt64?
@@ -724,28 +726,25 @@ final class AppModel: ObservableObject {
             }
         }
         try Task.checkCancellation()
-        var lyricsRef = document.originalLyrics
+        var lyricsRef = document.draftLyrics
         var retainedLyrics = false
         var retainedOffer: AudioLyrics? = nil
         var ambiguousLyrics: [LRCLIBRecord]? = nil
         var lyricsNotice: String? = nil
         var lyricsErrorNotice: String? = nil
-        if lyricsSettings.autoFetchDuringMatch {
+        if lyricsSettings.autoFetchDuringMatch && document.lyricsIndexed == true {
             let query = LRCLIBQuery(title: tags.title, artist: tags.artist, album: tags.album, duration: document.duration)
             if query.canAutoLookup {
                 setRecognitionPhase(.fetchingLyrics, for: document.id)
-                let originalLyricsContent: AudioLyrics?
-                if let existing = document.originalLyrics {
-                    originalLyricsContent = try? await fileStore.readLyrics(existing)
-                } else {
-                    originalLyricsContent = nil
-                }
                 do {
                     let result = try await lyricsService.lookup(query, syncedOnly: lyricsSettings.syncedOnly)
                     try Task.checkCancellation()
                     switch result {
                     case .matched(let matchedLyrics, _):
-                        if policy.shouldApply(lyrics: matchedLyrics, over: originalLyricsContent) {
+                        let existing = document.draftLyrics ?? document.originalLyrics
+                        var existingLyrics: AudioLyrics?
+                        if let existing { existingLyrics = try await fileStore.readLyrics(existing) }
+                        if policy.shouldApply(lyrics: matchedLyrics, over: existingLyrics) {
                             lyricsRef = try await fileStore.storeLyrics(matchedLyrics)
                         } else {
                             retainedLyrics = true
@@ -1095,6 +1094,11 @@ final class AppModel: ObservableObject {
         let query = LRCLIBQuery(title: item.draft.title, artist: item.draft.artist,
                                 album: item.draft.album, duration: item.duration)
         do {
+            guard item.lyricsIndexed == true else {
+                throw MusTagError.message(L10n.text(
+                    "The original lyrics could not be verified. Reimport the file to fetch lyrics.",
+                    "无法核验原歌词，请重新导入此文件后再获取歌词。"))
+            }
             let result = try await lyricsService.lookup(query, syncedOnly: syncedOnly)
             try Task.checkCancellation()
             switch result {
@@ -1102,7 +1106,7 @@ final class AppModel: ObservableObject {
                 let existingRef = item.draftLyrics ?? item.originalLyrics
                 let existingLyrics: AudioLyrics?
                 if let existingRef {
-                    existingLyrics = try? await fileStore.readLyrics(existingRef)
+                    existingLyrics = try await fileStore.readLyrics(existingRef)
                 } else {
                     existingLyrics = nil
                 }
@@ -1546,13 +1550,21 @@ final class AppModel: ObservableObject {
     }
 
     func hasUnsavedDraft(at localURL: URL, isDirectory: Bool) -> Bool {
-        let target = localURL.standardizedFileURL.path
-        let prefix = target.hasSuffix("/") ? target : target + "/"
-        return documents.contains { doc in
-            guard doc.hasChanges else { return false }
-            let path = doc.url.standardizedFileURL.path
-            return isDirectory ? path.hasPrefix(prefix) : path == target
+        if cachedUnsavedPaths == nil {
+            var files = Set<String>(), directories = Set<String>()
+            for doc in documents where doc.hasChanges {
+                let path = doc.url.standardizedFileURL.path
+                files.insert(path)
+                var parent = (path as NSString).deletingLastPathComponent
+                while !parent.isEmpty && directories.insert(parent).inserted {
+                    parent = (parent as NSString).deletingLastPathComponent
+                }
+            }
+            cachedUnsavedPaths = (files, directories)
         }
+        guard let paths = cachedUnsavedPaths else { return false }
+        let candidates = isDirectory ? paths.directories : paths.files
+        return !candidates.isEmpty && candidates.contains(localURL.standardizedFileURL.path)
     }
 
     func requestOpenInOtherApp(localURL: URL) {
@@ -1600,15 +1612,16 @@ final class AppModel: ObservableObject {
                                        fromSaveSummary: Bool) {
         exportPreparationTask?.cancel()
         exportFallback = nil
+        let exportRevision = revision
         exportPreparationTask = Task { [self] in
             let verification = await fileStore.verifiedExportFiles(for: targets)
-            guard !Task.isCancelled, canExportLocalFiles else { return }
+            guard !Task.isCancelled, revision == exportRevision, canExportLocalFiles else { return }
             if !verification.missing.isEmpty {
                 checkForExternalRemovals()
                 let missingList = verification.missing.prefix(5).joined(separator: "\n")
                 notice = L10n.text(
-                    "Some local files are no longer available:\n",
-                    "以下本地文件已不存在或无法访问：\n"
+                    "Some local files changed or are no longer available:\n",
+                    "以下本地文件已更改、不存在或无法访问：\n"
                 ) + missingList
                 return
             }
@@ -1621,7 +1634,7 @@ final class AppModel: ObservableObject {
                       AudioExportEligibility.canExport(current) else {
                     return
                 }
-                items.append(AudioExportItem(document: current, url: verified.url, fileSize: verified.fileSize))
+                items.append(AudioExportItem(document: current, url: verified.url, fileSize: verified.fileSize, copies: verification.copies))
             }
             guard !items.isEmpty else { return }
             activeExportRequest = AudioExportRequest(
@@ -1639,15 +1652,16 @@ final class AppModel: ObservableObject {
                                     collectionTitle: String? = nil) {
         exportPreparationTask?.cancel()
         exportFallback = nil
+        let exportRevision = revision
         exportPreparationTask = Task { [self] in
             let verification = await fileStore.verifiedExportFiles(for: urls, expandDirectories: expandDirectories)
-            guard !Task.isCancelled, canExportLocalFiles else { return }
+            guard !Task.isCancelled, revision == exportRevision, canExportLocalFiles else { return }
             if !verification.missing.isEmpty {
                 checkForExternalRemovals()
                 let missingList = verification.missing.prefix(5).joined(separator: "\n")
                 notice = L10n.text(
-                    "Some local files are no longer available:\n",
-                    "以下本地文件已不存在或无法访问：\n"
+                    "Some local files changed or are no longer available:\n",
+                    "以下本地文件已更改、不存在或无法访问：\n"
                 ) + missingList
                 return
             }
@@ -1663,12 +1677,25 @@ final class AppModel: ObservableObject {
                 documents.filter(AudioExportEligibility.canExport).map { ($0.url.standardizedFileURL.path, $0) },
                 uniquingKeysWith: { first, _ in first }
             )
-            let items = verification.files.map { verified -> AudioExportItem in
+            let indexed = verification.files.compactMap { savedByPath[$0.url.standardizedFileURL.path] }
+            let checked = await fileStore.verifiedExportFiles(for: indexed)
+            guard !Task.isCancelled, revision == exportRevision, canExportLocalFiles else { return }
+            guard checked.missing.isEmpty else {
+                notice = L10n.text("Local files changed or are unavailable. Refresh before sharing.",
+                                   "本地文件已更改或无法访问，请刷新后再分享。")
+                return
+            }
+            let copiesByID = Dictionary(uniqueKeysWithValues: checked.files.compactMap { file in
+                file.documentID.map { ($0, file) }
+            })
+            let items = verification.files.compactMap { verified -> AudioExportItem? in
                 if let doc = savedByPath[verified.url.standardizedFileURL.path] {
-                    return AudioExportItem(document: doc, url: verified.url, fileSize: verified.fileSize)
+                    guard let copy = copiesByID[doc.id] else { return nil }
+                    return AudioExportItem(document: doc, url: copy.url, fileSize: copy.fileSize, copies: checked.copies)
                 }
                 return AudioExportItem(localURL: verified.url, fileSize: verified.fileSize)
             }
+            guard items.count == verification.files.count else { return }
             activeExportRequest = AudioExportRequest(kind: kind, items: items, collectionTitle: collectionTitle)
         }
     }

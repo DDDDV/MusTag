@@ -14,14 +14,15 @@ struct NativeMetadataCodec: AudioMetadataCodec {
         if let data = image?["data"] as? Data, let mimeType = image?["mimeType"] as? String {
             artwork = AudioArtwork(data: data, mimeType: mimeType)
         } else { artwork = nil }
-        let lyrics = parseLyrics(raw["lyrics"] as? [String: Any])
+        let payload = raw["lyrics"] as? [String: Any]
+        let lyrics = parseLyrics(payload)
         return AudioSnapshot(tags: AudioTags(
             title: tags["title"] ?? "", artist: tags["artist"] ?? "",
             album: tags["album"] ?? "", albumArtist: tags["albumArtist"] ?? "",
             year: tags["year"] ?? "", trackNumber: tags["trackNumber"] ?? "",
             discNumber: tags["discNumber"] ?? "", genre: tags["genre"] ?? ""
         ), duration: (raw["duration"] as? NSNumber)?.doubleValue ?? 0, artwork: artwork, lyrics: lyrics.lyrics,
-           hasID3v2SyncedLyricsFrame: lyrics.hasSYLT)
+           hasID3v2SyncedLyricsFrame: lyrics.hasSYLT, id3LyricsLanguage: payload?["language"] as? String)
     }
 
     private static func parseLyrics(_ payload: [String: Any]?) -> (lyrics: AudioLyrics?, hasSYLT: Bool) {

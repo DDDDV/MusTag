@@ -374,4 +374,34 @@
         } @finally { [NSFileManager.defaultManager removeItemAtURL:url error:nullptr]; }
     }
 }
+
+- (void)testPreserveOtherLyricLanguage {
+    NSURL *fixture = [[NSBundle bundleForClass:self.class] URLForResource:@"sample" withExtension:@"mp3" subdirectory:@"Fixtures"];
+    NSURL *url = [[NSURL fileURLWithPath:NSTemporaryDirectory()] URLByAppendingPathComponent:[NSUUID.UUID.UUIDString stringByAppendingPathExtension:@"mp3"]];
+    XCTAssertTrue([NSFileManager.defaultManager copyItemAtURL:fixture toURL:url error:nullptr]);
+    @try {
+        {
+            TagLib::MPEG::File file(url.fileSystemRepresentation);
+            auto *tag = file.ID3v2Tag(true);
+            tag->removeFrames("USLT");
+            for(const char *language : {"eng", "jpn"}) {
+                auto *frame = new TagLib::ID3v2::UnsynchronizedLyricsFrame(TagLib::String::UTF8);
+                frame->setLanguage(language);
+                frame->setDescription("");
+                frame->setText(language);
+                tag->addFrame(frame);
+            }
+            XCTAssertTrue(file.save());
+        }
+        XCTAssertTrue([MTTagBridge writeLyrics:@"Updated English" syncedLines:nil toURL:url error:nullptr]);
+        TagLib::MPEG::File file(url.fileSystemRepresentation);
+        auto frames = file.ID3v2Tag()->frameList("USLT");
+        XCTAssertEqual(frames.size(), 2u);
+        XCTAssertEqualObjects([MTTagBridge readURL:url error:nullptr][@"lyrics"][@"text"], @"Updated English");
+        XCTAssertTrue([MTTagBridge writeLyrics:nil syncedLines:nil toURL:url error:nullptr]);
+        NSDictionary *remaining = [MTTagBridge readURL:url error:nullptr][@"lyrics"];
+        XCTAssertEqualObjects(remaining[@"text"], @"jpn");
+        XCTAssertEqualObjects(remaining[@"language"], @"jpn");
+    } @finally { [NSFileManager.defaultManager removeItemAtURL:url error:nullptr]; }
+}
 @end

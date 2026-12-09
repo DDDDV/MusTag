@@ -5,6 +5,7 @@ struct LocalFileEntry: Identifiable, Sendable {
     let url: URL
     let isDirectory: Bool
     let fileSize: Int64
+    let containsExportableFile: Bool
     var id: String { relativePath }
     var name: String { url.lastPathComponent }
 }

@@ -341,8 +341,7 @@ struct LocalMusicFilesView: View {
             if selecting && !taskHidesBatchActions {
                 let selectedEntries = entries.filter { selected.contains($0.id) }
                 let selectedURLs = selectedEntries.map(\.url)
-                let hasUnsaved = selectedEntries.contains { model.hasUnsavedDraft(at: $0.url, isDirectory: $0.isDirectory) }
-                let canShowExport = !selectedEntries.isEmpty && !hasUnsaved
+                let canShowExport = !selectedEntries.isEmpty && selectedEntries.allSatisfy(canShare)
                 let isSingleFile = selectedEntries.count == 1 && !selectedEntries[0].isDirectory
                 HStack(spacing: 12) {
                     Button(role: .destructive) {
@@ -446,7 +445,7 @@ struct LocalMusicFilesView: View {
         }
         .contextMenu {
             if !selecting {
-                if !model.hasUnsavedDraft(at: entry.url, isDirectory: entry.isDirectory) {
+                if canShare(entry) {
                     if !entry.isDirectory {
                         Button {
                             model.requestOpenInOtherApp(localURL: entry.url)
@@ -483,6 +482,10 @@ struct LocalMusicFilesView: View {
                 .disabled(!model.canDeleteLocalFiles)
             }
         }
+    }
+
+    private func canShare(_ entry: LocalFileEntry) -> Bool {
+        entry.containsExportableFile && !model.hasUnsavedDraft(at: entry.url, isDirectory: entry.isDirectory)
     }
 
     private func entryLabel(_ entry: LocalFileEntry) -> some View {

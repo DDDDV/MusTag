@@ -134,7 +134,7 @@ actor AudioFileStore {
         // imports. The library root itself is never a selectable audio folder.
         let selections = try urls.flatMap { url -> [URL] in
             guard Self.sameFileLocation(url, libraryDirectory) else { return [url] }
-            return try localFiles(in: libraryDirectory)
+            return try localFiles(in: libraryDirectory, checkFolderContents: false)
                 .filter { $0.isDirectory || AudioFormats.supports($0.url.pathExtension) }
                 .map(\.url)
         }
@@ -311,11 +311,15 @@ actor AudioFileStore {
             throw message("Cover art verification failed. The original was not changed.",
                           "封面校验失败，原文件未修改。")
         }
-        guard verified.lyrics == expectedLyrics else {
+        // Clearing one ID3 language can reveal another embedded translation on reread.
+        let revealedTranslation = document.hasLyricsChanges && expectedLyrics == nil
+            && originalSnapshot.id3LyricsLanguage != nil && verified.id3LyricsLanguage != nil
+            && verified.id3LyricsLanguage != originalSnapshot.id3LyricsLanguage
+        guard revealedTranslation || verified.lyrics == expectedLyrics else {
             throw message("Lyrics verification failed. The original was not changed.",
                           "歌词校验失败，原文件未修改。")
         }
-        if document.hasLyricsChanges, codec is NativeMetadataCodec,
+        if document.hasLyricsChanges, !revealedTranslation, codec is NativeMetadataCodec,
            let format = AudioFormats.format(forExtension: source.pathExtension),
            [.mp3, .wav, .aiff, .dsf].contains(format),
            verified.hasID3v2SyncedLyricsFrame != (expectedLyrics?.kind == .synced) {
@@ -398,6 +402,7 @@ actor AudioFileStore {
         updated.draft = verified.tags
         updated.originalArtwork = verifiedCover
         updated.draftArtwork = verifiedCover
+        updated.lyricsIndexed = true
         updated.originalLyrics = verifiedLyrics
         updated.draftLyrics = verifiedLyrics
         updated.originalShazamAttribution = document.draftShazamAttribution
@@ -725,17 +730,56 @@ actor AudioFileStore {
     func loadLibrary(from snapshot: StartupSnapshot) throws -> AudioLibrary {
         guard let data = snapshot.data else { return AudioLibrary(documents: [], folders: []) }
         var library = try decodeLibrary(data)
-        // A container UUID may change across installs. Only current-schema relative
+        let legacy = LibraryIndex.isLegacyDirectoryIndex(data)
+        var migrated = legacy
+        // A container UUID may change across installs. Only stored relative
         // paths have authority in the Documents root. Never infer a path from a source URL.
         for index in library.folders.indices {
             guard let path = library.folders[index].libraryRelativePath, !path.isEmpty else { throw localImportRequired() }
             library.folders[index].url = try lexicalURL(path, directory: true)
+            if legacy, let item = try? deletionIdentity(at: library.folders[index].url), item.isDirectory {
+                library.folders[index].localFileID = item.identity.objectID
+            }
         }
         for index in library.documents.indices {
             guard let path = library.documents[index].libraryRelativePath else { throw localImportRequired() }
             library.documents[index].url = try lexicalURL(path)
+            guard library.documents[index].lyricsIndexed != true else { continue }
+            do {
+                try indexOriginalLyrics(&library.documents[index])
+                migrated = true
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // Other tracks remain usable. Retry this row on the next load.
+                library.documents[index].error = error.localizedDescription
+            }
+        }
+        if migrated {
+            // A caller may have retained the startup snapshot across another store operation.
+            guard try indexData() == data else { return try loadLibrary() }
+            try writeLibrary(library)
         }
         return library
+    }
+
+    private func indexOriginalLyrics(_ document: inout AudioDocument) throws {
+        if document.originalLyrics == nil {
+            let source = try ownedURL(for: document)
+            let workspace = try makeWorkspace()
+            defer { try? manager.removeItem(at: workspace) }
+            let copy = workspace.appendingPathComponent(source.lastPathComponent)
+            guard let before = try deletionIdentity(at: source), !before.isDirectory,
+                  document.localFileID == nil || document.localFileID == before.identity.objectID else { throw sourceChanged() }
+            try coordinatedCopy(from: source, to: copy)
+            guard try Self.fileHash(copy) == document.sourceHash else { throw sourceChanged() }
+            guard let after = try deletionIdentity(at: source), before.identity == after.identity else { throw sourceChanged() }
+            let reference = try codec.read(from: copy).lyrics.map(storeLyrics)
+            if document.draftLyrics == nil { document.draftLyrics = reference }
+            document.originalLyrics = reference
+            document.localFileID = before.identity.objectID
+        }
+        document.lyricsIndexed = true
     }
 
     func persistDocuments(_ documents: [AudioDocument]) throws {
@@ -754,7 +798,7 @@ actor AudioFileStore {
         }
     }
 
-    func localFiles(in directory: URL) throws -> [LocalFileEntry] {
+    func localFiles(in directory: URL, checkFolderContents: Bool = true) throws -> [LocalFileEntry] {
         try prepareStorage()
         let directory = try validatedLibraryURL(directory)
         let attributes = try manager.attributesOfItem(atPath: directory.path)
@@ -767,11 +811,24 @@ actor AudioFileStore {
             let validated = try validatedLibraryURL(url)
             return LocalFileEntry(relativePath: try relativeLibraryPath(validated), url: validated,
                                   isDirectory: type == .typeDirectory,
-                                  fileSize: type == .typeRegular ? (attributes[.size] as? NSNumber)?.int64Value ?? 0 : 0)
+                                  fileSize: type == .typeRegular ? (attributes[.size] as? NSNumber)?.int64Value ?? 0 : 0,
+                                  containsExportableFile: type == .typeRegular || !checkFolderContents
+                                      || Self.containsExportableFile(in: validated))
         }.sorted {
             if $0.isDirectory != $1.isDirectory { return $0.isDirectory }
             return $0.name.localizedStandardCompare($1.name) == .orderedAscending
         }
+    }
+
+    private static func containsExportableFile(in directory: URL) -> Bool {
+        enum Found: Error { case file }
+        let fd = LocalFileTree.openReadOnly(directory, flags: O_DIRECTORY)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        do { try LocalFileTree.walk(fd, includeHidden: false) { _, _, _, _ in throw Found.file } }
+        catch Found.file { return true }
+        catch { return false }
+        return false
     }
 
     struct Reconciliation {
@@ -1353,7 +1410,7 @@ actor AudioFileStore {
             return suffix.count == 6 && suffix.allSatisfy { (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) }
         }
         if type == S_IFDIR {
-            return uuid(after: "MusTag-recognition-", in: name) || generatedName(name, prefix: "NSIRD_MusTag_")
+            return uuid(after: "MusTag-recognition-", in: name) || uuid(after: "MusTag-export-", in: name) || generatedName(name, prefix: "NSIRD_MusTag_")
         }
         guard type == S_IFREG else { return false }
         if uuid(after: "MusTag-WebDAV-", in: name) || uuid(after: ".mustag-download-", in: name) { return true }
@@ -1532,6 +1589,7 @@ actor AudioFileStore {
     }
 
     struct ExportVerificationResult: Equatable, Sendable {
+        var copies: AudioExportCopies?
         var files: [VerifiedExportFile] = []
         var missing: [String] = []
     }
@@ -1631,27 +1689,47 @@ actor AudioFileStore {
             result.missing = documents.map(\.fileName)
             return result
         }
+        guard let copies = try? AudioExportCopies(in: temporaryDirectory) else {
+            result.missing = documents.map(\.fileName)
+            return result
+        }
+        result.copies = copies
         result.files.reserveCapacity(documents.count)
         var seen = Set<String>()
-        seen.reserveCapacity(documents.count)
         for document in documents {
-            let candidateURL: URL
-            if let path = document.libraryRelativePath, let lexical = try? lexicalURL(path) {
-                candidateURL = lexical
-            } else {
-                candidateURL = document.url
-            }
-            let verified: (url: URL, size: Int64)? = cursor.withEntry(at: candidateURL) { normalized, _, _, _, info in
-                guard (info.st_mode & S_IFMT) == S_IFREG else { return nil }
-                return (normalized, Int64(info.st_size))
-            } ?? nil
-            if let verified {
-                if seen.insert(verified.url.path).inserted {
-                    result.files.append(VerifiedExportFile(documentID: document.id, url: verified.url, fileSize: verified.size))
-                }
-            } else {
+            if Task.isCancelled { break }
+            guard let path = document.libraryRelativePath, let source = try? lexicalURL(path) else {
                 result.missing.append(document.fileName)
+                continue
             }
+            if !seen.insert(path).inserted { continue }
+            let verified = try? cursor.withEntry(at: source) { _, _, parentFD, name, info -> VerifiedExportFile in
+                guard let name, info.st_mode & S_IFMT == S_IFREG,
+                      document.localFileID == nil || document.localFileID == LocalFileObjectID(info),
+                      SHA256.isDigest(document.sourceHash) else { throw sourceChanged() }
+                let fd = openat(parentFD, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+                guard fd >= 0 else { throw LocalFileTree.posixError() }
+                defer { close(fd) }
+                var opened = stat()
+                guard fstat(fd, &opened) == 0, LocalFileIdentity(info) == LocalFileIdentity(opened) else { throw sourceChanged() }
+
+                var copy = copies.directory.appendingPathComponent(name)
+                if manager.fileExists(atPath: copy.path) {
+                    let folder = copies.directory.appendingPathComponent(document.id.uuidString, isDirectory: true)
+                    try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+                    copy = folder.appendingPathComponent(name)
+                }
+                if fclonefileat(fd, AT_FDCWD, copy.path, 0) != 0 {
+                    let out = open(copy.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+                    guard out >= 0 else { throw LocalFileTree.posixError() }
+                    defer { close(out) }
+                    guard fcopyfile(fd, out, nil, copyfile_flags_t(COPYFILE_DATA)) == 0 else { throw LocalFileTree.posixError() }
+                }
+                guard try Self.fileHash(copy) == document.sourceHash else { throw sourceChanged() }
+                return VerifiedExportFile(documentID: document.id, url: copy, fileSize: Int64(opened.st_size))
+            }
+            if let verified { result.files.append(verified) }
+            else { result.missing.append(document.fileName) }
         }
         return result
     }

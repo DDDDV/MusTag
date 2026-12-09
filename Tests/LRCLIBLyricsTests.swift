@@ -571,6 +571,133 @@ final class LRCLIBLyricsTests: XCTestCase {
         XCTAssertEqual(model.document(id)?.draftLyrics, LyricsReference(originalSynced))
     }
 
+    @MainActor
+    func testManualDraftSurvivesTagOnlyMatch() async throws {
+        let doc = AudioDocument(url: URL(fileURLWithPath: "/tmp/track.mp3"), original: AudioTags(), draft: AudioTags(), duration: 180)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AudioFileStore(codec: NativeMetadataCodec(), storageDirectory: root)
+        let suite = "LyricsTests-" + UUID().uuidString
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let model = AppModel(fileStore: store, lyricsService: makeLRCLIBService(), preferences: preferences)
+        await model.load()
+        model.documents = [doc]
+        model.lyricsSettings.autoFetchDuringMatch = false
+        let manual = try XCTUnwrap(AudioLyrics(text: "Manually edited lyrics"))
+        try await model.updateDraftLyrics(manual, for: doc.id)
+        XCTAssertEqual(model.document(doc.id)?.draftLyrics, LyricsReference(manual))
+        let match = MetadataCandidate(id: "A", tags: AudioTags(title: "New title"), detail: "")
+        model.useCandidate(match, for: doc.id)
+        try await waitUntilIdle(model)
+        XCTAssertEqual(model.document(doc.id)?.draftLyrics, LyricsReference(manual), "Tag-only match discarded the manual lyrics")
+    }
+
+    @MainActor
+    func testExistingSchemaOneLyricsProtection() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let fixture = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "sample", withExtension: "mp3", subdirectory: "Fixtures"))
+        let url = root.appendingPathComponent("song.mp3")
+        try FileManager.default.copyItem(at: fixture, to: url)
+        let codec = NativeMetadataCodec()
+        try codec.write(AudioTags(title: "Song", artist: "Artist"), to: url)
+        let original = try XCTUnwrap(AudioLyrics(text: "[00:01.00] Original lyrics"))
+        try codec.writeLyrics(original, to: url)
+        let store = AudioFileStore(codec: codec, storageDirectory: root.appendingPathComponent("State"))
+        let imported = try await store.importFiles(from: [url])
+        var doc = try XCTUnwrap(imported.documents.first)
+        // Pre-2171c91 schema-1 rows contain neither optional key.
+        doc.lyricsIndexed = nil
+        doc.originalLyrics = nil
+        doc.draftLyrics = nil
+        try await store.persistLibrary(AudioLibrary(documents: [doc], folders: []))
+        let suite = "LyricsTests-" + UUID().uuidString
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let model = AppModel(fileStore: store, lyricsService: makeLRCLIBService(), preferences: preferences)
+        await model.load()
+        model.metadataApplicationPolicy = .init(mode: .keepSelected, protectedGroups: [.lyrics], upgradePlainLyricsWithSynced: false)
+        LRCLIBTestURLProtocol.handler = { _ in
+            .init(status: 200, data: Data(#"{"id":1,"trackName":"Song","artistName":"Artist","syncedLyrics":"[00:03.00] Replacement lyrics"}"#.utf8))
+        }
+        XCTAssertEqual(try codec.read(from: doc.url).lyrics, original)
+        model.fetchLyrics([doc.id], respectScrapeScope: true)
+        try await waitUntilIdle(model)
+        let updated = try XCTUnwrap(model.document(doc.id))
+        XCTAssertEqual(updated.originalLyrics, LyricsReference(original))
+        guard updated.hasLyricsChanges else { return }
+        let (written, _) = try await store.save(updated)
+        XCTAssertEqual(try codec.read(from: written.url).lyrics?.text, original.text, "Protected embedded lyrics were replaced")
+    }
+
+    func testThreeWayLyricAmbiguity() {
+        let records = ["A", "A", "B"].enumerated().map { i, lyric in
+            LRCLIBRecord(id: i + 1, trackName: "Song", artistName: "Artist", albumName: "Album", duration: 180, syncedLyrics: "[00:01.00] " + lyric)
+        }
+        let query = LRCLIBQuery(title: "Song", artist: "Artist", album: "Album", duration: 180)
+        let result = LRCLIBService.selectAutomaticMatch(from: records, for: query, syncedOnly: false)
+        guard case .ambiguous(let candidates) = result else { return XCTFail("Expected all three versions to be reported") }
+        XCTAssertEqual(candidates.map(\.id), [1, 2, 3])
+    }
+
+    func testFormEncodedPlus() async throws {
+        LRCLIBTestURLProtocol.handler = { request in
+            let query = try XCTUnwrap(request.url?.query)
+            XCTAssertEqual(query, "q=A%2BB")
+            return .init(status: 200, data: Data("[]".utf8))
+        }
+        _ = try await makeLRCLIBService().search(keyword: "A+B")
+    }
+
+    func testOversizedLyricsResponsesWithAndWithoutLengthAreRejected() async {
+        for length in [String(LRCLIBService.maximumResponseBytes + 1), nil] {
+            LRCLIBTestURLProtocol.handler = { _ in
+                .init(status: 200, headers: length.map { ["Content-Length": $0] } ?? [:],
+                      data: length == nil ? Data(repeating: 65, count: LRCLIBService.maximumResponseBytes + 1) : Data("[]".utf8))
+            }
+            do {
+                _ = try await makeLRCLIBService().search(keyword: "Song")
+                XCTFail("Expected the response size limit to apply")
+            } catch {
+                XCTAssertEqual(error.localizedDescription, L10n.text("The LRCLIB response was too large.", "LRCLIB 返回的数据过大。"))
+            }
+        }
+    }
+
+    func testLongTrackFallsBackToSearch() async throws {
+        let calls = RecordedLyricsRequests()
+        LRCLIBTestURLProtocol.handler = { req in
+            let url = try XCTUnwrap(req.url)
+            calls.record(url)
+            if url.path == "/api/search" { return .init(status: 200, data: Data("[]".utf8)) }
+            return .init(status: 400, data: Data("duration: must be between 1 and 3600".utf8))
+        }
+        _ = try await makeLRCLIBService().lookup(.init(title: "Live recording", artist: "Artist", duration: 3601))
+        XCTAssertTrue(calls.urls.contains { $0.path == "/api/search" }, "Only requested " + calls.urls.map(\.absoluteString).joined(separator: ","))
+    }
+
+    func testHonorRetryAfter() async throws {
+        let calls = RecordedLyricsRequests()
+        LRCLIBTestURLProtocol.handler = { req in
+            calls.record(try XCTUnwrap(req.url))
+            if calls.urls.count == 1 { return .init(status: 429, headers: ["Retry-After": "11"], data: Data()) }
+            return .init(status: 200, data: Data("[]".utf8))
+        }
+        let start = ProcessInfo.processInfo.systemUptime
+        _ = try await makeLRCLIBService().search(keyword: "Song")
+        let elapsed = ProcessInfo.processInfo.systemUptime - start
+        XCTAssertGreaterThanOrEqual(elapsed, 11, "Retried early")
+    }
+
+    func testProtectPlainLyricLineBreaks() throws {
+        let original = try XCTUnwrap(AudioLyrics(text: "First verse\nSecond verse"))
+        let incoming = try XCTUnwrap(AudioLyrics(text: "First verse Second verse"))
+        let policy = MetadataApplicationPolicy(mode: .keepSelected, protectedGroups: [.lyrics], upgradePlainLyricsWithSynced: false)
+        XCTAssertFalse(policy.shouldApply(lyrics: incoming, over: original), "A one-line replacement is accepted over protected two-line lyrics")
+    }
+
     // MARK: - Helpers
 
     private func makeLRCLIBService() -> LRCLIBService {
@@ -618,4 +745,11 @@ private final class LRCLIBTestURLProtocol: URLProtocol {
     }
 
     override func stopLoading() {}
+}
+
+private final class RecordedLyricsRequests: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [URL] = []
+    var urls: [URL] { lock.withLock { recorded } }
+    func record(_ url: URL) { lock.withLock { recorded.append(url) } }
 }

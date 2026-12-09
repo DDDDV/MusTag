@@ -23,6 +23,23 @@ enum AudioExportKind: Equatable, Sendable {
     case share
 }
 
+// The system can read an item long after the share sheet opens.
+final class AudioExportCopies: Equatable, Sendable {
+    let directory: URL
+
+    init(in temporaryDirectory: URL) throws {
+        directory = temporaryDirectory.appendingPathComponent("MusTag-export-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+
+    deinit {
+        let directory = directory
+        DispatchQueue.global(qos: .utility).async { try? FileManager.default.removeItem(at: directory) }
+    }
+
+    static func == (lhs: AudioExportCopies, rhs: AudioExportCopies) -> Bool { lhs === rhs }
+}
+
 struct AudioExportItem: Equatable, Sendable {
     let url: URL
     let title: String
@@ -32,8 +49,10 @@ struct AudioExportItem: Equatable, Sendable {
     let formatLabel: String
     let fileSize: Int64?
     let artwork: ArtworkReference?
+    private let copies: AudioExportCopies?
 
-    init(document: AudioDocument, url: URL? = nil, fileSize: Int64? = nil) {
+    init(document: AudioDocument, url: URL? = nil, fileSize: Int64? = nil, copies: AudioExportCopies? = nil) {
+        self.copies = copies
         let resolvedURL = url ?? document.url
         self.url = resolvedURL
         self.title = document.original.title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -46,6 +65,7 @@ struct AudioExportItem: Equatable, Sendable {
     }
 
     init(localURL: URL, fileSize: Int64? = nil) {
+        self.copies = nil
         self.url = localURL
         self.title = ""
         self.artist = ""

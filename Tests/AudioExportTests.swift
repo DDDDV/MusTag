@@ -1,3 +1,4 @@
+import UniformTypeIdentifiers
 import Foundation
 import LinkPresentation
 import UIKit
@@ -302,6 +303,7 @@ final class AudioExportTests: XCTestCase {
         let fixture = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "sample", withExtension: "m4a", subdirectory: "Fixtures"))
         let fixtureData = try Data(contentsOf: fixture)
 
+        let fixtureHash = try AudioFileStore.fileHash(fixture)
         var docs: [AudioDocument] = []
         docs.reserveCapacity(500)
         for index in 0..<500 {
@@ -316,6 +318,7 @@ final class AudioExportTests: XCTestCase {
                 original: tags,
                 draft: tags,
                 duration: 180,
+                sourceHash: fixtureHash,
                 importFolderIDs: ["big-album"],
                 libraryRelativePath: "\(relPrefix)/\(name)"
             ))
@@ -478,5 +481,59 @@ final class AudioExportTests: XCTestCase {
     private func flushScheduledPersistence(_ model: AppModel) async {
         try? await Task.sleep(for: .milliseconds(400))
         await model.persistNow()
+    }
+}
+
+extension AudioExportTests {
+    func testSamePathExportSelectsCorrectRecording() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AudioFileStore(codec: NativeMetadataCodec(), storageDirectory: root)
+        let fixture = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "sample", withExtension: "mp3", subdirectory: "Fixtures"))
+        let imported = try await store.importFiles(from: [fixture])
+        let doc = try XCTUnwrap(imported.documents.first)
+        let first = await store.verifiedExportFiles(for: [doc])
+        let copy = try XCTUnwrap(first.files.first?.url)
+        let originalData = try Data(contentsOf: doc.url)
+        try Data("Replacement file".utf8).write(to: doc.url, options: .atomic)
+        XCTAssertEqual(try Data(contentsOf: copy), originalData)
+        withExtendedLifetime(first) {}
+        let verified = await store.verifiedExportFiles(for: [doc])
+        XCTAssertEqual(verified.missing, [doc.fileName])
+        XCTAssertTrue(verified.files.isEmpty)
+    }
+
+    @MainActor
+    func testLocalSelectionCost() throws {
+        let model = AppModel(fileStore: AudioFileStore(codec: NativeMetadataCodec(), storageDirectory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)))
+        var measurements: [String] = []
+        for n in [500, 1500] {
+            let docs = (0..<n).map { index -> AudioDocument in
+                let url = URL(fileURLWithPath: "/tmp/song-\(index).mp3")
+                let tags = AudioTags(title: "Track \(index)", artist: "Test artist", album: "Album")
+                return AudioDocument(url: url, original: tags, draft: tags, duration: 180)
+            }
+            model.documents = docs
+            let start = ProcessInfo.processInfo.systemUptime
+            let hasChanges = docs.contains { model.hasUnsavedDraft(at: $0.url, isDirectory: false) }
+            let elapsed = ProcessInfo.processInfo.systemUptime - start
+            XCTAssertFalse(hasChanges)
+            XCTAssertLessThan(elapsed, 0.1)
+            measurements.append("\(n) items: \(elapsed) s")
+        }
+        let attachment = XCTAttachment(string: measurements.joined(separator: "\n"))
+        attachment.name = measurements.joined(separator: " | ")
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    func testBatchCarriesCoverImageType() throws {
+        let image = AudioExportItem(localURL: root.appendingPathComponent("cover.jpg"))
+        let songs = (1...12).map { AudioExportItem(localURL: root.appendingPathComponent("track-\($0).mp3")) }
+        let request = AudioExportRequest(kind: .share, items: [image] + songs)
+        let sources = AudioShareSheetBuilder.makeActivityItems(for: request, thumbnail: nil)
+        let source = try XCTUnwrap(sources.first as? AudioBatchShareItemSource)
+        let type = try XCTUnwrap(UTType(source.typeIdentifier))
+        XCTAssertTrue(type.conforms(to: .image), "cover.jpg advertised as \(source.typeIdentifier), conforms to audio: \(type.conforms(to: .audio))")
     }
 }

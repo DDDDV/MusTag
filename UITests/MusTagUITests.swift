@@ -2432,3 +2432,53 @@ final class MusTagUITests: XCTestCase {
         add(attachment)
     }
 }
+
+extension MusTagUITests {
+    func testLyricsEditorRequiresSuccessfulLoadBeforeSubmitting() throws {
+        app.terminate()
+        let id = UUID().uuidString
+        let temporary = FileManager.default.temporaryDirectory
+        let state = temporary.appendingPathComponent("MusTagUITests-" + id)
+        defer { app.terminate(); try? FileManager.default.removeItem(at: state) }
+        app.launchEnvironment["MUSTAG_UI_TEST_LIBRARY_ID"] = id
+        app.launchEnvironment["MUSTAG_UI_TEST_TEMP_DIRECTORY"] = temporary.path
+        app.launchArguments += ["--ui-testing-with-audio", "--ui-testing-lrclib"]
+        app.launch()
+
+        let row = app.buttons["audioRow_UI Test.m4a"]
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        app.buttons["fetchLyricsButton"].tap()
+        let notice = app.alerts["Notice"]
+        XCTAssertTrue(notice.waitForExistence(timeout: 15))
+        notice.buttons["OK"].tap()
+        let files = try FileManager.default.contentsOfDirectory(at: state.appendingPathComponent("Lyrics"), includingPropertiesForKeys: nil)
+        let blob = try XCTUnwrap(files.first)
+        let original = try Data(contentsOf: blob)
+        try Data("damaged".utf8).write(to: blob, options: .atomic)
+        row.tap()
+        let edit = app.buttons["editLyricsButton"]
+        reveal(edit)
+        edit.tap()
+        let retry = app.buttons["Retry"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 5))
+        let done = app.buttons["lyricsEditorDoneButton"]
+        XCTAssertFalse(done.isEnabled)
+        try original.write(to: blob, options: .atomic)
+        retry.tap()
+        XCTAssertTrue(app.textViews["lyricsTextEditor"].waitForExistence(timeout: 5))
+        XCTAssertTrue(done.isEnabled)
+    }
+
+    func testLocalBrowserHidesShareForEmptyFolder() {
+        launchWithFolders()
+        XCTAssertTrue(app.buttons["folderRow_Empty Folder"].waitForExistence(timeout: 15))
+        app.tabBars.buttons["Connections"].tap()
+        app.buttons["connectionLocalFolderButton"].tap()
+        let folder = app.descendants(matching: .any).matching(identifier: "localFileRow_Empty Folder").firstMatch
+        XCTAssertTrue(folder.waitForExistence(timeout: 5))
+        app.buttons["localFilesSelectButton"].tap()
+        app.buttons["localFileSelection_Empty Folder"].tap()
+        let share = app.buttons["localFilesBatchShareButton"]
+        XCTAssertFalse(share.exists && share.isEnabled, "An empty folder exposes an enabled Share button")
+    }
+}
