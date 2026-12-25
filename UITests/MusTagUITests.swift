@@ -65,11 +65,54 @@ final class MusTagUITests: XCTestCase {
         capture("cold-launch-confirmed-empty-library")
     }
 
+    func testLibrarySearchOpensNestedTrackAndKeepsHomeNavigation() {
+        app.launchArguments = ["--ui-testing", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        launchWithFolders()
+        let folder = app.buttons["folderRow_Other Folder"]
+        XCTAssertTrue(folder.waitForExistence(timeout: 10))
+        let tabs = app.tabBars.buttons
+        XCTAssertGreaterThan(tabs["搜索"].frame.midX, tabs["设置"].frame.midX)
+        capture("library-search-tab")
+        folder.tap()
+        XCTAssertTrue(app.buttons["audioRow_Other Track.m4a"].waitForExistence(timeout: 5))
+        tabs["搜索"].tap()
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText("nested artist")
+        let nested = app.buttons["audioRow_Nested Track.m4a"]
+        XCTAssertTrue(nested.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["audioRow_Other Track.m4a"].waitForNonExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["audioRow_UI Test.m4a"].exists)
+        capture("library-search-results")
+        nested.tap()
+        XCTAssertTrue(app.navigationBars["编辑标签"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Nested Track.m4a"].exists)
+        let album = app.descendants(matching: .any).matching(identifier: "tag_album").firstMatch
+        album.tap()
+        album.typeText("新专辑")
+        app.navigationBars["编辑标签"].buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(nested.waitForExistence(timeout: 5))
+        XCTAssertEqual(search.value as? String, "nested artist")
+        search.tap()
+        search.typeText(" missing")
+        XCTAssertTrue(app.descendants(matching: .any)["librarySearchNoResults"].waitForExistence(timeout: 5))
+        capture("library-search-no-results")
+        search.buttons.firstMatch.tap()
+        XCTAssertTrue(app.buttons["audioRow_UI Test.m4a"].waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText("新专辑\n")
+        XCTAssertTrue(nested.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["audioRow_UI Test.m4a"].waitForNonExistence(timeout: 3))
+        tabs["首页"].tap()
+        XCTAssertTrue(app.navigationBars["Other Folder"].waitForExistence(timeout: 5))
+    }
+
     func testEmptyLibraryOffersAllImportSources() {
         let welcome = app.descendants(matching: .any).matching(identifier: "welcomeScreen").firstMatch
         XCTAssertTrue(welcome.waitForExistence(timeout: 8))
         let tabs = app.tabBars.buttons
-        XCTAssertEqual(tabs.allElementsBoundByIndex.map(\.label), ["Home", "Connections", "Settings"])
+        XCTAssertEqual(tabs.allElementsBoundByIndex.map(\.label), ["Home", "Connections", "Settings", "Search"])
         XCTAssertTrue(tabs["Home"].isSelected)
         tabs["Connections"].tap()
         XCTAssertTrue(app.navigationBars["Connections"].waitForExistence(timeout: 3))

@@ -16,6 +16,28 @@ final class LibraryFlowTests: XCTestCase {
         if let root { try? FileManager.default.removeItem(at: root) }
     }
 
+    func testLibrarySearchMatchesDraftTagsAndPathsAcrossFolders() async throws {
+        let track = AudioDocument(url: root.appendingPathComponent("Live/Disc 2/01.flac"),
+                                  original: AudioTags(title: "Old title"),
+                                  draft: AudioTags(title: "晴天", artist: "周杰伦", album: "Café", albumArtist: "ＪＡＹ",
+                                                   year: "2003", trackNumber: "1/10", discNumber: "2/3", genre: "流行"),
+                                  duration: 180, importFolderIDs: ["live", "disc"], libraryRelativePath: "Live/Disc 2/01.flac")
+        let other = AudioDocument(url: root.appendingPathComponent("Live.mp3"), original: .empty, draft: .empty, duration: 60)
+        let library = [other, track]
+        for query in ["晴天 周杰伦", "  CAFE  jay\n流行 ", "2003 1/10 2/3", "disc 01.FLAC", "live 周"] {
+            let matches = try await library.matchingTracks(query)
+            XCTAssertEqual(matches.map(\.id), [track.id], query)
+        }
+        for query in ["Live", "  \n"] {
+            let matches = try await library.matchingTracks(query)
+            XCTAssertEqual(matches.map(\.id), [other.id, track.id], query)
+        }
+        for query in ["Old title", "晴天 mp3", "天周"] {
+            let matches = try await library.matchingTracks(query)
+            XCTAssertTrue(matches.isEmpty, query)
+        }
+    }
+
     @MainActor
     func testNewLibraryBecomesReadyOnlyAfterInitialLoad() async {
         let store = AudioFileStore(codec: NativeMetadataCodec(), storageDirectory: root.appendingPathComponent("State"))

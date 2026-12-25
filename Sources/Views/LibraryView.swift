@@ -14,6 +14,76 @@ struct LibraryView: View {
     }
 }
 
+struct LibrarySearchView: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var query = ""
+    @State private var result: (request: Request, tracks: [AudioDocument])?
+
+    private struct Request: Equatable {
+        let query: String
+        let revision: UInt64
+    }
+
+    private var placement: SearchFieldPlacement {
+        if #available(iOS 26.0, *) { return .automatic }
+        return .navigationBarDrawer(displayMode: .always)
+    }
+
+    var body: some View {
+        let request = Request(query: query.trimmingCharacters(in: .whitespacesAndNewlines), revision: model.revision)
+        // Keep the list steady while typing, but never show tracks from an older library.
+        let matches = result?.request.revision == request.revision ? result?.tracks : nil
+        let rows = request.query.isEmpty ? model.documents : matches
+        NavigationStack {
+            List {
+                if let rows, !rows.isEmpty {
+                    Section {
+                        ForEach(rows) { document in
+                            NavigationLink(value: document.id) {
+                                AudioRow(document: document, candidateCount: model.candidates[document.id]?.count,
+                                         issue: model.matchBatch?.issue(for: document.id), showsPath: true)
+                            }
+                            .accessibilityIdentifier("audioRow_\(document.fileName)")
+                        }
+                    } header: {
+                        Text(request.query.isEmpty
+                             ? L10n.text("All tracks · \(rows.count)", "全部曲目 · \(rows.count)")
+                             : L10n.text("Results · \(rows.count)", "搜索结果 · \(rows.count)"))
+                    }
+                }
+            }
+            .overlay {
+                if model.documents.isEmpty {
+                    ContentUnavailableView(L10n.text("No music yet", "资料库暂无音乐"), systemImage: "music.note",
+                                           description: Text(L10n.text("Import music from Home to search here.", "在首页导入音乐后，即可在这里搜索。")))
+                } else if rows?.isEmpty == true && result?.request == request {
+                    ContentUnavailableView(L10n.text("No matching tracks", "没有匹配的曲目"), systemImage: "magnifyingglass",
+                                           description: Text(L10n.text("Try a different song, artist or file name.", "试试其他歌名、艺术家或文件名。")))
+                        .accessibilityIdentifier("librarySearchNoResults")
+                } else if rows == nil {
+                    ProgressView()
+                }
+            }
+            .navigationTitle(L10n.text("Search", "搜索"))
+            .searchable(text: $query, placement: placement, prompt: L10n.text("Song, artist, album or file", "歌名、艺术家、专辑或文件名"))
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .scrollDismissesKeyboard(.interactively)
+            .navigationDestination(for: UUID.self) { id in
+                TrackEditorView(documentID: id)
+            }
+            .task(id: request) {
+                guard !request.query.isEmpty else {
+                    result = nil
+                    return
+                }
+                guard let tracks = try? await model.documents.matchingTracks(request.query), !Task.isCancelled else { return }
+                result = (request, tracks)
+            }
+        }
+    }
+}
+
 private struct LibraryContentsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.taskHidesBatchActions) private var taskHidesBatchActions
@@ -1069,6 +1139,7 @@ private struct AudioRow: View {
     let document: AudioDocument
     let candidateCount: Int?
     let issue: MatchBatch.Issue?
+    var showsPath = false
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -1085,7 +1156,15 @@ private struct AudioRow: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                if !missingMetadataLabels.isEmpty {
+                if showsPath {
+                    if document.displayPath != title {
+                        Text(document.displayPath)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                } else if !missingMetadataLabels.isEmpty {
                     MissingMetadataBadges(labels: missingMetadataLabels)
                         .padding(.top, 3)
                 }

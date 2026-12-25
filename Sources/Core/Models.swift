@@ -113,6 +113,7 @@ struct AudioDocument: Identifiable, Codable, Sendable {
     /// Relative to Documents, so an app container relocation keeps files usable.
     var libraryRelativePath: String? = nil
     var fileName: String { url.lastPathComponent }
+    var displayPath: String { libraryRelativePath ?? fileName }
     var hasArtworkChanges: Bool { originalArtwork != draftArtwork }
     var hasLyricsChanges: Bool { originalLyrics != draftLyrics }
     var hasChanges: Bool { original != draft || hasArtworkChanges || hasLyricsChanges }
@@ -136,6 +137,24 @@ struct AudioDocument: Identifiable, Codable, Sendable {
     }
     var isMissingArtwork: Bool {
         (draftArtwork?.byteCount ?? 0) == 0
+    }
+}
+
+extension Array where Element == AudioDocument {
+    func matchingTracks(_ query: String) async throws -> [AudioDocument] {
+        let terms = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !terms.isEmpty else { return self }
+        var matches: [AudioDocument] = []
+        for (index, document) in enumerated() {
+            if index.isMultiple(of: 64) { try Task.checkCancellation() }
+            var fields = TagField.allCases.map { $0.value(in: document.draft) }
+            fields.append(document.displayPath)
+            let text = fields.joined(separator: "\n")
+            if terms.allSatisfy({ text.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]) != nil }) {
+                matches.append(document)
+            }
+        }
+        return matches
     }
 }
 

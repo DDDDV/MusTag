@@ -5,7 +5,7 @@ import AVFoundation
 #endif
 
 enum AppTab: Hashable {
-    case home, connections, settings
+    case home, connections, settings, search
 }
 
 enum LibraryLoadState: Equatable {
@@ -122,7 +122,7 @@ final class AppModel: ObservableObject {
     private(set) var startupDirectory: LibraryDirectory?
     private var cachedUnsavedPaths: (files: Set<String>, directories: Set<String>)?
     private var cachedGroups: LibraryGroups?
-    private var revision: UInt64 = 0
+    private(set) var revision: UInt64 = 0
     private var persistedRevision: UInt64?
     private var needsArtworkCollection = false
 

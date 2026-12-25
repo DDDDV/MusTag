@@ -108,36 +108,42 @@ struct MainTabView: View {
         }
     }
 
-    private var tabView: some View {
-        TabView(selection: $model.selectedTab) {
-            LibraryView()
-                .safeAreaInset(edge: .bottom, spacing: 0) { bannerSpace(in: .home) }
-                .environment(\.horizontalSizeClass, horizontalSizeClass)
-                .tabItem {
-                    Label(L10n.text("Home", "首页"), systemImage: "house")
-                }
-                .tag(AppTab.home)
+    @ViewBuilder private var tabView: some View {
+        let tabs = TabView(selection: $model.selectedTab) {
+            Tab(L10n.text("Home", "首页"), systemImage: "house", value: AppTab.home) {
+                LibraryView()
+                    .safeAreaInset(edge: .bottom, spacing: 0) { bannerSpace(in: .home) }
+                    .environment(\.horizontalSizeClass, horizontalSizeClass)
+            }
 
             if model.libraryLoadState == .ready {
-                ConnectionsView()
-                    .safeAreaInset(edge: .bottom, spacing: 0) { bannerSpace(in: .connections) }
-                    .environment(\.horizontalSizeClass, horizontalSizeClass)
-                    .tabItem {
-                        Label(L10n.text("Connections", "连接"), systemImage: "link")
-                    }
-                    .tag(AppTab.connections)
+                Tab(L10n.text("Connections", "连接"), systemImage: "link", value: AppTab.connections) {
+                    ConnectionsView()
+                        .safeAreaInset(edge: .bottom, spacing: 0) { bannerSpace(in: .connections) }
+                        .environment(\.horizontalSizeClass, horizontalSizeClass)
+                }
 
-                SettingsView()
-                    .safeAreaInset(edge: .bottom, spacing: 0) { bannerSpace(in: .settings) }
-                    .environment(\.horizontalSizeClass, horizontalSizeClass)
-                    .tabItem {
-                        Label(L10n.text("Settings", "设置"), systemImage: "gearshape")
-                    }
-                    .tag(AppTab.settings)
+                Tab(L10n.text("Settings", "设置"), systemImage: "gearshape", value: AppTab.settings) {
+                    SettingsView()
+                        .safeAreaInset(edge: .bottom, spacing: 0) { bannerSpace(in: .settings) }
+                        .environment(\.horizontalSizeClass, horizontalSizeClass)
+                }
+
+                Tab(L10n.text("Search", "搜索"), systemImage: "magnifyingglass", value: AppTab.search, role: .search) {
+                    LibrarySearchView()
+                        .safeAreaInset(edge: .bottom, spacing: 0) { bannerSpace(in: .search) }
+                        .environment(\.horizontalSizeClass, horizontalSizeClass)
+                }
             }
         }
         // Keep navigation at the bottom on iPad, while preserving each page's layout traits.
         .environment(\.horizontalSizeClass, .compact)
+
+        if #available(iOS 26.0, *) {
+            tabs.tabViewSearchActivation(.searchTabSelection)
+        } else {
+            tabs
+        }
     }
 }
 
