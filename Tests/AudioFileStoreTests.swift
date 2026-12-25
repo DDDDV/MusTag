@@ -1712,6 +1712,85 @@ extension AudioFileStoreTests {
         XCTAssertEqual(try Data(contentsOf: restored.url), try Data(contentsOf: song))
     }
 
+    func testWAVWithExternalID3v1PreservesTrailerAndAudioThroughSaveAndUndo() async throws {
+        let codec = NativeMetadataCodec()
+        let store = AudioFileStore(codec: codec, storageDirectory: root.appendingPathComponent("State"))
+        let wav = try sample("wav")
+        let payload = try NativeAudio.payloadHash(url: wav)
+        for title in ["", "Legacy title"] {
+            let source = root.appendingPathComponent("Track\(title).wav")
+            try FileManager.default.copyItem(at: wav, to: source)
+            try RawID3.seed(source, frames: [RawID3.frame("TIT2", "Original")])
+            var trailer = Data("TAG".utf8) + Data(title.utf8)
+            trailer.append(Data(repeating: 0, count: 127 - trailer.count))
+            trailer.append(12)
+            let original = try Data(contentsOf: source) + trailer
+            try original.write(to: source)
+
+            var doc = try await firstDocument(source, store: store)
+            XCTAssertEqual(doc.original.title, "Original")
+            XCTAssertEqual(try Data(contentsOf: doc.url), original)
+            XCTAssertEqual(try NativeAudio.payloadHash(url: doc.url), payload)
+            doc.draft.title = "修改后的歌名"
+            doc.draftArtwork = try await store.storeArtwork(dateTestCover())
+            doc.draftLyrics = try await store.storeLyrics(XCTUnwrap(AudioLyrics(text: "测试歌词")))
+            let (saved, backup) = try await store.save(doc)
+            let snapshot = try codec.read(from: saved.url)
+            XCTAssertEqual(snapshot.tags.title, doc.draft.title)
+            XCTAssertEqual(snapshot.lyrics?.text, "测试歌词")
+            XCTAssertEqual(try Data(contentsOf: saved.url).suffix(128), trailer)
+            XCTAssertEqual(try NativeAudio.payloadHash(url: saved.url), payload)
+            let restored = try await store.restore(backup)
+            XCTAssertEqual(try Data(contentsOf: restored.url), original)
+            XCTAssertEqual(try Data(contentsOf: source), original)
+        }
+    }
+
+    func testWAVRejectsUnknownTailsAndChunksThatCrossIntoID3v1() throws {
+        let wav = try Data(contentsOf: sample("wav"))
+        let trailer = Data("TAG".utf8) + Data(repeating: 0, count: 125)
+        let url = root.appendingPathComponent("invalid.wav")
+        func reject(_ bytes: Data, _ reason: String) throws {
+            try bytes.write(to: url)
+            XCTAssertThrowsError(try NativeAudio.payloadRanges(url: url), reason)
+            XCTAssertThrowsError(try NativeMetadataCodec().write(.empty, to: url), reason)
+            XCTAssertEqual(try Data(contentsOf: url), bytes, reason)
+        }
+        try reject(wav + Data(repeating: 0, count: 128), "Missing TAG signature")
+        try reject(wav + trailer.dropLast(), "Truncated ID3v1")
+        try reject(wav + trailer + Data([0]), "Extra byte")
+        try reject(wav + trailer + trailer, "Double trailer")
+        let rf64 = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "rf64", withExtension: "wav", subdirectory: "Fixtures"))
+        try reject(Data(contentsOf: rf64) + trailer, "RF64 must still match ds64")
+        let aiff = root.appendingPathComponent("invalid.aiff")
+        try (Data(contentsOf: sample("aiff")) + trailer).write(to: aiff)
+        XCTAssertThrowsError(try NativeAudio.payloadRanges(url: aiff), "AIFF must still match FORM")
+
+        // The fixture has only fmt and data. The data chunk must end within RIFF, even with a valid trailer.
+        var overlap = wav
+        overlap.replaceSubrange(40..<44, with: RawID3.integer(wav.count - 44 + 128, width: 4, littleEndian: true))
+        try reject(overlap + trailer, "Audio overlaps ID3v1")
+        for fragment in [Data("JUNK".utf8), Data("JUNK".utf8) + Data([1, 0, 0, 0, 1])] {
+            var partial = wav + fragment
+            partial.replaceSubrange(4..<8, with: RawID3.integer(partial.count - 8, width: 4, littleEndian: true))
+            try reject(partial + trailer, "Incomplete chunk header or missing pad byte")
+        }
+    }
+
+    func testWAVDoesNotTreatTAGInsideAudioAsATrailer() throws {
+        let source = root.appendingPathComponent("embedded.wav")
+        var bytes = try Data(contentsOf: sample("wav"))
+        bytes.replaceSubrange((bytes.count - 128)..<(bytes.count - 125), with: "TAG".utf8)
+        try bytes.write(to: source)
+        let audio = try NativeAudio.payloadHash(url: source)
+        let range = try XCTUnwrap(NativeAudio.payloadRanges(url: source).last)
+        XCTAssertEqual(range.offset + range.length, UInt64(bytes.count))
+        let codec = NativeMetadataCodec()
+        try codec.write(AudioTags(title: "Inside PCM"), to: source)
+        XCTAssertEqual(try codec.read(from: source).tags.title, "Inside PCM")
+        XCTAssertEqual(try NativeAudio.payloadHash(url: source), audio)
+    }
+
     func testTrackTitleSaveAndUndoForAPE() async throws {
         let source = try ProcessInfo.processInfo.environment["MUSTAG_APE_SAVE_SAMPLE"]
             .map { URL(fileURLWithPath: $0) } ?? sample("ape")

@@ -13,17 +13,25 @@ struct AudioContainer {
         guard wave ? (header.starts(with: "RIFF".utf8) || rf64) && header.matches("WAVE", at: 8)
                    : header.starts(with: "FORM".utf8) && (header.matches("AIFF", at: 8) || header.matches("AIFC", at: 8))
         else { throw invalid() }
-        guard header.number(4, 4, little: wave) == (rf64 ? UInt64(UInt32.max) : size - 8) else { throw invalid() }
+        let declaredSize = header.number(4, 4, little: wave)
+        let containerEnd = rf64 ? size : declaredSize + 8
+        if rf64 {
+            guard declaredSize == UInt32.max else { throw invalid() }
+        } else if containerEnd != size {
+            // Some WAV writers append one ID3v1 tag outside RIFF. Never count it as chunk data or padding.
+            guard wave, containerEnd >= 12, containerEnd + 128 == size,
+                  try read(containerEnd, 3).starts(with: "TAG".utf8) else { throw invalid() }
+        }
         var audioLength: UInt64?
         var formatFound = false
         var id3Found = false
         var ranges: [AudioPayloadRange] = []
         var offset: UInt64 = 12
         var chunks = 0
-        while offset < size {
+        while offset < containerEnd {
             try Task.checkCancellation()
             chunks += 1
-            guard chunks <= 131_072 else { throw invalid() }
+            guard chunks <= 131_072, containerEnd - offset >= 8 else { throw invalid() }
             let chunk = try read(offset, 8)
             var length = chunk.number(4, 4, little: wave)
             offset += 8
@@ -38,7 +46,7 @@ struct AudioContainer {
                 guard let audioLength else { throw invalid() }
                 length = audioLength
             }
-            guard length <= size - offset, length + length % 2 <= size - offset else { throw invalid() }
+            guard length <= containerEnd - offset, length + length % 2 <= containerEnd - offset else { throw invalid() }
             if chunk.starts(with: (wave ? "fmt " : "COMM").utf8) {
                 let minimum = wave ? 16 : (header.matches("AIFC", at: 8) ? 22 : 18)
                 guard !formatFound, length >= minimum else { throw invalid() }

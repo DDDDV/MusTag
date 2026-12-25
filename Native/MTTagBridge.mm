@@ -1,6 +1,7 @@
 #import "MTTagBridge.h"
 #import <ImageIO/ImageIO.h>
 #include "fileref.h"
+#include "tfilestream.h"
 #include "tpropertymap.h"
 #include "mpegfile.h"
 #include "mpegheader.h"
@@ -29,6 +30,7 @@
 #include "xiphcomment.h"
 #include <algorithm>
 #include <array>
+#include <memory>
 #include <vector>
 
 static void MTError(NSError **error, NSString *english, NSString *chinese) {
@@ -411,17 +413,68 @@ private:
     mutable TagLib::String originalYear;
 };
 
-// Use the same parser for validation and writing. Both callers construct the
-// factory first so it remains alive until after the owning FileRef is destroyed.
-static TagLib::FileRef MTOpenForEdit(NSURL *url, MTDateFrameFactory &factory) {
+// TagLib scans to EOF and can mistake "TAG" plus a printable title byte for a
+// chunk ID. Limit parsing to the validated RIFF extent. FileStream's inserts
+// and removals still shift the entire physical file, including the trailer.
+class MTWAVStream final : public TagLib::FileStream {
+public:
+    MTWAVStream(const char *path, bool readOnly) : FileStream(path, readOnly) {
+        if(!isOpen()) return;
+        const auto header = FileStream::readBlock(12);
+        if(header.size() == 12 && header.startsWith("RIFF") && header.mid(8, 4) == "WAVE") {
+            const auto end = static_cast<TagLib::offset_t>(header.toUInt(4, false)) + 8;
+            if(end >= 12 && end + 128 == FileStream::length()) {
+                seek(end);
+                if(FileStream::readBlock(3) == "TAG") trailerSize = 128;
+            }
+        }
+        seek(0);
+    }
+
+    TagLib::offset_t length() override {
+        return FileStream::length() - trailerSize;
+    }
+
+    TagLib::ByteVector readBlock(size_t count) override {
+        if(trailerSize) {
+            const auto position = tell();
+            const auto end = length();
+            if(position < 0 || position >= end) return {};
+            count = std::min(count, static_cast<size_t>(end - position));
+        }
+        return FileStream::readBlock(count);
+    }
+
+private:
+    TagLib::offset_t trailerSize = 0;
+};
+
+// The WAV parser borrows its stream. Destroy the FileRef before the stream.
+struct MTTagFile {
+    std::unique_ptr<MTWAVStream> wavStream;
+    TagLib::FileRef ref;
+
+    explicit MTTagFile(NSURL *url, MTDateFrameFactory *factory = nullptr) : ref(open(url, factory)) {}
+
+private:
+    TagLib::FileRef open(NSURL *url, MTDateFrameFactory *factory);
+};
+
+TagLib::FileRef MTTagFile::open(NSURL *url, MTDateFrameFactory *factory) {
     auto path = url.fileSystemRepresentation;
     NSString *ext = url.pathExtension.lowercaseString;
+    if([ext isEqual:@"wav"]) {
+        const bool reading = !factory;
+        wavStream = std::make_unique<MTWAVStream>(path, reading);
+        return TagLib::FileRef(new TagLib::RIFF::WAV::File(wavStream.get(), reading,
+                                   TagLib::AudioProperties::Accurate, factory));
+    }
+    if(!factory) return TagLib::FileRef(path, true, TagLib::AudioProperties::Accurate);
     auto style = TagLib::AudioProperties::Average;
-    if([ext isEqual:@"mp3"]) return TagLib::FileRef(new TagLib::MPEG::File(path, false, style, &factory));
-    if([ext isEqual:@"wav"]) return TagLib::FileRef(new TagLib::RIFF::WAV::File(path, false, style, &factory));
+    if([ext isEqual:@"mp3"]) return TagLib::FileRef(new TagLib::MPEG::File(path, false, style, factory));
     if([ext isEqual:@"aiff"] || [ext isEqual:@"aif"] || [ext isEqual:@"aifc"])
-        return TagLib::FileRef(new TagLib::RIFF::AIFF::File(path, false, style, &factory));
-    if([ext isEqual:@"dsf"]) return TagLib::FileRef(new TagLib::DSF::File(path, false, style, &factory));
+        return TagLib::FileRef(new TagLib::RIFF::AIFF::File(path, false, style, factory));
+    if([ext isEqual:@"dsf"]) return TagLib::FileRef(new TagLib::DSF::File(path, false, style, factory));
     return TagLib::FileRef(path, true);
 }
 
@@ -494,7 +547,8 @@ static bool MTPreserveID3v1Year(TagLib::File *file, const TagLib::ID3v1::Tag *ta
 @implementation MTTagBridge
 + (NSDictionary<NSString *,id> *)readURL:(NSURL *)url error:(NSError **)error {
     try {
-        TagLib::FileRef file(url.fileSystemRepresentation, true, TagLib::AudioProperties::Accurate);
+        MTTagFile input(url);
+        auto &file = input.ref;
         if(file.isNull() || !file.file()->isValid()) { MTError(error, @"Unable to read this audio file.", @"无法读取此音频文件。"); return nil; }
         auto properties = MTProperties(file.file());
         NSMutableDictionary *tags = [NSMutableDictionary dictionary];
@@ -514,7 +568,8 @@ static bool MTPreserveID3v1Year(TagLib::File *file, const TagLib::ID3v1::Tag *ta
 + (BOOL)writeTags:(NSDictionary<NSString *,NSString *> *)tags toURL:(NSURL *)url error:(NSError **)error {
     try {
         MTDateFrameFactory factory;
-        auto file = MTOpenForEdit(url, factory);
+        MTTagFile input(url, &factory);
+        auto &file = input.ref;
         if(!MTCanEdit(file, factory, error)) return NO;
         auto properties = MTProperties(file.file());
         auto *mpeg = dynamic_cast<TagLib::MPEG::File *>(file.file());
@@ -593,7 +648,8 @@ static bool MTPreserveID3v1Year(TagLib::File *file, const TagLib::ID3v1::Tag *ta
     }
     try {
         MTDateFrameFactory factory;
-        auto file = MTOpenForEdit(url, factory);
+        MTTagFile input(url, &factory);
+        auto &file = input.ref;
         if(!MTCanEdit(file, factory, error)) return NO;
         TagLib::ByteVector bytes(static_cast<const char *>(data.bytes), static_cast<unsigned int>(data.length));
         if(auto *tag = MTID3(file.file(), true)) {
@@ -667,7 +723,8 @@ static bool MTPreserveID3v1Year(TagLib::File *file, const TagLib::ID3v1::Tag *ta
     bool hasSynced = hasLyrics && syncedLines != nil && syncedLines.count > 0;
     try {
         MTDateFrameFactory factory;
-        auto file = MTOpenForEdit(url, factory);
+        MTTagFile input(url, &factory);
+        auto &file = input.ref;
         if(!MTCanEdit(file, factory, error)) return NO;
         auto *mpeg = dynamic_cast<TagLib::MPEG::File *>(file.file());
         auto *id3v1 = (mpeg && mpeg->hasID3v1Tag()) ? mpeg->ID3v1Tag() : nullptr;
