@@ -669,7 +669,7 @@ private struct ReviewTrackRows: View {
                 Button(action: toggleSelection) {
                     Image(systemName: selected ? "checkmark.circle" : "circle")
                         .font(.system(size: typeSize.isAccessibilitySize ? 22 : 17))
-                        .foregroundStyle(selected ? .secondary : .tertiary)
+                        .foregroundStyle(Color(uiColor: selected ? .systemGreen : .tertiaryLabel))
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }

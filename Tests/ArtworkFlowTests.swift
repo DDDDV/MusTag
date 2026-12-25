@@ -319,7 +319,7 @@ final class BatchMatchingFlowTests: XCTestCase {
         previousDraft.title = "My unsaved edit"
         context.model.updateDraft(previousDraft, for: low.id)
 
-        context.model.identify([boundary.id, low.id, missing.id], automaticallyApply: true)
+        context.model.identify([boundary.id, low.id, missing.id], automaticallyApply: true, respectScrapeScope: true)
         try await waitUntilIdle(context.model)
 
         let matched = try XCTUnwrap(context.model.document(boundary.id))
@@ -341,7 +341,12 @@ final class BatchMatchingFlowTests: XCTestCase {
         XCTAssertEqual(context.model.document(missing.id)?.effectiveScrapeStatus, .failed)
         XCTAssertEqual(context.model.document(unselected.id)?.effectiveScrapeStatus, .pending)
         XCTAssertEqual(context.model.completedCount, 3)
-        XCTAssertNotNil(context.model.notice)
+        XCTAssertNil(context.model.notice)
+        let batch = try XCTUnwrap(context.model.matchBatch)
+        XCTAssertEqual(batch.matched, 1)
+        XCTAssertEqual(batch.issues[.chooseVersion], [low.id])
+        XCTAssertEqual(batch.issues[.noMatch], [missing.id])
+        XCTAssertEqual(batch.changedIDs, [boundary.id], "Unrelated manual drafts must stay out of the batch preview")
         let persisted = try await context.store.loadLibrary()
         XCTAssertEqual(persisted.documents.first { $0.id == boundary.id }?.draft, matched.draft)
         let reopened = AppModel(fileStore: context.store)
@@ -350,6 +355,12 @@ final class BatchMatchingFlowTests: XCTestCase {
                        "AcoustID matches must stay grouped after restart without a Shazam attribution")
         XCTAssertEqual(reopened.document(low.id)?.isScraped, false)
         XCTAssertEqual(reopened.document(missing.id)?.effectiveScrapeStatus, .failed)
+        let chosen = try XCTUnwrap(context.model.candidates[low.id]?.first)
+        context.model.useCandidate(chosen, for: low.id)
+        try await waitUntilIdle(context.model)
+        XCTAssertEqual(batch.pending, 1)
+        XCTAssertEqual(batch.matched, 2)
+        XCTAssertEqual(batch.changedIDs, [boundary.id, low.id])
         try await assertSourcesUnchanged(context)
     }
 

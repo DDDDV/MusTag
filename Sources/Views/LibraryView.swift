@@ -26,7 +26,14 @@ private struct LibraryContentsView: View {
     @State private var selected: Set<UUID> = []
     @State private var selectedFolders: Set<String> = []
     @State private var review: ReviewRequest?
+    @State private var showsMatchIssues = false
+    @State private var expandsPending = false
     @State private var removalIDs: Set<UUID>?
+
+    private var matchBatch: MatchBatch? {
+        guard let batch = model.matchBatch, batch.folderID == folder?.id else { return nil }
+        return batch
+    }
 
     // The home page acts on the whole library; a folder acts only on its own files.
     private var scopeDocuments: [AudioDocument] {
@@ -104,38 +111,51 @@ private struct LibraryContentsView: View {
             if isEmpty {
                 emptyState
             } else {
-                let hasAudioSections = model.startupDirectory == nil && (!group.pending.isEmpty || !group.completed.isEmpty)
-                List {
-                    if folder == nil, !model.folders.isEmpty {
-                        Section {
-                            ForEach(model.folders) { folder in
-                                folderRow(folder)
-                            }
-                        } header: {
-                            Text(L10n.text("Folders", "文件夹"))
-                        } footer: {
-                            if showsRecognitionHint && !hasAudioSections {
-                                recognitionFooter
+                ScrollViewReader { proxy in
+                    let hasAudioSections = model.startupDirectory == nil && (!group.pending.isEmpty || !group.completed.isEmpty)
+                    List {
+                        if let batch = matchBatch {
+                            Section {
+                                MatchBatchCard(batch: batch, showIssues: { showsMatchIssues = true }) { ids in
+                                    review = ReviewRequest(ids: ids)
+                                }
+                                .id("matchBatchCard")
                             }
                         }
-                    }
-                    if let directory = model.startupDirectory {
-                        if folder != nil || directory.standalone.files > 0 {
+                        if folder == nil, !model.folders.isEmpty {
                             Section {
-                                ProgressView(L10n.text("Loading tracks…", "正在读取曲目…"))
-                                    .accessibilityIdentifier("folderDetailsLoading")
+                                ForEach(model.folders) { folder in
+                                    folderRow(folder)
+                                }
                             } header: {
-                                if folder == nil {
-                                    let count = directory.standalone.files
-                                    Text(L10n.text("Individual files · \(count)", "独立文件 · \(count)"))
+                                Text(L10n.text("Folders", "文件夹"))
+                            } footer: {
+                                if showsRecognitionHint && !hasAudioSections {
+                                    recognitionFooter
                                 }
                             }
                         }
-                    } else {
-                        groupedAudioSections
+                        if let directory = model.startupDirectory {
+                            if folder != nil || directory.standalone.files > 0 {
+                                Section {
+                                    ProgressView(L10n.text("Loading tracks…", "正在读取曲目…"))
+                                        .accessibilityIdentifier("folderDetailsLoading")
+                                } header: {
+                                    if folder == nil {
+                                        let count = directory.standalone.files
+                                        Text(L10n.text("Individual files · \(count)", "独立文件 · \(count)"))
+                                    }
+                                }
+                            }
+                        } else {
+                            groupedAudioSections(proxy)
+                        }
+                    }
+                    .listStyle(.insetGrouped)
+                    .onChange(of: matchBatch?.runID) { _, run in
+                        if run != nil { proxy.scrollTo("matchBatchCard", anchor: .top) }
                     }
                 }
-                .listStyle(.insetGrouped)
             }
         }
         .navigationTitle(navigationTitleText)
@@ -205,6 +225,7 @@ private struct LibraryContentsView: View {
             selectedFolders.formIntersection(ids)
             if ids.isEmpty && scopeIDs.isEmpty { selecting = false }
         }
+        .navigationDestination(isPresented: $showsMatchIssues) { MatchIssuesView() }
         .sheet(item: $review) { request in ReviewSheet(documentIDs: request.ids) }
         .sheet(isPresented: $model.isShowingImportSources) { ConnectionsView(isImportSheet: true) }
         .alert(
@@ -231,40 +252,76 @@ private struct LibraryContentsView: View {
     }
 
     @ViewBuilder
-    private var groupedAudioSections: some View {
+    private func groupedAudioSections(_ proxy: ScrollViewProxy) -> some View {
         let pending = group.pending
         let completed = group.completed
-        if !pending.isEmpty {
-            audioSection(pending, isCompleted: false, showsFooter: showsRecognitionHint && completed.isEmpty)
-        }
+        let canCollapse = !completed.isEmpty && !selecting
+        let matching = model.matchBatch?.isRunning == true
+        let pendingLabel = matching ? L10n.text("Tracks", "曲目") : L10n.text("To improve", "待完善")
         if !completed.isEmpty {
-            audioSection(completed, isCompleted: true, showsFooter: showsRecognitionHint)
+            Section {
+                ForEach(completed) { document in audioRow(document) }
+            } header: {
+                HStack {
+                    Label {
+                        Text(L10n.text("Matched or complete", "已匹配或标签完整") + " · \(completed.count)")
+                    } icon: {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).accessibilityHidden(true)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("scrapedSectionHeader")
+                    if !pending.isEmpty && !selecting {
+                        Spacer()
+                        Button {
+                            expandsPending = true
+                            proxy.scrollTo("pendingSection", anchor: .top)
+                        } label: {
+                            Label(pendingLabel + " \(pending.count)", systemImage: "arrow.down")
+                                .font(.footnote)
+                                .foregroundStyle(.indigo)
+                                .frame(minHeight: 44)
+                        }
+                        .accessibilityIdentifier("showPendingTracks")
+                    }
+                }
+                .font(.subheadline.weight(.semibold))
+                .textCase(nil)
+            } footer: {
+                if showsRecognitionHint && pending.isEmpty { recognitionFooter }
+            }
         }
-    }
-
-    private func audioSection(_ documents: [AudioDocument], isCompleted: Bool, showsFooter: Bool) -> some View {
-        Section {
-            ForEach(documents) { document in
-                audioRow(document)
+        if !pending.isEmpty {
+            Section {
+                if !canCollapse || expandsPending {
+                    ForEach(pending) { document in audioRow(document) }
+                }
+            } header: {
+                let title = pendingLabel + " · \(pending.count)"
+                Group {
+                    if canCollapse {
+                        Button {
+                            expandsPending.toggle()
+                        } label: {
+                            HStack {
+                                Text(title)
+                                Spacer()
+                                Image(systemName: expandsPending ? "chevron.up" : "chevron.down")
+                            }
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                        }
+                        .accessibilityValue(expandsPending ? L10n.text("Expanded", "已展开") : L10n.text("Collapsed", "已折叠"))
+                    } else {
+                        Text(title)
+                    }
+                }
+                .font(.subheadline.weight(.semibold))
+                .textCase(nil)
+                .accessibilityIdentifier("pendingScrapeSectionHeader")
+            } footer: {
+                if showsRecognitionHint { recognitionFooter }
             }
-        } header: {
-            HStack(spacing: 6) {
-                Image(systemName: isCompleted ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-                    .foregroundStyle(isCompleted ? Color.green : .orange)
-                    .accessibilityHidden(true)
-                Text(isCompleted
-                     ? L10n.text("Complete tags / scraped", "标签完整 / 已刮削")
-                     : L10n.text("Not scraped / failed", "未刮削 / 刮削失败"))
-                Text("· \(documents.count)")
-            }
-            .font(.subheadline.weight(.semibold))
-            .textCase(nil)
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier(isCompleted ? "scrapedSectionHeader" : "pendingScrapeSectionHeader")
-        } footer: {
-            if showsFooter {
-                recognitionFooter
-            }
+            .id("pendingSection")
         }
     }
 
@@ -433,6 +490,8 @@ private struct LibraryContentsView: View {
 
     @ViewBuilder
     private func audioRow(_ document: AudioDocument) -> some View {
+        let row = AudioRow(document: document, candidateCount: model.candidates[document.id]?.count,
+                           issue: model.matchBatch?.issue(for: document.id))
         if selecting {
             Button {
                 if selected.contains(document.id) { selected.remove(document.id) }
@@ -442,7 +501,7 @@ private struct LibraryContentsView: View {
                     Image(systemName: selected.contains(document.id) ? "checkmark.circle.fill" : "circle")
                         .font(.title3)
                         .foregroundStyle(selected.contains(document.id) ? Color.accentColor : .secondary)
-                    AudioRow(document: document, candidateCount: model.candidates[document.id]?.count ?? 0)
+                    row
                 }
                 .contentShape(Rectangle())
             }
@@ -452,7 +511,7 @@ private struct LibraryContentsView: View {
             .accessibilityIdentifier("audioRow_\(document.fileName)")
         } else {
             NavigationLink(value: document.id) {
-                AudioRow(document: document, candidateCount: model.candidates[document.id]?.count ?? 0)
+                row
             }
             .accessibilityIdentifier("audioRow_\(document.fileName)")
             .swipeActions(allowsFullSwipe: false) {
@@ -515,6 +574,10 @@ private struct LibraryContentsView: View {
         .padding(.horizontal, 16)
         .padding(.top, 6)
         .padding(.bottom, selecting ? 10 : 8)
+    }
+
+    private func match(_ targets: Set<UUID>) {
+        model.identify(targets, automaticallyApply: true, respectScrapeScope: true, folderID: folder?.id)
     }
 
     private func selectionActionBar(targets: Set<UUID>, changed: [UUID]) -> some View {
@@ -662,7 +725,7 @@ private struct LibraryContentsView: View {
         let enabled = !targets.isEmpty
         if compact {
             Button {
-                model.identify(targets, automaticallyApply: true, respectScrapeScope: true)
+                match(targets)
             } label: {
                 Image(systemName: "waveform")
                     .font(.system(size: 18, weight: .semibold))
@@ -677,7 +740,7 @@ private struct LibraryContentsView: View {
             .accessibilityIdentifier("identifyButton")
         } else {
             Button {
-                model.identify(targets, automaticallyApply: true, respectScrapeScope: true)
+                match(targets)
             } label: {
                 Label(
                     enabled
@@ -748,7 +811,7 @@ private struct LibraryContentsView: View {
                         browsingIdentifyPill(targets: targets, prominent: true, fullWidth: false)
                     } else {
                         Button {
-                            model.identify(targets, automaticallyApply: true, respectScrapeScope: true)
+                            match(targets)
                         } label: {
                             Image(systemName: "waveform")
                                 .font(.system(size: 14, weight: .semibold))
@@ -830,7 +893,7 @@ private struct LibraryContentsView: View {
 
     private func browsingIdentifyPill(targets: Set<UUID>, prominent: Bool, fullWidth: Bool) -> some View {
         Button {
-            model.identify(targets, automaticallyApply: true, respectScrapeScope: true)
+            match(targets)
         } label: {
             Label(L10n.text("Auto-match", "自动匹配"), systemImage: "waveform")
                 .font(.subheadline.weight(.semibold))
@@ -846,7 +909,7 @@ private struct LibraryContentsView: View {
         .disabled(targets.isEmpty)
         .contextMenu {
             Button {
-                model.identify(targets, automaticallyApply: true, respectScrapeScope: true)
+                match(targets)
             } label: {
                 Label(L10n.text("Auto-match tags & lyrics", "自动匹配标签与歌词"), systemImage: "waveform")
             }
@@ -1004,7 +1067,8 @@ extension View {
 
 private struct AudioRow: View {
     let document: AudioDocument
-    let candidateCount: Int
+    let candidateCount: Int?
+    let issue: MatchBatch.Issue?
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -1029,15 +1093,16 @@ private struct AudioRow: View {
                     LyricsStatusBadge(document: document)
                 }
                 if let error = document.error {
-                    Label(error, systemImage: "exclamationmark.circle")
+                    let failed = issue == .failed || (issue == nil && candidateCount == nil && !document.isScraped)
+                    Label(issue?.title ?? error, systemImage: failed ? "exclamationmark.circle" : "info.circle")
                         .font(.caption)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(failed ? Color.red : .secondary)
                         .lineLimit(2)
                 } else if document.hasChanges {
                     Text(L10n.text("Changes to review", "有待确认的修改"))
                         .font(.caption)
                         .foregroundStyle(.indigo)
-                } else if candidateCount > 1 {
+                } else if let candidateCount, candidateCount > 1 {
                     Text(L10n.text("\(candidateCount) matches · choose a release", "\(candidateCount) 个匹配 · 请选择版本"))
                         .font(.caption)
                         .foregroundStyle(.indigo)

@@ -536,14 +536,14 @@ struct LibraryGroups {
     var folderIDs: Set<String> = []
     var nameCounts: [String: Int] = [:]
 
-    init(_ library: AudioLibrary) {
+    init(_ library: AudioLibrary, frozenCompletedIDs: Set<UUID>? = nil) {
         for folder in library.folders {
             folderIDs.insert(folder.id)
             nameCounts[folder.name, default: 0] += 1
         }
         for document in library.documents {
             let changed = document.hasChanges
-            let complete = document.isScrapedOrComplete
+            let complete = frozenCompletedIDs?.contains(document.id) ?? document.isScrapedOrComplete
             ids.insert(document.id)
             if changed { changedIDs.append(document.id) }
             if let folders = document.importFolderIDs, !folders.isEmpty {

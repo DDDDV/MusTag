@@ -499,8 +499,12 @@ final class LRCLIBLyricsTests: XCTestCase {
         XCTAssertFalse(model.isWorking, "Already-synced track should be skipped immediately under missingOnly")
 
         // 4. Shazam auto-match on songB triggers linked LRCLIB fetch automatically!
-        model.identify([docB.id], automaticallyApply: true)
+        model.identify([docB.id], automaticallyApply: true, respectScrapeScope: true)
         try await waitUntilIdle(model)
+        XCTAssertEqual(model.matchBatch?.addedLyrics, 1)
+        XCTAssertEqual(model.matchBatch?.recent.first?.addedLyrics, true)
+        XCTAssertEqual(model.matchBatch?.addedCovers, 0)
+        XCTAssertEqual(model.matchBatch?.changedIDs, [docB.id])
         let updatedB = try XCTUnwrap(model.document(docB.id))
         XCTAssertEqual(updatedB.draft.title, "Matched Song")
         XCTAssertEqual(updatedB.draftLyrics?.kind, .synced)

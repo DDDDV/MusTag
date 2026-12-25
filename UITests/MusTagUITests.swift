@@ -336,7 +336,67 @@ final class MusTagUITests: XCTestCase {
         XCTAssertTrue(app.buttons["audioRow_UI Test.m4a"].exists)
     }
 
-    func testScrapedMusicMovesBelowPendingMusicAndKeepsSelectionAfterRelaunch() {
+    private func checkMatchCard(_ matched: Int? = 1, skipped: Int = 0, dismiss: Bool = true,
+                                file: StaticString = #filePath, line: UInt = #line) {
+        let close = app.buttons["dismissMatchBatch"]
+        XCTAssertTrue(close.waitForExistence(timeout: 15), file: file, line: line)
+        XCTAssertFalse(app.alerts.firstMatch.exists, file: file, line: line)
+        if let matched {
+            let headline = app.descendants(matching: .any)["matchBatchHeadline"].firstMatch
+            XCTAssertTrue(headline.label.contains("\(matched) matched"), headline.label, file: file, line: line)
+            if skipped > 0 {
+                XCTAssertTrue(app.staticTexts["matchBatchNotes"].label.contains("Skipped (complete tags): \(skipped)"),
+                              file: file, line: line)
+            }
+        }
+        if dismiss { close.tap() }
+    }
+
+    func testLiveMatchCardUpdatesAndOpensOnlyThisBatch() {
+        app.launchArguments = ["--ui-testing", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN",
+                               "--ui-testing-shazam", "--ui-testing-live-match", "--ui-testing-lrclib"]
+        launchWithFolders()
+        let folder = app.buttons["folderRow_Music Folder"]
+        XCTAssertTrue(folder.waitForExistence(timeout: 15))
+        folder.tap()
+        app.buttons["identifyButton"].tap()
+        let gains = app.staticTexts["matchBatchGains"]
+        XCTAssertTrue(gains.waitForExistence(timeout: 8))
+        XCTAssertTrue(gains.label.contains("1 首新增封面"))
+        XCTAssertTrue(gains.label.contains("1 首补全歌词"))
+        XCTAssertEqual(app.staticTexts["matchBatchStatus"].label, "正在匹配 · 1/2")
+        XCTAssertFalse(app.buttons["matchBatchReview"].exists)
+        XCTAssertTrue(app.buttons["activeTaskStopButton"].exists)
+        capture("live-match-progress")
+        checkMatchCard(nil, dismiss: false)
+        XCTAssertEqual(app.descendants(matching: .any)["matchBatchHeadline"].firstMatch.label, "已匹配 1 首")
+        XCTAssertEqual(app.staticTexts["matchBatchStatus"].label, "本次处理 2 首")
+        capture("live-match-complete")
+        app.buttons["matchBatchIssues"].tap()
+        XCTAssertTrue(app.buttons["retryFailedMatches"].waitForExistence(timeout: 5))
+        let failed = app.buttons["matchIssue_Nested Track.m4a"]
+        XCTAssertTrue(failed.exists)
+        capture("live-match-issues")
+        failed.tap()
+        XCTAssertTrue(app.buttons["trackIdentifyButton"].waitForExistence(timeout: 5))
+        app.navigationBars.firstMatch.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.buttons["retryFailedMatches"].waitForExistence(timeout: 5))
+        app.buttons["retryFailedMatches"].tap()
+        let stop = app.buttons["activeTaskStopButton"]
+        XCTAssertTrue(stop.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["matchBatchStatus"].label, "正在重试 · 0/1")
+        stop.tap()
+        checkMatchCard(nil, dismiss: false)
+        XCTAssertTrue(app.buttons["matchBatchIssues"].exists)
+        app.buttons["matchBatchReview"].tap()
+        XCTAssertTrue(app.buttons["confirmSaveButton"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Shazam matched title"].exists)
+        app.buttons["取消"].tap()
+        app.buttons["dismissMatchBatch"].tap()
+        XCTAssertTrue(app.buttons["reviewButton"].exists)
+    }
+
+    func testScrapedMusicMovesAbovePendingMusicAndKeepsSelectionAfterRelaunch() {
         app.launchEnvironment["MUSTAG_UI_TEST_LIBRARY_ID"] = UUID().uuidString
         app.launchArguments.append("--ui-testing-shazam")
         launchWithFolders()
@@ -354,15 +414,14 @@ final class MusTagUITests: XCTestCase {
         scrapedTrack.tap()
         assertSelectionTitle("1 selected")
         app.buttons["identifyButton"].tap()
+        checkMatchCard()
         let notice = app.alerts["Notice"]
-        XCTAssertTrue(notice.waitForExistence(timeout: 15))
-        notice.buttons["OK"].tap()
 
         XCTAssertTrue(scrapedHeader.waitForExistence(timeout: 5))
         XCTAssertTrue(pendingHeader.exists)
-        XCTAssertLessThan(pendingHeader.frame.minY, pendingTrack.frame.minY)
-        XCTAssertLessThan(pendingTrack.frame.minY, scrapedHeader.frame.minY)
         XCTAssertLessThan(scrapedHeader.frame.minY, scrapedTrack.frame.minY)
+        XCTAssertLessThan(scrapedTrack.frame.minY, pendingHeader.frame.minY)
+        XCTAssertLessThan(pendingHeader.frame.minY, pendingTrack.frame.minY)
         XCTAssertTrue(scrapedTrack.isSelected, "Moving between groups must keep the selected file")
         assertSelectionTitle("1 selected")
         XCTAssertEqual(app.buttons["reviewButton"].label, "Review 1")
@@ -384,15 +443,14 @@ final class MusTagUITests: XCTestCase {
         folder.tap()
         XCTAssertTrue(scrapedHeader.waitForExistence(timeout: 5))
         XCTAssertTrue(pendingHeader.exists)
-        XCTAssertLessThan(pendingTrack.frame.minY, scrapedTrack.frame.minY)
+        XCTAssertFalse(pendingTrack.exists)
+        app.buttons["showPendingTracks"].tap()
+        XCTAssertTrue(pendingTrack.waitForExistence(timeout: 5))
+        XCTAssertLessThan(scrapedTrack.frame.minY, pendingTrack.frame.minY)
         XCTAssertEqual(app.buttons["reviewButton"].label, "Review 1", "Grouping must not save the draft")
 
         app.buttons["identifyButton"].tap()
-        XCTAssertTrue(notice.waitForExistence(timeout: 15))
-        let summary = notice.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Added to drafts: 1")).firstMatch
-        XCTAssertTrue(summary.exists)
-        XCTAssertTrue(summary.label.contains("Skipped (complete tags): 1"))
-        notice.buttons["OK"].tap()
+        checkMatchCard(skipped: 1)
         XCTAssertFalse(pendingHeader.exists)
         XCTAssertEqual(app.buttons["reviewButton"].label, "Review 2")
         app.navigationBars["Music Folder"].buttons.element(boundBy: 0).tap()
@@ -420,9 +478,12 @@ final class MusTagUITests: XCTestCase {
             XCTAssertTrue(completeTrack.waitForExistence(timeout: 5))
             XCTAssertTrue(pendingHeader.exists)
             XCTAssertTrue(completedHeader.exists)
-            XCTAssertLessThan(pendingHeader.frame.minY, pendingTrack.frame.minY)
-            XCTAssertLessThan(pendingTrack.frame.minY, completedHeader.frame.minY)
+            XCTAssertFalse(pendingTrack.exists)
+            pendingHeader.tap()
+            XCTAssertTrue(pendingTrack.waitForExistence(timeout: 5))
             XCTAssertLessThan(completedHeader.frame.minY, completeTrack.frame.minY)
+            XCTAssertLessThan(completeTrack.frame.minY, pendingHeader.frame.minY)
+            XCTAssertLessThan(pendingHeader.frame.minY, pendingTrack.frame.minY)
             XCTAssertFalse(app.buttons["reviewButton"].exists, "Classification must not create tag edits")
             if pass == 0 {
                 capture("complete-imported-tags-and-pending-music-zh")
@@ -774,9 +835,7 @@ final class MusTagUITests: XCTestCase {
         let identify = app.buttons["identifyButton"]
         XCTAssertTrue(identify.waitForExistence(timeout: 15))
         identify.tap()
-        let alert = app.alerts.firstMatch
-        XCTAssertTrue(alert.waitForExistence(timeout: 15))
-        alert.buttons.firstMatch.tap()
+        checkMatchCard(nil)
         app.buttons["reviewButton"].tap()
         let info = app.buttons["reviewMoreOptionsButton"]
         XCTAssertTrue(info.waitForExistence(timeout: 5))
@@ -965,10 +1024,7 @@ final class MusTagUITests: XCTestCase {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap()
 
         app.buttons["identifyButton"].tap()
-        let notice = app.alerts.firstMatch
-        XCTAssertTrue(notice.waitForExistence(timeout: 15))
-        notice.buttons.firstMatch.tap()
-
+        checkMatchCard(nil)
         let review = app.buttons["reviewButton"]
         XCTAssertTrue(review.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["identifyButton"].exists)
@@ -1543,11 +1599,9 @@ final class MusTagUITests: XCTestCase {
         XCTAssertEqual(files.count, 3)
         capture("task-details-identifying")
         app.buttons["taskDetailsStopButton"].tap()
-        let notice = app.alerts["Notice"]
-        XCTAssertTrue(notice.waitForExistence(timeout: 8))
-        notice.buttons["OK"].tap()
-        XCTAssertFalse(capsule.exists)
+        XCTAssertTrue(capsule.waitForNonExistence(timeout: 8))
         app.tabBars.buttons["Home"].tap()
+        checkMatchCard(nil)
         XCTAssertTrue(identify.isHittable)
     }
 
@@ -1571,7 +1625,7 @@ final class MusTagUITests: XCTestCase {
         XCTAssertLessThanOrEqual(capsule.frame.maxX, stop.frame.minX + 1)
         capture("task-capsule-accessibility-light")
         stop.tap()
-        XCTAssertTrue(app.alerts["Notice"].waitForExistence(timeout: 8))
+        checkMatchCard(nil)
         XCTAssertFalse(capsule.exists)
     }
 
@@ -1589,10 +1643,7 @@ final class MusTagUITests: XCTestCase {
         app.tabBars.buttons["Home"].tap()
 
         app.buttons["identifyButton"].tap()
-        let notice = app.alerts["Notice"]
-        XCTAssertTrue(notice.waitForExistence(timeout: 15))
-        XCTAssertTrue(notice.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Added to drafts: 1")).firstMatch.exists)
-        notice.buttons["OK"].tap()
+        checkMatchCard()
         let review = app.buttons["reviewButton"]
         XCTAssertTrue(review.isEnabled)
         review.tap()
@@ -1680,10 +1731,7 @@ final class MusTagUITests: XCTestCase {
 
         app.tabBars.buttons["Home"].tap()
         app.buttons["identifyButton"].tap()
-        let notice = app.alerts["Notice"]
-        XCTAssertTrue(notice.waitForExistence(timeout: 15))
-        XCTAssertTrue(notice.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Needs manual selection: 0")).firstMatch.exists)
-        notice.buttons["OK"].tap()
+        checkMatchCard()
         audio.tap()
         XCTAssertEqual(app.buttons["trackIdentifyButton"].label, "Re-match")
         assertEditorTags([("title", "Shazam matched title"), ("album", "Test album"), ("year", ""), ("trackNumber", ""), ("discNumber", "")])
@@ -1723,12 +1771,8 @@ final class MusTagUITests: XCTestCase {
 
         // Under default missingOnly, complete Folder Track is skipped while incomplete Nested Track is matched.
         app.buttons["identifyButton"].tap()
+        checkMatchCard(skipped: 1)
         let notice = app.alerts["Notice"]
-        XCTAssertTrue(notice.waitForExistence(timeout: 15))
-        let firstSummary = notice.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Added to drafts: 1")).firstMatch
-        XCTAssertTrue(firstSummary.exists)
-        XCTAssertTrue(firstSummary.label.contains("Skipped (complete tags): 1"))
-        notice.buttons["OK"].tap()
         XCTAssertEqual(app.buttons["reviewButton"].label, "Review 1")
 
         // Now both tracks in Music Folder have complete metadata, so missingOnly skips both.
@@ -1776,11 +1820,7 @@ final class MusTagUITests: XCTestCase {
         folder.tap()
         XCTAssertTrue(completeTrack.waitForExistence(timeout: 5))
         app.buttons["identifyButton"].tap()
-        XCTAssertTrue(notice.waitForExistence(timeout: 15))
-        let allSummary = notice.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Added to drafts: 2")).firstMatch
-        XCTAssertTrue(allSummary.exists)
-        XCTAssertFalse(allSummary.label.contains("Skipped"))
-        notice.buttons["OK"].tap()
+        checkMatchCard(2)
         XCTAssertEqual(app.buttons["reviewButton"].label, "Review 2")
     }
 
@@ -1798,10 +1838,8 @@ final class MusTagUITests: XCTestCase {
         XCTAssertFalse(batchReview.exists)
         app.buttons["identifyButton"].tap()
 
+        checkMatchCard()
         let notice = app.alerts["Notice"]
-        XCTAssertTrue(notice.waitForExistence(timeout: 15))
-        XCTAssertTrue(notice.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Added to drafts: 1")).firstMatch.exists)
-        notice.buttons["OK"].tap()
         XCTAssertTrue(scrapedHeader.waitForExistence(timeout: 5))
         XCTAssertFalse(pendingHeader.exists)
         XCTAssertTrue(batchReview.isEnabled)
@@ -2366,10 +2404,7 @@ final class MusTagUITests: XCTestCase {
         let audio = app.buttons["audioRow_UI Test.m4a"]
         XCTAssertTrue(audio.waitForExistence(timeout: 10))
         app.buttons["identifyButton"].tap()
-        let notice = app.alerts["Notice"]
-        XCTAssertTrue(notice.waitForExistence(timeout: 15))
-        notice.buttons["OK"].tap()
-
+        checkMatchCard()
         audio.tap()
         XCTAssertTrue(app.navigationBars["Edit tags"].waitForExistence(timeout: 5))
         let lyricsStatus = app.descendants(matching: .any).matching(identifier: "trackLyricsStatus").firstMatch

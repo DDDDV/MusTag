@@ -47,6 +47,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var missingBackupAudioIDs: Set<UUID> = []
     @Published var deletionPlan: LocalDeletionPlan?
     @Published private(set) var saveSummary: SaveSummary?
+    @Published private(set) var matchBatch: MatchBatch?
+    private var frozenCompletedIDs: Set<UUID>?
     @Published private(set) var activeExportRequest: AudioExportRequest?
     @Published private(set) var exportFallback: AudioExportFallback?
     @Published var isShowingImportSources = false
@@ -131,7 +133,8 @@ final class AppModel: ObservableObject {
 
     var groups: LibraryGroups {
         if let cachedGroups { return cachedGroups }
-        let result = LibraryGroups(AudioLibrary(documents: documents, folders: folders))
+        let result = LibraryGroups(AudioLibrary(documents: documents, folders: folders),
+                                   frozenCompletedIDs: frozenCompletedIDs)
         cachedGroups = result
         return result
     }
@@ -217,7 +220,12 @@ final class AppModel: ObservableObject {
             let session = CoverArtUITestSupport.session()
             let hasAlbumConflict = ProcessInfo.processInfo.arguments.contains("--ui-testing-shazam-album-conflict")
             self.recognition = MusicRecognitionService(session: session,
-                shazamProvider: { _ in
+                shazamProvider: { url in
+                    if ProcessInfo.processInfo.arguments.contains("--ui-testing-live-match"),
+                       url.lastPathComponent == "Nested Track.m4a" {
+                        try await Task.sleep(for: .seconds(5))
+                        throw URLError(.timedOut)
+                    }
                     if ProcessInfo.processInfo.arguments.contains("--ui-testing-pending-match") {
                         try await Task.sleep(for: .seconds(90))
                     }
@@ -644,6 +652,7 @@ final class AppModel: ObservableObject {
     }
 
     private func applyDeletedLibrary(_ library: AudioLibrary) {
+        dismissMatchBatch()
         documents = library.documents
         folders = library.folders
         let retained = Set(documents.map(\.id))
@@ -658,6 +667,7 @@ final class AppModel: ObservableObject {
     func updateDraft(_ tags: AudioTags, for id: UUID) {
         guard !isWorking, let index = documents.firstIndex(where: { $0.id == id }) else { return }
         documents[index].draft = tags
+        if !documents[index].hasChanges { finishBatchReview(for: id) }
         documents[index].error = nil
         appliedCandidates.removeValue(forKey: id)
         schedulePersistence()
@@ -674,10 +684,14 @@ final class AppModel: ObservableObject {
             defer { finish() }
             do {
                 notice = try await applyCandidate(candidate, to: document, policy: policy)
+                if let batch = matchBatch, batch.issue(for: id) != nil, let after = self.document(id) {
+                    batch.recordMatch(before: document, after: after, hasWarning: notice != nil)
+                }
                 completedCount = 1
             } catch is CancellationError { }
             catch {
                 setScrapeStatus(.failed, for: id)
+                if let batch = matchBatch, batch.issue(for: id) != nil { batch.record(.failed, id: id) }
                 setError(error.localizedDescription, for: id)
                 notice = error.localizedDescription
             }
@@ -821,6 +835,7 @@ final class AppModel: ObservableObject {
             documents[index].draftLyrics = documents[index].originalLyrics
             documents[index].draftShazamAttribution = documents[index].originalShazamAttribution
             documents[index].draftScrapeStatus = documents[index].effectiveOriginalScrapeStatus
+            finishBatchReview(for: id)
             documents[index].error = nil
             appliedCandidates.removeValue(forKey: id)
             lyricsCandidates.removeValue(forKey: id)
@@ -841,6 +856,7 @@ final class AppModel: ObservableObject {
         if !documents[index].hasChanges {
             documents[index].draftShazamAttribution = documents[index].originalShazamAttribution
             documents[index].draftScrapeStatus = documents[index].effectiveOriginalScrapeStatus
+            finishBatchReview(for: id)
         }
         schedulePersistence()
     }
@@ -851,6 +867,7 @@ final class AppModel: ObservableObject {
         if !documents[index].hasChanges {
             documents[index].draftShazamAttribution = documents[index].originalShazamAttribution
             documents[index].draftScrapeStatus = documents[index].effectiveOriginalScrapeStatus
+            finishBatchReview(for: id)
         }
         schedulePersistence()
     }
@@ -871,6 +888,7 @@ final class AppModel: ObservableObject {
         if !documents[index].hasChanges {
             documents[index].draftShazamAttribution = documents[index].originalShazamAttribution
             documents[index].draftScrapeStatus = documents[index].effectiveOriginalScrapeStatus
+            finishBatchReview(for: id)
         }
         schedulePersistence()
     }
@@ -899,6 +917,7 @@ final class AppModel: ObservableObject {
         if !documents[index].hasChanges {
             documents[index].draftShazamAttribution = documents[index].originalShazamAttribution
             documents[index].draftScrapeStatus = documents[index].effectiveOriginalScrapeStatus
+            finishBatchReview(for: id)
         }
         schedulePersistence()
     }
@@ -1162,6 +1181,7 @@ final class AppModel: ObservableObject {
 
     func remove(_ ids: Set<UUID>) {
         guard !isWorking else { return }
+        dismissMatchBatch()
         documents.removeAll { ids.contains($0.id) }
         ids.forEach {
             candidates.removeValue(forKey: $0)
@@ -1176,6 +1196,7 @@ final class AppModel: ObservableObject {
     func removeFolder(_ folder: AudioFolder) {
         guard !isWorking else { return }
         let removedIDs = Set(documents.filter { $0.importFolderIDs == [folder.id] }.map(\.id))
+        dismissMatchBatch()
         documents.removeAll { removedIDs.contains($0.id) }
         for index in documents.indices {
             documents[index].importFolderIDs?.remove(folder.id)
@@ -1260,7 +1281,29 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func identify(_ ids: Set<UUID>, automaticallyApply: Bool = false, respectScrapeScope: Bool = false) {
+    func dismissMatchBatch() {
+        guard let matchBatch, !matchBatch.isRunning else { return }
+        self.matchBatch = nil
+    }
+
+    private func finishBatchReview(for id: UUID) {
+        guard let batch = matchBatch, !batch.isRunning, batch.changedIDs.contains(id) else { return }
+        batch.finishReview(of: id)
+        if batch.changedIDs.isEmpty && batch.pending == 0 && batch.unprocessed == 0 {
+            dismissMatchBatch()
+        }
+    }
+
+    func retryFailedMatches() {
+        guard !isWorking, let batch = matchBatch, !batch.isRunning,
+              let failed = batch.issues[.failed] else { return }
+        let items = documents.filter { failed.contains($0.id) }
+        guard !items.isEmpty else { return }
+        startIdentification(items, automaticallyApply: true, batch: batch, retry: true)
+    }
+
+    func identify(_ ids: Set<UUID>, automaticallyApply: Bool = false, respectScrapeScope: Bool = false,
+                  folderID: String? = nil) {
         guard !isWorking else { return }
         let targets = documents.filter { ids.contains($0.id) }
         guard !targets.isEmpty else { return }
@@ -1270,6 +1313,7 @@ final class AppModel: ObservableObject {
         let skippedSummary = L10n.text("Skipped (complete tags): \(skipped)",
                                        "已跳过（标签已完整）：\(skipped)")
         guard !items.isEmpty else {
+            dismissMatchBatch()
             completedCount = 0
             totalCount = 0
             notice = skippedSummary + "\n" + L10n.text(
@@ -1277,45 +1321,60 @@ final class AppModel: ObservableObject {
                 "没有缺失标签或封面的歌曲。如需全部重新刮削，可在「设置」中调整刮削范围，或进入单曲详情页重新匹配。")
             return
         }
+        let batch = automaticallyApply && respectScrapeScope
+            ? MatchBatch(folderID: folderID, total: items.count, skipped: skipped) : nil
+        startIdentification(items, automaticallyApply: automaticallyApply, batch: batch)
+    }
+
+    private func startIdentification(_ items: [AudioDocument], automaticallyApply: Bool,
+                                     batch: MatchBatch?, retry: Bool = false) {
         guard recognitionProvider != .acoustID || hasAPIKey else {
             settingsNavigationPath = NavigationPath()
             selectedTab = .settings
             return
         }
         guard begin(.identifying, total: items.count) else { return }
+        if let batch {
+            if retry { batch.startRetry() }
+            // Refresh row contents as each result arrives, but defer moving rows
+            // between sections until this run has stopped or finished.
+            frozenCompletedIDs = Set(documents.lazy.filter(\.isScrapedOrComplete).map(\.id))
+            matchBatch = batch
+        }
         let key = apiKey
         let provider = recognitionProvider
         let policy = metadataApplicationPolicy
         runOperation { [self] in
             defer { finish() }
             var failures: [String] = []
-            var applied = 0
-            var pending = 0
-            var unmatched = 0
-            var detailWarnings = 0
+            let results = batch ?? MatchBatch(folderID: nil, total: items.count, skipped: 0)
             var stopped = false
             let concurrency = provider == .shazamKit ? Self.shazamRecognitionConcurrency : 1
-            await withTaskGroup(of: RecognitionOutcome.self) { group in
+            await withTaskGroup(of: (Int, RecognitionOutcome).self) { group in
                 var nextIndex = 0
-                for item in items.prefix(concurrency) {
-                    guard group.addTaskUnlessCancelled(operation: {
-                        await self.identifyItem(item, key: key, provider: provider, policy: policy, automaticallyApply: automaticallyApply)
-                    }) else { break }
+                let identify: @Sendable (Int) async -> (Int, RecognitionOutcome) = { index in
+                    let outcome = await self.identifyItem(items[index], key: key, provider: provider,
+                                                          policy: policy, automaticallyApply: automaticallyApply)
+                    return (index, outcome)
+                }
+                for index in items.indices.prefix(concurrency) {
+                    guard group.addTaskUnlessCancelled(operation: { await identify(index) }) else { break }
                     nextIndex += 1
                 }
-                while let outcome = await group.next() {
-                    switch outcome {
-                    case .applied(let hasWarning):
-                        applied += 1
-                        if hasWarning { detailWarnings += 1 }
-                    case .pending: pending += 1
-                    case .unmatched: unmatched += 1
-                    case .identified: break
-                    case .failed(let message): failures.append(message)
-                    case .cancelled:
+                while let (index, outcome) = await group.next() {
+                    let item = items[index]
+                    if case .cancelled = outcome {
                         stopped = true
                         group.cancelAll()
                         continue
+                    }
+                    record(outcome, for: item, in: results)
+                    if batch == nil {
+                        if case .failed(let message) = outcome { failures.append(message) }
+                        // The editor can resolve or reclassify a pending batch item.
+                        if let previous = matchBatch, previous.issue(for: item.id) != nil {
+                            record(outcome, for: item, in: previous)
+                        }
                     }
                     completedCount += 1
                     // Serialize snapshots as files finish, regardless of their input order.
@@ -1324,23 +1383,28 @@ final class AppModel: ObservableObject {
                         stopped = true
                         group.cancelAll()
                     } else if nextIndex < items.count {
-                        let item = items[nextIndex]
-                        if group.addTaskUnlessCancelled(operation: {
-                            await self.identifyItem(item, key: key, provider: provider, policy: policy, automaticallyApply: automaticallyApply)
-                        }) { nextIndex += 1 }
+                        let index = nextIndex
+                        if group.addTaskUnlessCancelled(operation: { await identify(index) }) { nextIndex += 1 }
                     }
                 }
             }
             // begin() cancels pending debounced edits; persist even if the first file was cancelled.
             await persistNow()
-            if automaticallyApply {
+            results.finish(stopped: Task.isCancelled || stopped)
+            if batch != nil {
+                frozenCompletedIDs = nil
+                cachedGroups = nil
+            } else if automaticallyApply {
+                let applied = results.matched
+                let pending = results.issues[.chooseVersion]?.count ?? 0
+                let unmatched = results.issues[.noMatch]?.count ?? 0
+                let detailWarnings = results.warnings
                 var lines = [
                     L10n.text("Added to drafts: \(applied)", "已填入草稿：\(applied)"),
                     L10n.text("Needs manual selection: \(pending)", "待手动确认：\(pending)"),
                     L10n.text("No match: \(unmatched)", "未找到匹配：\(unmatched)"),
                     L10n.text("Failed: \(failures.count)", "处理失败：\(failures.count)")
                 ]
-                if skipped > 0 { lines.append(skippedSummary) }
                 if detailWarnings > 0 {
                     lines.append(L10n.text("Metadata or cover notices: \(detailWarnings)", "补全或封面提示：\(detailWarnings)"))
                 }
@@ -1362,6 +1426,19 @@ final class AppModel: ObservableObject {
         case applied(hasWarning: Bool)
         case pending, unmatched, identified, cancelled
         case failed(String)
+    }
+
+    private func record(_ outcome: RecognitionOutcome, for item: AudioDocument, in batch: MatchBatch) {
+        switch outcome {
+        case .applied(let hasWarning):
+            if let after = document(item.id) {
+                batch.recordMatch(before: item, after: after, hasWarning: hasWarning)
+            }
+        case .pending: batch.record(.chooseVersion, id: item.id)
+        case .unmatched: batch.record(.noMatch, id: item.id)
+        case .failed: batch.record(.failed, id: item.id)
+        case .identified, .cancelled: break
+        }
     }
 
     /// Each worker owns one file; UI and draft mutations stay isolated to MainActor.
@@ -1479,6 +1556,7 @@ final class AppModel: ObservableObject {
                     localFilesRevision += 1
                     if let warning = saved.error { failures.append(item.fileName + ": " + warning) }
                     if let index = documents.firstIndex(where: { $0.id == item.id }) { documents[index] = saved }
+                    finishBatchReview(for: saved.id)
                     lyricsCandidates.removeValue(forKey: saved.id)
                     retainedLyricsOffers.removeValue(forKey: saved.id)
                     lyricsNotices.removeValue(forKey: saved.id)
@@ -1719,6 +1797,7 @@ final class AppModel: ObservableObject {
                 }
                 localFilesRevision += 1
                 if let warning = restored.error { notice = warning }
+                finishBatchReview(for: restored.id)
                 appliedCandidates.removeValue(forKey: restored.id)
                 candidates.removeValue(forKey: restored.id)
                 lyricsCandidates.removeValue(forKey: restored.id)

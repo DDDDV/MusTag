@@ -19,7 +19,12 @@ final class ShazamFlowTests: XCTestCase {
         let first = selected[0], failed = selected[1], third = selected[2]
         let fourth = selected[3], unmatched = selected[4], unselected = documents[5]
 
-        context.model.identify(Set(selected.map(\.id)), automaticallyApply: true)
+        context.model.identify(Set(selected.map(\.id)), automaticallyApply: true, respectScrapeScope: true)
+        let batch = try XCTUnwrap(context.model.matchBatch)
+        XCTAssertTrue(batch.isRunning)
+        XCTAssertEqual(batch.processed, 0)
+        XCTAssertEqual(batch.total, 5)
+        let pendingOrder = context.model.groups.standalone.pending.map(\.id)
         try await waitForBatch { gate.started.count == 3 }
         XCTAssertEqual(Set(gate.started), Set(selected.prefix(3).map(\.fileName)))
         XCTAssertEqual(gate.activeCount, 3)
@@ -33,10 +38,20 @@ final class ShazamFlowTests: XCTestCase {
         XCTAssertEqual(context.model.document(first.id)?.draft, first.draft,
                        "The first file can remain pending while later files enter the draft")
         XCTAssertTrue(gate.started.contains(fourth.fileName))
+        XCTAssertTrue(batch.isRunning)
+        XCTAssertEqual(batch.processed, 1)
+        XCTAssertEqual(batch.matched, 1)
+        XCTAssertEqual(batch.recent.map(\.id), [third.id])
+        XCTAssertEqual(batch.changedIDs, [third.id])
+        XCTAssertEqual(context.model.groups.standalone.pending.map(\.id), pendingOrder)
+        XCTAssertTrue(context.model.groups.standalone.pending.first { $0.id == third.id }?.isScraped == true)
 
         gate.finish(failed.fileName, result: .failure(URLError(.cannotConnectToHost)))
         try await waitForBatch { gate.started.count == 5 && context.model.completedCount == 2 }
         XCTAssertNotNil(context.model.document(failed.id)?.error)
+        XCTAssertEqual(batch.issue(for: failed.id), .failed)
+        XCTAssertEqual(batch.pending, 1)
+        XCTAssertEqual(batch.processed, 2)
         XCTAssertTrue(gate.started.contains(unmatched.fileName), "A failed file must release its batch slot")
         gate.finish(unmatched.fileName, result: .success([]))
         try await waitForBatch { context.model.completedCount == 3 }
@@ -70,10 +85,67 @@ final class ShazamFlowTests: XCTestCase {
         XCTAssertEqual(context.model.document(unselected.id)?.effectiveScrapeStatus, .pending)
         XCTAssertNil(context.model.candidates[unselected.id])
         XCTAssertEqual(context.model.candidates[unmatched.id]?.count, 0)
-        XCTAssertTrue(context.model.notice?.contains(L10n.text("Added to drafts: 3", "已填入草稿：3")) == true)
-        XCTAssertTrue(context.model.notice?.contains(L10n.text("No match: 1", "未找到匹配：1")) == true)
-        XCTAssertTrue(context.model.notice?.contains(L10n.text("Failed: 1", "处理失败：1")) == true)
+        XCTAssertNil(context.model.notice)
+        XCTAssertFalse(batch.isRunning)
+        XCTAssertEqual(batch.matched, 3)
+        XCTAssertEqual(batch.processed, 5)
+        XCTAssertEqual(batch.issues[.failed], [failed.id])
+        XCTAssertEqual(batch.issues[.noMatch], [unmatched.id])
+        XCTAssertEqual(context.model.groups.standalone.completed.map(\.id), [first.id, third.id, fourth.id])
+        XCTAssertEqual(batch.recent.count, 3)
+
+        context.model.retryFailedMatches()
+        try await waitForBatch { gate.isPending(failed.fileName) }
+        XCTAssertTrue(context.model.matchBatch === batch)
+        XCTAssertEqual(context.model.totalCount, 1)
+        XCTAssertTrue(batch.isRetrying)
+        context.model.cancelOperation()
+        try await waitUntilIdle(context.model)
+        XCTAssertTrue(batch.stopped)
+        XCTAssertEqual(batch.issues[.failed], [failed.id])
+
+        context.model.retryFailedMatches()
+        try await waitForBatch { gate.isPending(failed.fileName) }
+        gate.succeed(failed.fileName)
+        try await waitUntilIdle(context.model)
+        XCTAssertEqual(batch.matched, 4)
+        XCTAssertEqual(batch.pending, 1)
+        XCTAssertEqual(batch.issues[.noMatch], [unmatched.id])
+        XCTAssertEqual(batch.processed, 5)
+        XCTAssertEqual(batch.recent.first?.id, failed.id)
+        XCTAssertEqual(batch.recent.count, 3)
+        XCTAssertEqual(gate.started.suffix(2), [failed.fileName, failed.fileName])
+        context.model.dismissMatchBatch()
+        XCTAssertNil(context.model.matchBatch)
         try await assertBatchFilesUntouched(context, documents: documents, stagedURLs: gate.stagedURLs)
+    }
+
+    @MainActor
+    func testRepeatBatchDoesNotClaimExistingDraftOrResurfaceSavedChanges() async throws {
+        let match = ShazamRecognitionResult(id: "repeat", title: "Matched", artist: "Artist")
+        let context = try await context(matches: [match])
+        defer { context.cleanUp() }
+        let model = context.model
+        let id = context.document.id
+        model.scrapeScope = .all
+        model.identify([id], automaticallyApply: true, respectScrapeScope: true)
+        try await waitUntilIdle(model)
+        XCTAssertEqual(model.matchBatch?.changedIDs, [id])
+        model.identify([id], automaticallyApply: true, respectScrapeScope: true)
+        try await waitUntilIdle(model)
+        let repeated = try XCTUnwrap(model.matchBatch)
+        XCTAssertEqual(repeated.matched, 1)
+        XCTAssertEqual(repeated.unchanged, 1)
+        XCTAssertEqual(repeated.addedCovers, 0)
+        XCTAssertTrue(repeated.changedIDs.isEmpty)
+        XCTAssertEqual(model.groups.changedIDs, [id])
+        model.discardChanges(for: id)
+        model.identify([id], automaticallyApply: true, respectScrapeScope: true)
+        try await waitUntilIdle(model)
+        model.save([id])
+        try await waitUntilIdle(model)
+        XCTAssertNil(model.matchBatch)
+        XCTAssertFalse(try XCTUnwrap(model.document(id)).hasChanges)
     }
 
     @MainActor
@@ -136,8 +208,10 @@ final class ShazamFlowTests: XCTestCase {
 
         XCTAssertEqual(model.completedCount, 4)
         XCTAssertEqual(gate.started.dropFirst(callsBeforeRetry).sorted(), retries.sorted())
-        XCTAssertTrue(model.notice?.contains(L10n.text("Skipped (complete tags): 3",
-                                                       "已跳过（标签已完整）：3")) == true)
+        XCTAssertNil(model.notice)
+        XCTAssertEqual(model.matchBatch?.skipped, 3)
+        XCTAssertEqual(model.matchBatch?.matched, 4)
+        XCTAssertTrue(model.matchBatch?.changedIDs.isDisjoint(with: skipped.map(\.id)) == true)
         for before in skipped {
             let after = try XCTUnwrap(model.document(before.id))
             XCTAssertEqual(after.draft, before.draft)
@@ -165,7 +239,7 @@ final class ShazamFlowTests: XCTestCase {
         }
         XCTAssertEqual(model.completedCount, model.documents.count)
         XCTAssertEqual(Set(gate.started.dropFirst(callsBeforeAll)), Set(model.documents.map(\.fileName)))
-        XCTAssertFalse(model.notice?.contains(L10n.text("Skipped", "已跳过")) == true)
+        XCTAssertEqual(model.matchBatch?.skipped, 0)
         XCTAssertEqual(model.document(completeImport.id)?.draft.title, "Complete",
                        "Re-scraping all tracks must still honor protected Match write rules")
         XCTAssertEqual(model.document(completeImport.id)?.draft.genre, L10n.text("Jazz", "爵士"))
@@ -219,7 +293,12 @@ final class ShazamFlowTests: XCTestCase {
             }
         }
         for document in documents.suffix(2) { XCTAssertNil(context.model.candidates[document.id]) }
-        XCTAssertTrue(context.model.notice?.contains(L10n.text("Stopped. Unprocessed: 5", "已停止，尚未处理：5")) == true)
+        XCTAssertNil(context.model.notice)
+        let summary = try XCTUnwrap(context.model.matchBatch)
+        XCTAssertTrue(summary.stopped)
+        XCTAssertEqual(summary.unprocessed, 5)
+        XCTAssertEqual(summary.changedIDs, [completed.id])
+        XCTAssertEqual(summary.pending, 0)
 
         let callsBeforeResume = gate.started.count
         context.model.identify(ids, automaticallyApply: true, respectScrapeScope: true)
@@ -332,6 +411,7 @@ final class ShazamFlowTests: XCTestCase {
         model.discardChanges(for: discarded.id)
         model.save([restored.id])
         try await waitUntilIdle(model)
+        XCTAssertEqual(model.matchBatch?.changedIDs, [legacyIncomplete.id])
         let backup = try XCTUnwrap(model.backupRecords.first)
         model.restore(backup)
         try await waitUntilIdle(model)
