@@ -330,6 +330,8 @@
 		BEFF2DB7293D0395F6FC36BE /* libOpus.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 75872014B55B0FE6D7CD7627 /* libOpus.a */; };
 		BF09B3A59FB6CD15D870739E /* resampler_private_up2_HQ.c in Sources */ = {isa = PBXBuildFile; fileRef = 5F6DA98448D048B7B123B548 /* resampler_private_up2_HQ.c */; };
 		BF2136B0D1935561B5FB78E8 /* Semaphore.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6F0EC3386622BB5FBAE8F605 /* Semaphore.cpp */; };
+		E7DD4644983F457192317401 /* ConnectionArtwork.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA9B735F38404CD1897BC641 /* ConnectionArtwork.swift */; };
+		E7DD4644983F457192317402 /* ComputerImportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA9B735F38404CD1897BC642 /* ComputerImportView.swift */; };
 		BFC09146C3936E3D18984D43 /* ConnectionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6898BDC066FE5BA0CFF26068 /* ConnectionsView.swift */; };
 		C1306A6A573E04BFB5A5C960 /* asfattribute.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C55278699EA745C71FAFE90C /* asfattribute.cpp */; };
 		C1567D84D206A1CA78832837 /* ShazamRecognitionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43D76111BE9C2F1B7419D8C2 /* ShazamRecognitionTests.swift */; };
@@ -697,6 +699,8 @@
 		6696551FF71792FD7C6C6E60 /* tpicturetype.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = tpicturetype.cpp; sourceTree = "<group>"; };
 		683B3B2F068C08DC2CA2044D /* speexproperties.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = speexproperties.cpp; sourceTree = "<group>"; };
 		686B5AFC4C640D7150D5FF98 /* codebook.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = codebook.c; sourceTree = "<group>"; };
+		BA9B735F38404CD1897BC641 /* ConnectionArtwork.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionArtwork.swift; sourceTree = "<group>"; };
+		BA9B735F38404CD1897BC642 /* ComputerImportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComputerImportView.swift; sourceTree = "<group>"; };
 		6898BDC066FE5BA0CFF26068 /* ConnectionsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionsView.swift; sourceTree = "<group>"; };
 		68DAE1CC83713A55FEDAABC1 /* ServiceFingerprint.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServiceFingerprint.swift; sourceTree = "<group>"; };
 		692EC6C2350F284047E72946 /* tables_other.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = tables_other.c; sourceTree = "<group>"; };
@@ -1159,6 +1163,8 @@
 				43893B92F46E3599A78B9789 /* AudioDocumentPicker.swift */,
 				D3EF925C41514538AA028319 /* AudioExportPresenter.swift */,
 				8CDB7F5DE62F26C65BE9BF55 /* BackupHistoryView.swift */,
+				BA9B735F38404CD1897BC641 /* ConnectionArtwork.swift */,
+				BA9B735F38404CD1897BC642 /* ComputerImportView.swift */,
 				6898BDC066FE5BA0CFF26068 /* ConnectionsView.swift */,
 				4261E1C02FDC23A6F91D7442 /* LibraryView.swift */,
 				9A18643371B6B25DA3C457A2 /* LocalDeletionView.swift */,
@@ -2306,6 +2312,8 @@
 				F394B053FA12C62DFBCF76DD /* ConnectionDownloads.swift in Sources */,
 				BBEBD24D7734D5D2A0E6759A /* ConnectionModels.swift in Sources */,
 				E4ADCA38D99A3ABC0FF28385 /* ConnectionStore.swift in Sources */,
+				E7DD4644983F457192317401 /* ConnectionArtwork.swift in Sources */,
+				E7DD4644983F457192317402 /* ComputerImportView.swift in Sources */,
 				BFC09146C3936E3D18984D43 /* ConnectionsView.swift in Sources */,
 				8D11E32FE07760A99BBD353D /* CoverArtService.swift in Sources */,
 				DF9FD25832565875D5C162FD /* CoverArtUITestSupport.swift in Sources */,

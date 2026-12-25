@@ -2,6 +2,63 @@ import XCTest
 @testable import MusTag
 
 final class ConnectionAddressTests: XCTestCase {
+    func testQuickEntryMatchesSavedMountWithoutChangingProtocolOrPort() throws {
+        let dav = RemoteConnection(kind: .webDAV, name: "DAV", address: "https://box.local:5006/dav", username: "owner")
+        let smb = RemoteConnection(kind: .smb, name: "Files", address: "smb://box.local/music", username: "guest")
+        let input = try ConnectionAddress.parseInput(#"\\Box.local\music"#)
+        XCTAssertTrue(input.matches(smb))
+        XCTAssertFalse(input.matches(dav))
+        XCTAssertTrue(try ConnectionAddress.parseInput("box.local.").matches(dav))
+        XCTAssertTrue(try ConnectionAddress.parseInput("https://box.local:5006/dav").matches(dav))
+        XCTAssertFalse(try ConnectionAddress.parseInput("http://box.local:5006/dav").matches(dav))
+        XCTAssertFalse(try ConnectionAddress.parseInput("https://box.local/dav").matches(dav))
+        XCTAssertFalse(try ConnectionAddress.parseInput("smb://box.local").matches(smb))
+    }
+
+    func testWindowsShareInputIsOnlyConvertedAtTheEntryPoint() throws {
+        let input = #"\\Studio.local\My Music\100%\专辑"#
+        let address = try ConnectionAddress.parseInput(input)
+        XCTAssertEqual(address, ConnectionAddress(host: "studio.local", scheme: "smb", path: "/My Music/100%/专辑"))
+        XCTAssertEqual(try ConnectionAddress.parse(ServerParameters(address: address).endpoint()), address)
+        XCTAssertThrowsError(try ConnectionAddress.parse(input))
+        for invalid in [#"\\host\..\secret"#, #"\\user:pass@host\share"#, #"\\\share"#, #"\\server/folder\music"#] {
+            XCTAssertThrowsError(try ConnectionAddress.parseInput(invalid))
+        }
+    }
+
+    @MainActor
+    func testGroupedConnectionsRememberEachFolderIndependentlyAndResetOnAccountChange() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let shared = RemoteConnection(kind: .smb, name: "Shared", address: "smb://Box.local./music", username: "a")
+        let albums = RemoteConnection(kind: .navidrome, name: "Albums", address: "https://box.local:4533", username: "b")
+        let other = RemoteConnection(kind: .webDAV, name: "Studio", address: "https://other.local", username: "c")
+        let url = directory.appendingPathComponent(ConnectionStore.filename)
+        try JSONEncoder().encode([other, shared, albums]).write(to: url)
+        let store = ConnectionStore(directory: directory)
+        store.recordVisit(shared, folder: RemoteFile(id: "/Jazz", name: "Jazz", isDirectory: true))
+        store.recordVisit(albums, folder: RemoteFile(id: "/subsonic/album/42", name: "Latest", isDirectory: true))
+        let group = try XCTUnwrap(ConnectionGroup.grouped(store.connections).first)
+        XCTAssertEqual(group.id, "box.local")
+        XCTAssertEqual(group.connections.map(\.id), [shared.id, albums.id])
+        XCTAssertEqual(group.preferred.id, albums.id)
+        store.setPinned(true, for: group)
+        store.recordVisit(other, folder: nil)
+        let reopened = ConnectionStore(directory: directory)
+        let groups = ConnectionGroup.grouped(reopened.connections)
+        XCTAssertEqual(groups.count, 2)
+        XCTAssertTrue(groups[0].pinned)
+        XCTAssertEqual(groups[0].connections.map { $0.lastVisit?.folder?.name }, ["Jazz", "Latest"])
+        var changed = shared
+        changed.username = "new"
+        defer { try? ConnectionPasswordStore.remove(shared.id) }
+        try reopened.save(changed, password: "test-only")
+        reopened.recordVisit(shared, folder: RemoteFile(id: "/late", name: "Late response", isDirectory: true))
+        XCTAssertNil(reopened.connections[1].lastVisit)
+        XCTAssertEqual(reopened.connections[2].lastVisit?.folderID, "/subsonic/album/42")
+    }
+
     func testDistinguishesHostPortAndExactURLWithoutLosingPath() throws {
         XCTAssertEqual(try ConnectionAddress.parse(" 192.168.1.10 "), ConnectionAddress(host: "192.168.1.10"))
         XCTAssertEqual(try ConnectionAddress.parse("NAS.Local.:5005"), ConnectionAddress(host: "nas.local.", port: 5005))

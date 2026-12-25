@@ -2,26 +2,45 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-enum AudioPickerMode: String, Identifiable {
+enum AudioPickerMode {
     case files, folder
-    var id: String { rawValue }
+}
+
+struct AudioPickerRequest: Identifiable {
+    let id = UUID()
+    let mode: AudioPickerMode
+    var iCloud = false
 }
 
 struct AudioDocumentPicker: UIViewControllerRepresentable {
-    let mode: AudioPickerMode
+    let request: AudioPickerRequest
+    let store: ConnectionStore
     let onPick: ([URL]) -> Void
     let onCancel: () -> Void
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let audioTypes = AudioFormats.documentTypes
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: mode == .folder ? [.folder] : audioTypes, asCopy: false)
-        picker.allowsMultipleSelection = mode == .files
-        picker.delegate = context.coordinator
+        makePicker(delegate: context.coordinator)
+    }
+
+    func makePicker(delegate: Coordinator) -> UIDocumentPickerViewController {
+        let types = request.mode == .folder ? [.folder] : AudioFormats.documentTypes
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: false)
+        picker.allowsMultipleSelection = request.mode == .files
+        if request.iCloud { picker.directoryURL = store.iCloudPickerDirectory }
+        picker.delegate = delegate
         return picker
     }
 
     func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) { }
-    func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick, onCancel: onCancel) }
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onPick: { urls in
+            guard let first = urls.first else { onCancel(); return }
+            if request.iCloud, first.isFileURL {
+                store.iCloudPickerDirectory = request.mode == .folder ? first : first.deletingLastPathComponent()
+            }
+            onPick(urls)
+        }, onCancel: onCancel)
+    }
 
     final class Coordinator: NSObject, UIDocumentPickerDelegate {
         let onPick: ([URL]) -> Void

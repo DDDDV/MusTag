@@ -181,6 +181,8 @@ final class MusTagUITests: XCTestCase {
         XCTAssertTrue(importNavigation.waitForExistence(timeout: 3),
                       "Welcome import must open the source list even when Connections has a nested page")
         capture("welcome-import-sources")
+        XCTAssertTrue(app.buttons["connectionLocation_iCloud"].isHittable)
+        XCTAssertTrue(app.buttons["connectionUSBButton"].isHittable)
 
         for identifier in ["connectionFilesButton", "connectionFolderButton"] {
             let button = app.buttons[identifier]
@@ -233,14 +235,178 @@ final class MusTagUITests: XCTestCase {
         XCTAssertTrue(welcome.waitForExistence(timeout: 3))
     }
 
+    func testCloudFilesAndFolderFromBothEntrypoints() {
+        for action in ["Choose Files…", "Choose Folder…"] {
+            if action == "Choose Files…" {
+                app.tabBars.buttons["Connections"].tap()
+            } else {
+                app.tabBars.buttons["Home"].tap()
+                app.buttons["addAudioButton"].firstMatch.tap()
+            }
+            let row = app.buttons["connectionLocation_iCloud"]
+            XCTAssertTrue(row.waitForExistence(timeout: 5))
+            row.tap()
+            XCTAssertTrue(app.buttons["Choose Files…"].waitForExistence(timeout: 4))
+            XCTAssertTrue(app.buttons["Choose Folder…"].exists)
+            XCTAssertTrue(app.staticTexts["In Browse, choose iCloud Drive."].exists)
+            app.buttons[action].tap()
+            let cancel = app.buttons["Cancel"].firstMatch
+            XCTAssertTrue(cancel.waitForExistence(timeout: 8))
+            cancel.tap()
+            XCTAssertTrue(cancel.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(row.isHittable)
+        }
+    }
+
+    func testStorageLocationsInChinese() {
+        let appearance = XCUIDevice.shared.appearance
+        defer { XCUIDevice.shared.appearance = appearance }
+        XCUIDevice.shared.appearance = .light
+        app.launchArguments = ["--ui-testing", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        app.tabBars.buttons["连接"].tap()
+        let usb = app.buttons["connectionUSBButton"]
+        XCTAssertTrue(usb.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["connectionLocation_iCloud"].label.contains("iCloud 云盘"))
+        XCTAssertTrue(usb.label.contains("USB 传歌"))
+        capture("connections-zh")
+        usb.tap()
+        XCTAssertTrue(app.navigationBars["USB 传歌"].waitForExistence(timeout: 5))
+        app.segmentedControls.buttons["iTunes"].tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "文件共享")).firstMatch.exists)
+        capture("usb-zh")
+        app.segmentedControls.buttons["访达"].tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "访达侧边栏")).firstMatch.exists)
+        app.segmentedControls.buttons["Apple 设备"].tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Windows")).firstMatch.exists)
+        XCUIDevice.shared.appearance = .dark
+        app.navigationBars["USB 传歌"].buttons.firstMatch.tap()
+        XCTAssertTrue(usb.waitForExistence(timeout: 5))
+        capture("connections-dark-zh")
+    }
+
+    #if targetEnvironment(simulator)
+    func testUSBFileSharingReceivesNewAudioFromComputer() throws {
+        let id = UUID().uuidString
+        let temporary = FileManager.default.temporaryDirectory
+        let state = temporary.appendingPathComponent("MusTagUITests-" + id, isDirectory: true)
+        defer { app.terminate(); try? FileManager.default.removeItem(at: state) }
+        app.terminate()
+        app.launchEnvironment["MUSTAG_UI_TEST_LIBRARY_ID"] = id
+        app.launchEnvironment["MUSTAG_UI_TEST_TEMP_DIRECTORY"] = temporary.path
+        app.launchArguments.append("--ui-testing-with-audio")
+        app.launch()
+        app.buttons["addAudioButton"].firstMatch.tap()
+        app.buttons["connectionUSBButton"].tap()
+        XCTAssertTrue(app.navigationBars["USB Transfer"].waitForExistence(timeout: 5))
+        let library = state.appendingPathComponent("Music", isDirectory: true)
+        let original = library.appendingPathComponent("UI Test.m4a")
+        let audio = library.appendingPathComponent("From Mac.m4a")
+        try FileManager.default.copyItem(at: original, to: audio)
+        let file = app.buttons["usbFile_From Mac.m4a"]
+        XCTAssertTrue(file.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["usbFile_UI Test.m4a"].exists)
+        capture("usb-received")
+        file.tap()
+        XCTAssertFalse(app.buttons["importUSBButton"].isEnabled)
+        file.tap()
+        app.buttons["importUSBButton"].tap()
+        let done = app.buttons["usbImportResult"]
+        XCTAssertTrue(done.waitForExistence(timeout: 10))
+        done.tap()
+        XCTAssertTrue(app.buttons["audioRow_From Mac.m4a"].waitForExistence(timeout: 6))
+        XCTAssertEqual(try Data(contentsOf: original), try Data(contentsOf: audio))
+    }
+    #endif
+
+    func testSecondaryPagesInChinese() {
+        let appearance = XCUIDevice.shared.appearance
+        defer { XCUIDevice.shared.appearance = appearance }
+        app.launchArguments = ["--ui-testing", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        XCUIDevice.shared.appearance = .light
+        app.tabBars.buttons["连接"].tap()
+        app.buttons["connectionWiFiButton"].tap()
+        XCTAssertTrue(app.buttons["startWiFiTransferButton"].waitForExistence(timeout: 5))
+        capture("wifi-zh")
+        app.navigationBars["Wi-Fi 传歌"].buttons.firstMatch.tap()
+        app.buttons["addServerButton"].tap()
+        allowLocalNetworkIfRequested()
+        let field = app.textFields["discoveryAddressField"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["scanServicesButton"].isEnabled)
+        capture("nas-zh")
+        field.tap()
+        field.typeText("nas.local")
+        XCTAssertEqual(field.value as? String, "nas.local")
+        XCTAssertTrue(app.buttons["scanServicesButton"].isEnabled)
+        let manual = app.buttons["manualServiceButton"]
+        XCTAssertTrue(manual.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        capture("nas-address-zh")
+        manual.tap()
+        XCTAssertTrue(app.textFields["connectionHostField"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.textFields["connectionHostField"].value as? String, "nas.local")
+        capture("configure-zh")
+    }
+
+    func testConnectionHelpAndTransferInDarkMode() {
+        let appearance = XCUIDevice.shared.appearance
+        defer { XCUIDevice.shared.appearance = appearance }
+        XCUIDevice.shared.appearance = .dark
+        app.launchArguments = ["--ui-testing", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        app.tabBars.buttons["连接"].tap()
+        app.buttons["connectionWiFiButton"].tap()
+        XCTAssertTrue(app.buttons["startWiFiTransferButton"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.textFields["端口"].value as? String, "8080")
+        capture("wifi-zh-dark")
+        app.navigationBars["Wi-Fi 传歌"].buttons.firstMatch.tap()
+        app.buttons["connectionOptions"].tap()
+        app.buttons["连接帮助"].tap()
+        XCTAssertTrue(app.navigationBars["连接帮助"].waitForExistence(timeout: 5))
+        capture("help-zh-dark")
+        app.buttons["完成"].tap()
+        app.buttons["connectionLocalFolderButton"].tap()
+        XCTAssertTrue(app.buttons["refreshLocalFilesButton"].waitForExistence(timeout: 5))
+        capture("local-zh-dark")
+    }
+
+    func testWiFiTransferValidatesPortAndStops() {
+        app.tabBars.buttons["Connections"].tap()
+        app.buttons["connectionWiFiButton"].tap()
+        let port = app.textFields["Port"]
+        XCTAssertTrue(port.waitForExistence(timeout: 5))
+        let end = port.coordinate(withNormalizedOffset: CGVector(dx: 0.99, dy: 0.5))
+        end.tap()
+        port.typeText("999")
+        let start = app.buttons["startWiFiTransferButton"]
+        start.tap()
+        XCTAssertTrue(app.staticTexts["wifiTransferError"].waitForExistence(timeout: 5))
+        end.tap()
+        port.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 7) + "58421")
+        XCTAssertEqual(port.value as? String, "58421")
+        XCTAssertFalse(app.staticTexts["wifiTransferError"].exists)
+        start.tap()
+        allowLocalNetworkIfRequested()
+        let stop = app.buttons["stopWiFiTransferButton"]
+        XCTAssertTrue(stop.waitForExistence(timeout: 6))
+        XCTAssertFalse(start.exists)
+        if app.staticTexts["wifiTransferURL"].waitForExistence(timeout: 3) {
+            XCTAssertTrue(app.buttons["copyWiFiAddress"].exists)
+            XCTAssertTrue(app.buttons["Share address"].exists)
+        } else {
+            XCTAssertTrue(app.staticTexts["Check Wi-Fi"].exists)
+        }
+        stop.tap()
+        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["copyWiFiAddress"].exists)
+    }
+
     func testConnectionsGroupsAndImportEntrypoints() {
         app.tabBars.buttons["Connections"].tap()
         XCTAssertTrue(app.navigationBars["Connections"].waitForExistence(timeout: 3))
         let list = app.collectionViews.firstMatch
-        for title in ["Local sources", "NAS & servers"] {
-            let header = app.staticTexts.matching(NSPredicate(format: "label ==[c] %@", title)).firstMatch
-            XCTAssertTrue(header.exists, title)
-        }
+        XCTAssertTrue(app.staticTexts["NAS & servers"].exists)
         capture("13-connections")
 
         for identifier in ["connectionFilesButton", "connectionFolderButton"] {
@@ -279,8 +445,8 @@ final class MusTagUITests: XCTestCase {
         app.navigationBars["Configure service"].buttons.element(boundBy: 0).tap()
         app.navigationBars["Add NAS or server"].buttons["Cancel"].tap()
 
-        XCTAssertFalse(app.buttons["connectionCloudButton"].exists)
-        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label ==[c] %@", "Cloud storage")).firstMatch.exists)
+        XCTAssertEqual(app.buttons["connectionLocation_iCloud"].label, "iCloud Drive")
+        XCTAssertTrue(app.buttons["connectionUSBButton"].label.contains("USB Transfer"))
         let wifi = app.buttons["connectionWiFiButton"]
         for _ in 0..<5 where !wifi.isHittable { list.swipeDown() }
         XCTAssertTrue(wifi.isHittable)
@@ -322,6 +488,8 @@ final class MusTagUITests: XCTestCase {
         XCTAssertEqual(app.textFields["connectionPathField"].value as? String, "/dav")
         app.buttons["saveConnectionButton"].tap()
         let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "savedConnection_")).firstMatch
+        XCTAssertTrue(app.staticTexts["This folder is empty."].waitForExistence(timeout: 10))
+        app.navigationBars.firstMatch.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         row.tap()
         XCTAssertTrue(app.staticTexts["This folder is empty."].waitForExistence(timeout: 5))
@@ -340,6 +508,118 @@ final class MusTagUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 8))
         XCTAssertTrue(row.label.contains("Studio"))
         capture("connection-saved")
+    }
+
+    func testSameDeviceServicesSwitchWithoutDuplicateRows() throws {
+        let first = try WebDAVUITestServer(includeFolder: true)
+        let second = try WebDAVUITestServer()
+        try first.start()
+        defer { first.stop() }
+        try second.start()
+        defer { second.stop() }
+        app.launchEnvironment["MUSTAG_UI_TEST_CONNECTIONS_ID"] = UUID().uuidString
+        app.launchArguments = ["--ui-testing", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        app.tabBars.buttons["连接"].tap()
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "savedConnection_"))
+        var firstID = ""
+        for (server, title) in [(first, "家庭 NAS"), (second, "录音室")] {
+            let field = app.textFields["quickServerAddress"]
+            XCTAssertTrue(field.waitForExistence(timeout: 5))
+            field.tap()
+            field.typeText("http://127.0.0.1:\(server.port)/dav\n")
+            let result = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "discoveredService_webDAV|")).firstMatch
+            XCTAssertTrue(result.waitForExistence(timeout: 10))
+            result.tap()
+            let name = app.textFields["connectionNameField"]
+            XCTAssertTrue(name.waitForExistence(timeout: 5))
+            name.tap()
+            name.typeText(title)
+            app.buttons["saveConnectionButton"].tap()
+            let content = server === first ? app.buttons["Jazz"] : app.staticTexts["此文件夹为空。"]
+            XCTAssertTrue(content.waitForExistence(timeout: 8))
+            app.navigationBars.firstMatch.buttons.element(boundBy: 0).tap()
+            XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 5))
+            XCTAssertEqual(rows.count, 1)
+            XCTAssertTrue(rows.firstMatch.label.hasPrefix(title))
+            if server === first { firstID = rows.firstMatch.identifier }
+        }
+        let menu = app.buttons["connectionServices_127.0.0.1"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        capture("native-connections-grouped-zh")
+        menu.tap()
+        capture("native-service-switch-zh")
+        app.buttons[firstID.replacingOccurrences(of: "savedConnection_", with: "useConnection_")].tap()
+        XCTAssertTrue(app.buttons["Jazz"].waitForExistence(timeout: 6))
+    }
+
+    func testQuickConnectTemporarySessionDoesNotSaveTheServer() throws {
+        let server = try WebDAVUITestServer()
+        try server.start()
+        defer { server.stop() }
+        app.launchEnvironment["MUSTAG_UI_TEST_CONNECTIONS_ID"] = UUID().uuidString
+        app.launch()
+        app.tabBars.buttons["Connections"].tap()
+        let field = app.textFields["quickServerAddress"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("http://127.0.0.1:\(server.port)/dav\n")
+        let service = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "discoveredService_webDAV|")).firstMatch
+        XCTAssertTrue(service.waitForExistence(timeout: 10))
+        service.tap()
+        let toggle = app.switches["rememberConnectionToggle"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        XCTAssertTrue(app.staticTexts["This session won’t save the server or password."].waitForExistence(timeout: 3))
+        app.buttons["saveConnectionButton"].tap()
+        XCTAssertTrue(app.staticTexts["This folder is empty."].waitForExistence(timeout: 10))
+        app.navigationBars.firstMatch.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "savedConnection_")).firstMatch.exists)
+    }
+
+    func testQuickConnectResumesLastFolderAndReturnsToRoot() throws {
+        let server = try WebDAVUITestServer(includeFolder: true)
+        try server.start()
+        defer { server.stop() }
+        app.launchEnvironment["MUSTAG_UI_TEST_CONNECTIONS_ID"] = UUID().uuidString
+        app.launchArguments = ["--ui-testing", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        app.tabBars.buttons["连接"].tap()
+        let field = app.textFields["quickServerAddress"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        capture("native-connections-empty-zh")
+        field.tap()
+        field.typeText("http://127.0.0.1:\(server.port)/dav\n")
+        let service = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "discoveredService_webDAV|")).firstMatch
+        XCTAssertTrue(service.waitForExistence(timeout: 12))
+        capture("server-results-zh")
+        service.tap()
+        let name = app.textFields["connectionNameField"]
+        XCTAssertTrue(name.waitForExistence(timeout: 4))
+        capture("server-summary-zh")
+        name.tap()
+        name.typeText("家庭 NAS")
+        app.buttons["saveConnectionButton"].tap()
+        let folder = app.buttons["Jazz"]
+        XCTAssertTrue(folder.waitForExistence(timeout: 10))
+        folder.tap()
+        XCTAssertTrue(app.staticTexts["此文件夹为空。"].waitForExistence(timeout: 6))
+        app.terminate()
+        app.launch()
+        app.tabBars.buttons["连接"].tap()
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "savedConnection_")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertTrue(row.label.hasPrefix("家庭 NAS"))
+        XCTAssertFalse(row.label.contains("NAS127"))
+        XCTAssertTrue(row.label.contains("Jazz"))
+        capture("native-connections-saved-zh")
+        row.tap()
+        let root = app.buttons["remoteBrowserRoot"]
+        XCTAssertTrue(root.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["此文件夹为空。"].waitForExistence(timeout: 5))
+        root.tap()
+        XCTAssertTrue(folder.waitForExistence(timeout: 5))
     }
 
     func testAccessibilityAuditPreservesManualConnectionDraft() throws {
@@ -380,6 +660,33 @@ final class MusTagUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["配置服务"].waitForExistence(timeout: 3))
         XCTAssertFalse(app.textFields["connectionHostField"].exists)
         capture("connection-discovered-config-zh-dark")
+        app.buttons["serverDetailsDisclosure"].tap()
+        XCTAssertEqual(app.textFields["connectionPortField"].value as? String, String(server.port))
+    }
+
+    func testNearbyDeviceOnConnectionsPageOpensSelectedHost() throws {
+        let appearance = XCUIDevice.shared.appearance
+        defer { XCUIDevice.shared.appearance = appearance }
+        let server = try WebDAVUITestServer(advertise: true)
+        try server.start()
+        defer { server.stop() }
+        app.launchEnvironment["MUSTAG_UI_TEST_CONNECTIONS_ID"] = UUID().uuidString
+        app.launchArguments = ["--ui-testing", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN",
+                               "-connections.discoverNearby", "YES"]
+        app.launch()
+        XCUIDevice.shared.appearance = .dark
+        app.tabBars.buttons["连接"].tap()
+        allowLocalNetworkIfRequested()
+        let host = try server.advertisedHost()
+        let device = app.buttons["nearbyDevice_" + host]
+        XCTAssertTrue(device.waitForExistence(timeout: 12))
+        device.tap()
+        let service = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@",
+                                                       "discoveredService_webDAV|", String(server.port))).firstMatch
+        XCTAssertTrue(service.waitForExistence(timeout: 15))
+        XCTAssertEqual(app.textFields["discoveryAddressField"].value as? String, host)
+        service.tap()
+        XCTAssertTrue(app.buttons["serverDetailsDisclosure"].waitForExistence(timeout: 4))
         app.buttons["serverDetailsDisclosure"].tap()
         XCTAssertEqual(app.textFields["connectionPortField"].value as? String, String(server.port))
     }

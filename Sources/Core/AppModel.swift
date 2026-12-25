@@ -531,6 +531,10 @@ final class AppModel: ObservableObject {
         documents.first { $0.id == id }
     }
 
+    func pendingSharedAudio() async throws -> [LocalFileEntry] {
+        try await fileStore.pendingSharedAudio(in: documents)
+    }
+
     func localFiles(in directory: URL) async throws -> [LocalFileEntry] {
         try await fileStore.localFiles(in: directory)
     }

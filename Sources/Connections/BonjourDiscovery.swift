@@ -30,6 +30,11 @@ struct BonjourDevice: Identifiable, Sendable {
     let host: String
     let name: String
     let services: [BonjourServiceHint]
+
+    var subtitle: String {
+        let hostLabel = name.caseInsensitiveCompare(host) == .orderedSame ? [] : [host]
+        return (hostLabel + Set(services.map(\.displayName)).sorted()).joined(separator: " · ")
+    }
 }
 
 /// All DNS-SD callbacks and changes to the published list run on the main run loop.

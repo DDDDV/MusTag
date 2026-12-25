@@ -7,6 +7,10 @@ struct ServerConfigurationView: View {
     private let service: DiscoveredService?
     private var discovered: Bool { service != nil }
     private let close: () -> Void
+    private let connected: ((ConnectedServer) -> Void)?
+    private var deviceName: String?
+    private var deviceHost: String?
+    @State private var saveConnection = true
     @State private var parameters: ServerParameters
     @State private var expanded: Bool
     @State private var name: String
@@ -23,6 +27,7 @@ struct ServerConfigurationView: View {
     init(existing: RemoteConnection, store: ConnectionStore, close: @escaping () -> Void) {
         self.store = store
         self.close = close
+        connected = nil
         self.existing = existing
         service = nil
         do {
@@ -40,14 +45,18 @@ struct ServerConfigurationView: View {
         _domain = State(initialValue: existing.domain)
     }
 
-    init(parameters: ServerParameters, service: DiscoveredService?, deviceName: String?, store: ConnectionStore, close: @escaping () -> Void) {
+    init(parameters: ServerParameters, service: DiscoveredService?, deviceName: String?, store: ConnectionStore,
+         close: @escaping () -> Void, connected: @escaping (ConnectedServer) -> Void) {
         self.store = store
         self.close = close
+        self.connected = connected
         self.existing = nil
         self.service = service
         _parameters = State(initialValue: parameters)
         _expanded = State(initialValue: service == nil)
-        _name = State(initialValue: deviceName ?? "")
+        self.deviceName = deviceName
+        self.deviceHost = parameters.host
+        _name = State(initialValue: "")
         _username = State(initialValue: "")
         _rootPath = State(initialValue: "")
         _domain = State(initialValue: "")
@@ -55,45 +64,20 @@ struct ServerConfigurationView: View {
 
     var body: some View {
         Form {
-            if discovered {
-                Section {
-                    if !expanded {
-                        Text(parameters.kind.title + " · " + ((try? parameters.endpoint()) ?? parameters.host))
-                            .multilineTextAlignment(.leading)
-                    }
-                    Button {
-                        withAnimation { expanded.toggle() }
-                    } label: {
-                        HStack {
-                            Text(L10n.text("Modify server settings", "修改服务器参数"))
-                            Spacer()
-                            Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                                .font(.caption.weight(.semibold)).accessibilityHidden(true)
-                        }
-                        .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityValue(expanded ? L10n.text("Expanded", "已展开") : L10n.text("Collapsed", "已收起"))
-                    .accessibilityIdentifier("serverDetailsDisclosure")
-                    if expanded { serverFields }
-                } footer: { serverFootnote }
-            } else {
-                Section { serverFields } footer: { serverFootnote }
-            }
             Section {
-                field(L10n.text("Name", "连接名称")) {
-                    TextField(L10n.text("Connection name", "连接名称"), text: $name, axis: fieldAxis)
-                        .accessibilityIdentifier("connectionNameField")
-                }
-            }
+                if discovered { serviceSummary }
+                if expanded { serverFields }
+            } footer: { serverFootnote }
+
             Section {
                 field(L10n.text("Username", "用户名")) {
-                    TextField(L10n.text("Username", "用户名"), text: $username, prompt: Text(L10n.text("Account", "账号")))
+                    TextField(L10n.text("Username", "用户名"), text: $username,
+                              prompt: Text(L10n.text("Enter username", "输入用户名")))
                         .textContentType(.username)
                         .accessibilityIdentifier("connectionUsernameField")
                 }
                 field(L10n.text("Password", "密码")) {
-                    SecureField(L10n.text("Password", "密码"), text: $password, prompt: Text(verbatim: ""))
+                    SecureField(L10n.text("Password", "密码"), text: $password, prompt: Text(L10n.text("Enter password", "输入密码")))
                         .textContentType(.password)
                         .accessibilityIdentifier("connectionPasswordField")
                 }
@@ -103,22 +87,47 @@ struct ServerConfigurationView: View {
                             .accessibilityIdentifier("connectionDomainField")
                     }
                 }
+            } header: {
+                ConnectionSectionTitle(L10n.text("Account", "账号"))
+            } footer: {
+                if parameters.kind == .smb {
+                    Text(L10n.text("Leave account details empty to connect as a guest.", "留空账号和密码可尝试访客连接。"))
+                }
+            }
+            Section {
+                field(L10n.text("Name", "连接名称")) {
+                    TextField(L10n.text("Connection name", "连接名称"), text: $name,
+                              prompt: Text(verbatim: suggestedName.isEmpty ? optional : suggestedName), axis: fieldAxis)
+                        .accessibilityIdentifier("connectionNameField")
+                }
                 if hasSeparateFolder {
                     field(L10n.text("Starting folder", "起始文件夹")) {
                         TextField(L10n.text("Starting folder", "起始文件夹"), text: $rootPath, prompt: Text(optional), axis: fieldAxis)
                             .accessibilityIdentifier("connectionFolderField")
                     }
                 }
+                if existing == nil {
+                    Toggle(L10n.text("Save connection", "保存此连接"), isOn: $saveConnection)
+                        .accessibilityIdentifier("rememberConnectionToggle")
+                }
+            } header: {
+                ConnectionSectionTitle(L10n.text("Options", "连接选项"))
             } footer: {
-                if parameters.kind == .smb {
-                    Text(L10n.text("Leave account details empty to connect as a guest.", "留空账号和密码可尝试访客连接。"))
+                if !saveConnection {
+                    Text(L10n.text("This session won’t save the server or password.", "仅本次使用，不保存服务器和密码。"))
                 }
             }
             if let error {
-                Section { Text(error).font(.footnote).foregroundStyle(.red).accessibilityIdentifier("connectionError") }
+                Section {
+                    Label(error, systemImage: "exclamationmark.circle")
+                        .font(.subheadline).foregroundStyle(.red)
+                        .multilineTextAlignment(.leading).accessibilityIdentifier("connectionError")
+                }
             }
         }
         .listStyle(.insetGrouped)
+        .listSectionSpacing(20)
+        .scrollDismissesKeyboard(.interactively)
         .multilineTextAlignment(.trailing)
         .textInputAutocapitalization(.never).autocorrectionDisabled()
         .disabled(checking != nil)
@@ -150,9 +159,6 @@ struct ServerConfigurationView: View {
                 catch { self.error = error.localizedDescription }
             }
         }
-        .onChange(of: suggestedName, initial: true) { previous, suggestion in
-            if name.isEmpty || (existing == nil && name == previous) { name = suggestion }
-        }
         .onChange(of: hostFocused) { _, focused in if !focused { normalizeHost() } }
         .onDisappear { stop() }
         .alert(certificateTitle, isPresented: Binding(get: { certificate != nil }, set: { if !$0 { certificate = nil } }),
@@ -177,9 +183,42 @@ struct ServerConfigurationView: View {
         }
     }
 
+    private var serviceSummary: some View {
+        Button {
+            withAnimation { expanded.toggle() }
+        } label: {
+            HStack(spacing: 12) {
+                ConnectionArtwork(parameters.kind.isMusicServer ? .music : .nas, height: 46)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(parameters.kind.title).font(.headline)
+                    Text(verbatim: (try? parameters.endpoint()) ?? parameters.host)
+                        .font(.subheadline).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+                Image(systemName: expanded ? "chevron.up.circle.fill" : "chevron.down.circle.fill")
+                    .font(.title2).foregroundStyle(.blue, .blue.opacity(0.12))
+                    .accessibilityHidden(true)
+            }
+            .padding(.vertical, 3).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint(L10n.text("Modify server settings", "修改服务器参数"))
+        .accessibilityValue(expanded ? L10n.text("Expanded", "已展开") : L10n.text("Collapsed", "已收起"))
+        .accessibilityIdentifier("serverDetailsDisclosure")
+    }
+
     @ViewBuilder private var serverFields: some View {
-        Picker(L10n.text("Service", "服务类型"), selection: $parameters.kind) {
+        Picker(selection: $parameters.kind) {
             ForEach(ConnectionKind.allCases) { kind in Text(kind.title).tag(kind) }
+        } label: {
+            HStack(spacing: 12) {
+                if !discovered && !typeSize.isAccessibilitySize {
+                    ConnectionArtwork(parameters.kind.isMusicServer ? .music : .nas, height: 39)
+                }
+                Text(L10n.text("Service", "服务类型"))
+            }
         }
         .accessibilityIdentifier("connectionKindPicker")
         if parameters.kind != .smb && parameters.kind != .ftp {
@@ -219,7 +258,11 @@ struct ServerConfigurationView: View {
             }
             if let note = ConnectionSecurityText.note(kind: parameters.kind, scheme: parameters.scheme,
                                                       host: parameters.host, customTrust: false) {
-                Text(note + L10n.text(". Connecting sends account details and files in cleartext.", "。连接时，账号信息和文件将以明文传输。"))
+                Label {
+                    Text(note + L10n.text(". Connecting sends account details and files in cleartext.", "。连接时，账号信息和文件将以明文传输。"))
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                }
             } else if expanded && parameters.scheme == "http" && ConnectionAddress.isLocalHost(parameters.host) {
                 Text(L10n.text("Local HTTP", "局域网 HTTP"))
             }
@@ -230,6 +273,7 @@ struct ServerConfigurationView: View {
     private var optional: String { L10n.text("Optional", "可选") }
     private var suggestedName: String {
         guard !parameters.host.isEmpty, !parameters.host.contains("/") else { return "" }
+        if parameters.host == deviceHost, let deviceName, !deviceName.isEmpty { return deviceName }
         return parameters.host + " · " + parameters.kind.title
     }
     private var hasSeparateFolder: Bool {
@@ -246,12 +290,12 @@ struct ServerConfigurationView: View {
         let previous = parameters.host
         parameters.host = value
         error = nil
-        if value.contains("://") && abs(value.count - previous.count) > 1 { normalizeHost() }
+        if abs(value.count - previous.count) > 1 { normalizeHost() }
     }
 
     private func normalizeHost() {
-        guard parameters.host.contains("://") else { return }
-        do { parameters.apply(try ConnectionAddress.parse(parameters.host)); error = nil }
+        guard parameters.host.contains("://") || parameters.host.hasPrefix("\\\\") else { return }
+        do { parameters.apply(try ConnectionAddress.parseInput(parameters.host)); error = nil }
         catch { self.error = error.localizedDescription }
     }
 
@@ -260,7 +304,9 @@ struct ServerConfigurationView: View {
     private func connect(trusting info: ServerCertificateInfo? = nil) {
         guard checking == nil else { return }
         do {
-            if parameters.host.contains("://") { parameters.apply(try ConnectionAddress.parse(parameters.host)) }
+            if parameters.host.contains("://") || parameters.host.hasPrefix("\\\\") {
+                parameters.apply(try ConnectionAddress.parseInput(parameters.host))
+            }
             let endpoint = try parameters.endpoint()
             guard let url = URL(string: endpoint) else { throw RemoteTransportError.invalidAddress }
             if info == nil, let service, let scanned = service.certificate, scanned.pin(for: service.url).matchesOrigin(url) {
@@ -283,9 +329,21 @@ struct ServerConfigurationView: View {
             checking = Task {
                 defer { if !Task.isCancelled { checking = nil } }
                 do {
-                    try await ConnectionProviderFactory.verify(record, password: password)
-                    try Task.checkCancellation()
-                    try store.save(record, password: password)
+                    if let connected {
+                        let session = try await ConnectionProviderFactory.open(record, password: password)
+                        do {
+                            try Task.checkCancellation()
+                            if saveConnection { try store.save(record, password: password) }
+                        } catch {
+                            await session.provider.disconnect()
+                            throw error
+                        }
+                        connected(session)
+                    } else {
+                        try await ConnectionProviderFactory.verify(record, password: password)
+                        try Task.checkCancellation()
+                        try store.save(record, password: password)
+                    }
                     close()
                 } catch where Task.isCancelled { }
                 catch let issue as ServerCertificateError { certificate = issue }

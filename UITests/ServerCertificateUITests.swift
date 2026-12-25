@@ -40,6 +40,8 @@ final class ServerCertificateUITests: XCTestCase {
         app.buttons["saveConnectionButton"].tap()
         XCTAssertTrue(alert.waitForExistence(timeout: 10))
         alert.buttons["Trust and connect"].tap()
+        XCTAssertTrue(app.staticTexts["This folder is empty."].waitForExistence(timeout: 10))
+        app.navigationBars.firstMatch.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         XCTAssertTrue(row.label.contains("Manually trusted certificate"))
 

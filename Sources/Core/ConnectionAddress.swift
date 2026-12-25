@@ -11,6 +11,34 @@ struct ConnectionAddress: Equatable, Sendable {
 
     var isLocal: Bool { Self.isLocalHost(host) }
 
+    // A Windows share is a user input format, not a valid network URL.
+    static func parseInput(_ input: String) throws -> Self {
+        let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard value.hasPrefix("\\\\") else { return try parse(value) }
+        let parts = value.dropFirst(2).components(separatedBy: "\\")
+        guard let host = parts.first, !host.isEmpty, !value.contains("/") else {
+            throw RemoteTransportError.invalidAddress
+        }
+        var address = try parse("smb://" + host)
+        address.path = parts.count > 1 ? "/" + parts.dropFirst().joined(separator: "/") : ""
+        _ = try RemoteFilePaths.components(address.path)
+        return address
+    }
+
+    var groupingHost: String {
+        host.hasSuffix(".") ? String(host.dropLast()) : host
+    }
+
+    func matches(_ connection: RemoteConnection) -> Bool {
+        guard let saved = try? ServerParameters(connection: connection),
+              groupingHost == connection.deviceID else { return false }
+        // A fully specified URL must not silently select a different port or mount.
+        let expectedPort = port ?? Self.standardPort(for: scheme)
+        return (scheme == nil || scheme == saved.scheme)
+            && (expectedPort == nil || expectedPort == (Int(saved.port) ?? saved.defaultPort))
+            && ((scheme == nil && path.isEmpty) || (path.isEmpty ? "/" : path) == (saved.path.isEmpty ? "/" : saved.path))
+    }
+
     static func parse(_ input: String) throws -> Self {
         let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty, !value.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)

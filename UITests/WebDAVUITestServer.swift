@@ -3,21 +3,21 @@ import Network
 import Security
 import XCTest
 
-/// Serves an empty WebDAV collection to the app from the UI test process.
+/// Serves a WebDAV collection to the app from the UI test process.
 final class WebDAVUITestServer {
     let serviceName = "001 MusTag DAV " + UUID().uuidString.prefix(8)
     private let listener: NWListener
     private let queue = DispatchQueue(label: "MusTagUITests.WebDAV")
     var port: UInt16 { listener.port!.rawValue }
 
-    init(advertise: Bool = false, useTLS: Bool = false) throws {
+    init(advertise: Bool = false, useTLS: Bool = false, includeFolder: Bool = false) throws {
         let parameters = useTLS ? try Self.tlsParameters() : NWParameters.tcp
         if !advertise { parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any) }
         listener = try NWListener(using: parameters)
         if advertise { listener.service = NWListener.Service(name: serviceName, type: useTLS ? "_webdavs._tcp" : "_webdav._tcp") }
         listener.newConnectionHandler = { [queue] connection in
             connection.start(queue: queue)
-            Self.receive(on: connection, buffered: Data())
+            Self.receive(on: connection, buffered: Data(), includeFolder: includeFolder)
         }
     }
 
@@ -60,13 +60,13 @@ final class WebDAVUITestServer {
 
     func stop() { listener.cancel() }
 
-    private static func receive(on connection: NWConnection, buffered: Data) {
+    private static func receive(on connection: NWConnection, buffered: Data, includeFolder: Bool) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { bytes, _, done, error in
             guard let bytes, error == nil else { connection.cancel(); return }
             let data = buffered + bytes
             guard data.range(of: Data("\r\n\r\n".utf8)) != nil else {
                 if done || data.count > 8192 { connection.cancel() }
-                else { receive(on: connection, buffered: data) }
+                else { receive(on: connection, buffered: data, includeFolder: includeFolder) }
                 return
             }
             let line = String(decoding: data.prefix(128), as: UTF8.self)
@@ -77,7 +77,13 @@ final class WebDAVUITestServer {
                 body = ""
             } else if line.hasPrefix("PROPFIND ") {
                 status = "207 Multi-Status"
-                body = "<d:multistatus xmlns:d=\"DAV:\"/>"
+                if includeFolder, line.hasPrefix("PROPFIND /dav/ ") {
+                    body = """
+                    <d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav/Jazz/</d:href>
+                    <d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop>
+                    <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>
+                    """
+                } else { body = "<d:multistatus xmlns:d=\"DAV:\"/>" }
             } else {
                 status = "404 Not Found"
                 body = ""

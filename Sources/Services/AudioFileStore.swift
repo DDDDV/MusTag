@@ -798,6 +798,23 @@ actor AudioFileStore {
         }
     }
 
+    // Finder and iTunes share Documents with Files. Only list unindexed audio, never
+    // infer which app delivered it or import files while the computer is still writing.
+    func pendingSharedAudio(in documents: [AudioDocument]) throws -> [LocalFileEntry] {
+        try prepareStorage()
+        let indexed = Set(documents.compactMap(\.libraryRelativePath))
+        let directory = LocalFileTree.openReadOnly(libraryDirectory, flags: O_DIRECTORY)
+        guard directory >= 0 else { throw LocalFileTree.posixError() }
+        defer { close(directory) }
+        var items: [LocalFileEntry] = []
+        try LocalFileTree.walk(directory, includeHidden: false) { _, name, info, path in
+            guard !indexed.contains(path), AudioFormats.supports((name as NSString).pathExtension) else { return }
+            items.append(LocalFileEntry(relativePath: path, url: libraryDirectory.appendingPathComponent(path),
+                                        isDirectory: false, fileSize: info.st_size, containsExportableFile: true))
+        }
+        return items.sorted { $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending }
+    }
+
     func localFiles(in directory: URL, checkFolderContents: Bool = true) throws -> [LocalFileEntry] {
         try prepareStorage()
         let directory = try validatedLibraryURL(directory)

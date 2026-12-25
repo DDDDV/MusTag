@@ -1,17 +1,35 @@
 import Foundation
 import Security
 
+struct ConnectedServer: Sendable {
+    let connection: RemoteConnection
+    let provider: any RemoteFileProvider
+    let rootEntries: [RemoteFile]?
+}
+
 enum ConnectionProviderFactory {
     static func verify(_ connection: RemoteConnection, password: String) async throws {
+        let session = try await open(connection, password: password)
+        await session.provider.disconnect()
+    }
+
+    static func open(_ connection: RemoteConnection, password: String) async throws -> ConnectedServer {
         let provider = try make(connection, password: password)
         do {
-            try await provider.verifyConnection()
+            // File services verify by listing the root. Reuse that listing when opening the browser.
+            let entries: [RemoteFile]?
+            if connection.kind.isMusicServer {
+                try await provider.verifyConnection()
+                entries = nil
+            } else {
+                entries = try await provider.listDirectory(path: "/")
+            }
             try Task.checkCancellation()
+            return ConnectedServer(connection: connection, provider: provider, rootEntries: entries)
         } catch {
             await provider.disconnect()
             throw error
         }
-        await provider.disconnect()
     }
 
     static func make(_ connection: RemoteConnection, password: String) throws -> any RemoteFileProvider {
@@ -74,6 +92,8 @@ final class ConnectionStore: ObservableObject {
     nonisolated static let filename = "connections.json"
     @Published private(set) var connections: [RemoteConnection] = []
     @Published var error: String?
+    // Session-only starting hint for the system picker. Never read files through it.
+    var iCloudPickerDirectory: URL?
     private let fileURL: URL
     private var canWrite = false
 
@@ -106,8 +126,12 @@ final class ConnectionStore: ObservableObject {
         let previousPassword = try? ConnectionPasswordStore.password(for: connection.id)
         try ConnectionPasswordStore.set(password, for: connection.id)
         var updated = connections
-        if let index = updated.firstIndex(where: { $0.id == connection.id }) { updated[index] = connection }
-        else { updated.append(connection) }
+        if let index = updated.firstIndex(where: { $0.id == connection.id }) {
+            let previous = updated[index]
+            updated[index] = connection
+            updated[index].lastVisit = previous.hasSameLocation(as: connection) ? previous.lastVisit : nil
+            updated[index].pinned = previous.pinned
+        } else { updated.append(connection) }
         do { try persist(updated) }
         catch {
             if let previousPassword { try? ConnectionPasswordStore.set(previousPassword, for: connection.id) }
@@ -115,6 +139,29 @@ final class ConnectionStore: ObservableObject {
             throw error
         }
         connections = updated
+    }
+
+    func recordVisit(_ connection: RemoteConnection, folder: RemoteFile?) {
+        guard canWrite, let index = connections.firstIndex(where: { $0.hasSameLocation(as: connection) }) else { return }
+        var updated = connections
+        updated[index].lastVisit = ConnectionVisit(date: Date(), folderID: folder?.id, folderName: folder?.name)
+        updatePreferences(updated)
+    }
+
+    func setPinned(_ pinned: Bool, for group: ConnectionGroup) {
+        guard canWrite else { return }
+        var updated = connections
+        for index in updated.indices where updated[index].deviceID == group.id {
+            updated[index].pinned = pinned
+        }
+        updatePreferences(updated)
+    }
+
+    private func updatePreferences(_ updated: [RemoteConnection]) {
+        do {
+            try persist(updated)
+            connections = updated
+        } catch { self.error = error.localizedDescription }
     }
 
     func remove(_ connection: RemoteConnection) throws {

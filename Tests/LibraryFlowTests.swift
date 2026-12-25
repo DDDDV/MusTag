@@ -597,6 +597,89 @@ final class LibraryFlowTests: XCTestCase {
     }
 
     @MainActor
+    func testCloudPickerImportsFilesAndFolderAndKeepsIndependentLocalCopies() async throws {
+        let model = await loadedModel()
+        let store = ConnectionStore(directory: root)
+        let cloud = try directory("Cloud")
+        let album = try directory("Cloud/Album")
+        let files = try [audio("One", in: cloud), audio("Two", in: cloud)]
+        let track = try audio("Three", in: directory("Cloud/Album/Disc 1"))
+        let originals = try (files + [track]).map { try Data(contentsOf: $0) }
+        var cancellations = 0
+        func picker(_ mode: AudioPickerMode, iCloud: Bool = true) -> AudioDocumentPicker {
+            AudioDocumentPicker(request: AudioPickerRequest(mode: mode, iCloud: iCloud), store: store,
+                                onPick: model.importFiles, onCancel: { cancellations += 1 })
+        }
+        let filePicker = picker(.files)
+        let fileDelegate = filePicker.makeCoordinator()
+        let filesUI = filePicker.makePicker(delegate: fileDelegate)
+        XCTAssertTrue(filesUI.allowsMultipleSelection)
+        XCTAssertNil(filesUI.directoryURL)
+        fileDelegate.documentPicker(filesUI, didPickDocumentsAt: files)
+        try await waitUntilIdle(model)
+        XCTAssertNil(model.notice)
+        XCTAssertEqual(model.standaloneDocuments.count, 2)
+
+        let folderPicker = picker(.folder)
+        let folderDelegate = folderPicker.makeCoordinator()
+        let folderUI = folderPicker.makePicker(delegate: folderDelegate)
+        XCTAssertFalse(folderUI.allowsMultipleSelection)
+        XCTAssertEqual(folderUI.directoryURL, cloud)
+        folderDelegate.documentPicker(folderUI, didPickDocumentsAt: [album])
+        try await waitUntilIdle(model)
+        XCTAssertNil(model.notice)
+        XCTAssertEqual(model.documents(in: try XCTUnwrap(model.folders.first)).first?.libraryRelativePath,
+                       "Album/Disc 1/Three.m4a")
+        let next = filePicker.makePicker(delegate: fileDelegate)
+        XCTAssertEqual(next.directoryURL, album)
+        fileDelegate.documentPickerWasCancelled(next)
+        XCTAssertEqual(cancellations, 1)
+        XCTAssertEqual(store.iCloudPickerDirectory, album)
+        XCTAssertNil(picker(.files, iCloud: false).makePicker(delegate: fileDelegate).directoryURL)
+        XCTAssertNil(ConnectionStore(directory: root).iCloudPickerDirectory)
+
+        XCTAssertEqual(try (files + [track]).map { try Data(contentsOf: $0) }, originals)
+        try FileManager.default.moveItem(at: cloud, to: root.appendingPathComponent("Cloud offline"))
+        let reloaded = await loadedModel()
+        XCTAssertEqual(reloaded.documents.count, 3)
+        for document in reloaded.documents {
+            XCTAssertTrue(document.url.path.hasPrefix(reloaded.localLibraryDirectory.path + "/"))
+            XCTAssertTrue(originals.contains(try Data(contentsOf: document.url)))
+        }
+    }
+
+    @MainActor
+    func testUSBFileSharingOnlyOffersUnindexedAudioAndImportsInPlace() async throws {
+        XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "UIFileSharingEnabled") as? Bool, true)
+        let model = await loadedModel()
+        let fm = FileManager.default
+        let folder = model.localLibraryDirectory.appendingPathComponent("Album", isDirectory: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let song = try audio("New", in: model.localLibraryDirectory)
+        let second = try audio("More", in: folder)
+        _ = try audio(".hidden", in: folder)
+        try fm.createSymbolicLink(at: folder.appendingPathComponent("Link.m4a"), withDestinationURL: song)
+        try Data([1,2,3]).write(to: folder.appendingPathComponent("notes.txt"))
+        let existing = try audio("Existing", in: model.localLibraryDirectory)
+        model.importFiles([existing])
+        try await waitUntilIdle(model)
+        let items = try await model.pendingSharedAudio()
+        XCTAssertEqual(items.map(\.relativePath), ["Album/More.m4a", "New.m4a"])
+        XCTAssertEqual(model.documents.count, 1)
+        model.enqueueLocalImports([song])
+        try await waitUntilIdle(model)
+        XCTAssertEqual(model.documents.last?.url, song)
+        let pending = try await model.pendingSharedAudio()
+        XCTAssertEqual(pending.map(\.url), [second])
+        model.enqueueLocalImports(pending.map(\.url))
+        try await waitUntilIdle(model)
+        let reloaded = await loadedModel()
+        XCTAssertEqual(Set(reloaded.documents.map(\.url)), [song, second, existing])
+        let empty = try await reloaded.pendingSharedAudio()
+        XCTAssertTrue(empty.isEmpty)
+    }
+
+    @MainActor
     func testMixedImportsAndEmptyFoldersRemainGroupedAfterReload() async throws {
         let album = try directory("Album")
         let disc = try directory("Album/Disc 2")

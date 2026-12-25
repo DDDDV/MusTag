@@ -28,6 +28,50 @@ struct RemoteConnection: Codable, Equatable, Identifiable, Sendable {
     // Kept for existing archives. Choosing Connect now confirms the displayed transport.
     var allowsInsecureConnection = false
     var certificatePin: ServerCertificatePin? = nil
+    var pinned: Bool? = nil
+    var lastVisit: ConnectionVisit? = nil
+
+    var deviceID: String {
+        (try? ConnectionAddress.parse(address).groupingHost) ?? id.uuidString
+    }
+
+    func hasSameLocation(as other: RemoteConnection) -> Bool {
+        id == other.id && kind == other.kind && address == other.address && rootPath == other.rootPath
+            && username == other.username && domain == other.domain
+    }
+}
+
+struct ConnectionVisit: Codable, Equatable, Sendable {
+    let date: Date
+    let folderID: String?
+    let folderName: String?
+
+    var folder: RemoteFile? {
+        guard let folderID, let folderName else { return nil }
+        return RemoteFile(id: folderID, name: folderName, isDirectory: true)
+    }
+}
+
+/// Group only for presentation. Each account retains its own credentials and download identity.
+struct ConnectionGroup: Identifiable {
+    let id: String
+    let preferred: RemoteConnection
+    let connections: [RemoteConnection]
+    var pinned: Bool { connections.contains { $0.pinned == true } }
+
+    static func grouped(_ connections: [RemoteConnection]) -> [Self] {
+        let byDevice = Dictionary(grouping: connections, by: \.deviceID)
+        var seen = Set<String>()
+        return connections.compactMap { connection -> Self? in
+            let host = connection.deviceID
+            guard seen.insert(host).inserted, let members = byDevice[host] else { return nil }
+            let latest = members.max { ($0.lastVisit?.date ?? .distantPast) < ($1.lastVisit?.date ?? .distantPast) }
+            return Self(id: host, preferred: latest ?? connection, connections: members)
+        }.sorted {
+            if $0.pinned != $1.pinned { return $0.pinned }
+            return ($0.preferred.lastVisit?.date ?? .distantPast) > ($1.preferred.lastVisit?.date ?? .distantPast)
+        }
+    }
 }
 
 struct RemoteFile: Identifiable, Equatable, Sendable {
