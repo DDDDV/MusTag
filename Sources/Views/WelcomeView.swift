@@ -5,8 +5,8 @@ import SwiftUI
 struct WelcomeView: View {
     let isImporting: Bool
     let onImport: () -> Void
+    let onShowFAQ: () -> Void
     @Environment(\.colorScheme) private var colorScheme
-    @State private var showsFAQ = false
 
     private var accent: Color {
         colorScheme == .dark
@@ -59,7 +59,6 @@ struct WelcomeView: View {
         }
         .background(Color(uiColor: .systemBackground))
         .accessibilityIdentifier("welcomeScreen")
-        .sheet(isPresented: $showsFAQ) { WelcomeFAQView() }
     }
 
     private func illustrationWidth(in geometry: GeometryProxy) -> CGFloat {
@@ -88,8 +87,8 @@ struct WelcomeView: View {
             .opacity(isImporting ? 0.6 : 1)
             .accessibilityIdentifier("addAudioButton")
 
-            Button { showsFAQ = true } label: {
-                Text(L10n.text("Good to know", "常见问题"))
+            Button(action: onShowFAQ) {
+                Text(FAQView.title)
                     .font(.headline)
                     .foregroundStyle(accent)
                     .frame(maxWidth: .infinity, minHeight: 24)
@@ -115,7 +114,9 @@ struct WelcomeView: View {
     }
 }
 
-private struct WelcomeFAQView: View {
+struct FAQView: View {
+    static var title: String { L10n.text("Good to know", "常见问题") }
+
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -142,6 +143,11 @@ private struct WelcomeFAQView: View {
                             "After importing, tap Auto-match for your library, a folder or selected files. ShazamKit identifies songs without an API key or microphone. Available titles, artists, covers and album details are added to drafts for you to review. You can also edit tags manually.",
                             "导入后，点击“自动匹配”，即可处理全部音乐、当前文件夹或所选文件。默认通过 ShazamKit 识别，无需填写 API Key，也不使用麦克风。可用的歌名、艺术家、封面和专辑信息会填入草稿，等待你预览确认；也可以手动编辑标签。"))
 
+                    answer("doc.on.doc", question: L10n.text("What if a match is wrong?", "匹配错了会影响原始文件吗？"),
+                           text: L10n.text(
+                            "Matches can be wrong, but your original files stay unchanged. You can review and correct the results before saving. MusTag updates only the copies in the MusTag folder.",
+                            "自动匹配结果可能存在错误，但不会修改你的原始文件。你可以在保存前核对并更正结果。确认保存后，只会更新 MusTag 文件夹中的副本。"))
+
                     answer("checkmark.shield", question: L10n.text("Will my original audio change?", "会改变原来的音质吗？"),
                            text: L10n.text(
                             "When you confirm a save, MusTag updates the local copy and preserves the encoded audio. Before each save, it keeps the original tags and covers on this device so you can undo the change in Settings. Undo requires the local file and app data. Deleting the audio file or uninstalling MusTag makes undo unavailable.",
@@ -157,7 +163,7 @@ private struct WelcomeFAQView: View {
                 .frame(maxWidth: .infinity)
             }
             .accessibilityIdentifier("welcomeFAQContent")
-            .navigationTitle(L10n.text("Good to know", "常见问题"))
+            .navigationTitle(Self.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

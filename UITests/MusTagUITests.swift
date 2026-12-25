@@ -108,6 +108,38 @@ final class MusTagUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Other Folder"].waitForExistence(timeout: 5))
     }
 
+    func testLibraryFAQOpensFromHomeAfterImport() {
+        app.launchArguments = ["--ui-testing", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        launchWithFolders()
+
+        let faq = app.navigationBars.buttons["libraryFAQButton"]
+        XCTAssertTrue(faq.waitForExistence(timeout: 10))
+        XCTAssertEqual(faq.label, "常见问题")
+        XCTAssertGreaterThan(faq.frame.midX, app.frame.midX)
+        XCTAssertTrue(app.buttons["addAudioButton"].isHittable)
+        XCTAssertFalse(app.buttons["welcomeFAQButton"].exists)
+        capture("library-faq-button")
+
+        faq.tap()
+        let sheet = app.navigationBars["常见问题"]
+        XCTAssertTrue(sheet.waitForExistence(timeout: 3))
+        let notice = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "结果可能存在错误，但不会修改你的原始文件")).firstMatch
+        XCTAssertTrue(notice.exists)
+        capture("library-faq")
+        app.buttons["welcomeFAQDoneButton"].tap()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(faq.isHittable)
+
+        app.buttons["librarySelectButton"].tap()
+        XCTAssertTrue(app.buttons["selectAllButton"].waitForExistence(timeout: 3))
+        XCTAssertFalse(faq.exists)
+        app.buttons["librarySelectButton"].tap()
+        XCTAssertTrue(faq.waitForExistence(timeout: 3))
+        app.buttons["folderRow_Music Folder"].tap()
+        XCTAssertTrue(app.navigationBars["Music Folder"].waitForExistence(timeout: 3))
+        XCTAssertFalse(faq.exists)
+    }
+
     func testEmptyLibraryOffersAllImportSources() {
         let welcome = app.descendants(matching: .any).matching(identifier: "welcomeScreen").firstMatch
         XCTAssertTrue(welcome.waitForExistence(timeout: 8))
@@ -135,10 +167,12 @@ final class MusTagUITests: XCTestCase {
 
         let faq = app.buttons["welcomeFAQButton"]
         XCTAssertTrue(faq.exists)
+        XCTAssertFalse(app.buttons["libraryFAQButton"].exists)
         faq.tap()
         XCTAssertTrue(app.navigationBars["Good to know"].waitForExistence(timeout: 3))
         let faqContent = app.descendants(matching: .any).matching(identifier: "welcomeFAQContent").firstMatch
         XCTAssertTrue(faqContent.exists)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Matches can be wrong, but your original files stay unchanged.")).firstMatch.exists)
         app.buttons["welcomeFAQDoneButton"].tap()
         XCTAssertTrue(faq.waitForExistence(timeout: 3))
 

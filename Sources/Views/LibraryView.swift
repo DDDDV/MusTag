@@ -96,6 +96,7 @@ private struct LibraryContentsView: View {
     @State private var selected: Set<UUID> = []
     @State private var selectedFolders: Set<String> = []
     @State private var review: ReviewRequest?
+    @State private var showsFAQ = false
     @State private var showsMatchIssues = false
     @State private var expandsPending = false
     @State private var removalIDs: Set<UUID>?
@@ -263,7 +264,10 @@ private struct LibraryContentsView: View {
                         selectAllButton
                     }
                 } else if folder == nil, !isEmpty, model.libraryLoadState == .ready {
-                    ToolbarItem(placement: .topBarTrailing) {
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        Button(FAQView.title, systemImage: "questionmark.circle") { showsFAQ = true }
+                            .labelStyle(.iconOnly)
+                            .accessibilityIdentifier("libraryFAQButton")
                         addButton.disabled(model.isWorking)
                     }
                 }
@@ -297,6 +301,7 @@ private struct LibraryContentsView: View {
         }
         .navigationDestination(isPresented: $showsMatchIssues) { MatchIssuesView() }
         .sheet(item: $review) { request in ReviewSheet(documentIDs: request.ids) }
+        .sheet(isPresented: $showsFAQ) { FAQView() }
         .sheet(isPresented: $model.isShowingImportSources) { ConnectionsView(isImportSheet: true) }
         .alert(
             L10n.text("Remove \(removalIDs?.count ?? 0) selected files?", "移除选中的 \(removalIDs?.count ?? 0) 个文件？"),
@@ -452,7 +457,9 @@ private struct LibraryContentsView: View {
             }
             .accessibilityIdentifier("folderEmptyState")
         } else {
-            WelcomeView(isImporting: model.isWorking) { model.isShowingImportSources = true }
+            WelcomeView(isImporting: model.isWorking,
+                        onImport: { model.isShowingImportSources = true },
+                        onShowFAQ: { showsFAQ = true })
         }
     }
 
