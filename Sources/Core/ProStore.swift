@@ -6,11 +6,13 @@ enum ProFeature: String, Identifiable {
     var id: String { rawValue }
 }
 
+#if DEBUG
+// Only the offline UI tests simulate a purchase. Live purchases are handled by AdaptyUI.
 struct LifetimeOffer {
     let price: String
-    let shown: () async -> Void
     let purchase: @MainActor () async throws -> ProStore.PurchaseResult
 }
+#endif
 
 enum ProPaywallError: Error, Equatable {
     case missingPlacement(String), invalidFlow, invalidProduct
@@ -20,7 +22,7 @@ enum ProPaywallError: Error, Equatable {
 struct ProClient {
     let access: () async throws -> Bool
     let observe: (@escaping @MainActor (Bool) -> Void) async -> Void
-    let paywall: () async throws -> ProPaywall
+    let paywall: (ProFeature?) async throws -> ProPaywall
     let restore: () async throws -> Bool
 }
 
@@ -113,7 +115,7 @@ final class ProStore: ObservableObject {
         preparedPaywall = Task { [weak self] in
             do {
                 try Task.checkCancellation()
-                return try await client.paywall()
+                return try await client.paywall(nil)
             } catch {
                 // A background failure shouldn't replace the user's next attempt.
                 if !Task.isCancelled { self?.preparedPaywall = nil }
@@ -127,7 +129,7 @@ final class ProStore: ObservableObject {
         preparedPaywall = nil
     }
 
-    func loadPaywall() async -> ProPaywall? {
+    func loadPaywall(for feature: ProFeature? = nil) async -> ProPaywall? {
         guard let client, action == nil, !isPro, !awaitingConfirmation else { return nil }
         action = .loading
         notice = nil
@@ -140,7 +142,8 @@ final class ProStore: ObservableObject {
         }
         do {
             let paywall: ProPaywall
-            if let preparedPaywall {
+            // Settings preloads a flow with its own entry title. Other entries need a fresh one.
+            if feature == nil, let preparedPaywall {
                 self.preparedPaywall = nil
                 paywall = try await withTaskCancellationHandler {
                     try await preparedPaywall.value
@@ -148,7 +151,7 @@ final class ProStore: ObservableObject {
                     preparedPaywall.cancel()
                 }
             } else {
-                paywall = try await client.paywall()
+                paywall = try await client.paywall(feature)
             }
             return canShowPaywall && !Task.isCancelled ? paywall : nil
         } catch {
@@ -163,12 +166,14 @@ final class ProStore: ObservableObject {
         if !isPro { notice = .unavailable }
     }
 
+    #if DEBUG
     func purchase(_ offer: LifetimeOffer) async {
         guard canShowPaywall, action == nil else { return }
         purchaseStarted()
         do { purchaseFinished(try await offer.purchase()) }
         catch { purchaseFinished(.failed) }
     }
+    #endif
 
     func purchaseStarted() {
         action = .purchasing

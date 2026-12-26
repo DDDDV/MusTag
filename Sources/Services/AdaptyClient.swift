@@ -4,12 +4,13 @@ import Adapty
 import StoreKit
 
 enum ProPaywall {
-    case native(LifetimeOffer)
     case builder(AdaptyUI.FlowConfiguration, accessLevelID: String, environment: AppStore.Environment)
 
     #if DEBUG
+    case testOffer(LifetimeOffer)
+
     static func fixture(purchase: @escaping @MainActor () -> Void) -> Self {
-        .native(LifetimeOffer(price: "$4.99", shown: {}, purchase: {
+        .testOffer(LifetimeOffer(price: "$4.99", purchase: {
             purchase()
             return .completed(hasAccess: true)
         }))
@@ -60,7 +61,7 @@ extension ProClient {
                     update(profile.hasLifetimeAccess(settings.accessLevelID, environment: environment))
                 }
             },
-            paywall: {
+            paywall: { feature in
                 let environment = try await core.value
                 let flow: AdaptyFlow
                 do {
@@ -71,7 +72,7 @@ extension ProClient {
                 }
                 // Builder can initiate purchases itself. Validate the entire flow before rendering it.
                 let ids = flow.paywalls.flatMap(\.vendorProductIds)
-                guard Set(ids) == [ProSettings.productID] else {
+                guard flow.hasViewConfiguration, Set(ids) == [ProSettings.productID] else {
                     throw ProPaywallError.invalidFlow
                 }
                 let products = try await Adapty.getPaywallProducts(flow: flow)
@@ -80,29 +81,13 @@ extension ProClient {
                         && $0.accessLevelId == settings.accessLevelID && $0.adaptyProductType == "lifetime"
                         && !$0.localizedPrice.isEmpty
                 }) else { throw ProPaywallError.invalidProduct }
-                // The original Builder copy advertises a test purchase with no benefits.
-                // Only use revised layouts explicitly marked ready in every locale.
-                if flow.hasViewConfiguration, !flow.remoteConfigs.isEmpty,
-                   flow.remoteConfigs.allSatisfy({ $0.dictionary?["mustag_paywall"] as? String == "pro_v1" }) {
-                    if ui == nil { ui = Task { try await AdaptyUI.activate() } }
-                    try await ui?.value
-                    let configuration = try await AdaptyUI.getFlowConfiguration(
-                        forFlow: flow, preferredLocales: Locale.preferredLanguages, products: products
-                    )
-                    return .builder(configuration, accessLevelID: settings.accessLevelID, environment: environment)
-                }
-                let product = products[0]
-                return .native(LifetimeOffer(price: product.localizedPrice, shown: {
-                    try? await Adapty.logShowFlow(flow)
-                }, purchase: {
-                    switch try await Adapty.makePurchase(product: product) {
-                    case .userCancelled: return .cancelled
-                    case .pending: return .pending
-                    case .success(let profile, _):
-                        return .completed(hasAccess: profile.hasLifetimeAccess(settings.accessLevelID, environment: environment))
-                    @unknown default: return .failed
-                    }
-                }))
+                if ui == nil { ui = Task { try await AdaptyUI.activate() } }
+                try await ui?.value
+                let configuration = try await AdaptyUI.getFlowConfiguration(
+                    forFlow: flow, preferredLocales: Locale.preferredLanguages, products: products,
+                    startPayload: ["variables": ["entry": feature?.rawValue ?? "settings"]]
+                )
+                return .builder(configuration, accessLevelID: settings.accessLevelID, environment: environment)
             },
             restore: {
                 let environment = try await core.value
@@ -117,7 +102,7 @@ extension ProClient {
         var purchased = ProcessInfo.processInfo.environment["MUSTAG_UI_TEST_PRO"] == "1"
         return ProClient(
             access: { purchased }, observe: { _ in },
-            paywall: {
+            paywall: { _ in
                 if ProcessInfo.processInfo.arguments.contains("--ui-testing-delay-paywall") {
                     try await Task.sleep(for: .seconds(6))
                 }

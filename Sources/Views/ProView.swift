@@ -89,11 +89,24 @@ struct ProView: View {
     @Binding var paywall: ProPaywall?
     var feature: ProFeature? = nil
     @State private var attempt = 0
+    @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 17
 
     var body: some View {
         Group {
             if pro.canShowPaywall, case let .builder(configuration, levelID, environment) = paywall {
-                builder(configuration, levelID: levelID, environment: environment)
+                // Builder uses fixed point sizes. Reflow before scaling, keeping room for
+                // the scrollable benefits and the fixed purchase bar in short windows.
+                GeometryReader { proxy in
+                    let scale = max(1, min(bodySize / 17, proxy.size.width / 260, proxy.size.height / 320, 1.6))
+                    builder(configuration, levelID: levelID, environment: environment)
+                        .frame(width: proxy.size.width / scale, height: proxy.size.height / scale)
+                        .scaleEffect(scale)
+                        .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
+                }
+            } else if pro.action == .loading {
+                ProgressView(L10n.text("Loading lifetime offer…", "正在加载永久买断…"))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(.systemGroupedBackground))
             } else {
                 status
             }
@@ -104,7 +117,7 @@ struct ProView: View {
         .task(id: attempt) {
             // Settings preloads its offer before navigating. A locked action opens immediately.
             guard attempt > 0 || feature != nil else { return }
-            let content = await pro.loadPaywall()
+            let content = await pro.loadPaywall(for: feature)
             if !Task.isCancelled { paywall = content }
         }
         .onDisappear { paywall = nil }
@@ -231,9 +244,8 @@ struct ProView: View {
                         .accessibilityIdentifier("proNotice")
                 }
                 if !pro.isPro && !pro.awaitingConfirmation {
-                    if pro.action == .loading {
-                        ProgressView(L10n.text("Loading lifetime offer…", "正在加载永久买断…"))
-                    } else if pro.canShowPaywall, case .native(let offer) = paywall {
+                    #if DEBUG
+                    if pro.canShowPaywall, case .testOffer(let offer) = paywall {
                         Button {
                             Task { await pro.purchase(offer) }
                         } label: {
@@ -248,8 +260,9 @@ struct ProView: View {
                         .buttonStyle(.borderedProminent)
                         .disabled(pro.action != nil)
                         .accessibilityIdentifier("proPurchase")
-                        .task { await offer.shown() }
-                    } else if pro.action == nil {
+                    }
+                    #endif
+                    if paywall == nil && pro.action == nil {
                         Button(L10n.text("Try again", "重试")) { attempt += 1 }
                             .buttonStyle(.borderedProminent)
                             .accessibilityIdentifier("proRetry")

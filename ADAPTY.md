@@ -18,7 +18,7 @@ ADAPTY_ACCESS_LEVEL_ID = mustag_pro
 
 ## 后台配置
 
-MusTag 的 [MusTag Pro Lifetime 付费墙](https://app.adapty.io/apps/c3bfb0e5/flows/ec54317b-ba9f-4c33-8ab1-820ef838d4c9/metrics) 已发布。[Placement 列表](https://app.adapty.io/apps/c3bfb0e5/placements) 中的 `default` 使用 Flow 类型，默认受众直接进入该页面。页面支持简体中文和英文，价格取自 StoreKit，只有一个[永久买断商品](https://app.adapty.io/apps/c3bfb0e5/products/6db27c46-ec28-4798-881c-58c07108f968)。旧的 Builder 页面使用测试文案，默认由客户端展示权益和购买按钮，商品和价格仍来自该 Flow。
+MusTag 的 [MusTag Pro Lifetime 付费墙](https://app.adapty.io/apps/c3bfb0e5/flows/ec54317b-ba9f-4c33-8ab1-820ef838d4c9/metrics) 已发布。[Placement 列表](https://app.adapty.io/apps/c3bfb0e5/placements) 中的 `default` 使用 Flow 类型，默认受众直接进入该页面。页面支持简体中文和英文，价格取自 StoreKit，只有一个[永久买断商品](https://app.adapty.io/apps/c3bfb0e5/products/6db27c46-ec28-4798-881c-58c07108f968)。已发布的 Version 2 移除了测试文案，Version 1 保留在版本历史中。后续请在 Builder 中维护权益说明、插画、图标和底部操作区。
 
 | 项目 | 预期值 |
 | --- | --- |
@@ -33,13 +33,14 @@ MusTag 的 [MusTag Pro Lifetime 付费墙](https://app.adapty.io/apps/c3bfb0e5/f
 
 1. 在 [Adapty 的 App Store 集成](https://adapty.io/docs/initial_ios)中核对 Apple 应用和内购凭据。在 App Store Connect 创建或沿用上表的非消耗型商品，配置价格、本地化和销售地区。已有服务器通知接收地址时，先规划现有接收方的转发和切换。
 2. 在 Adapty 建立或选择对应的访问级别。[关联苹果商品](https://adapty.io/docs/create-product)时选择 **Lifetime** 并授予该访问级别。Adapty 的 Non-subscription 类型不会授予访问级别。
-3. 用 [Flow & Paywall Builder](https://adapty.io/docs/ios-quickstart-paywalls) 创建并发布付费墙。只关联上述买断商品，使用商店本地化价格和原生购买操作，放置恢复购买及关闭按钮。如需展示 Builder 页面，请先更新全部语言的权益和按钮文案，移除原来的测试提示。
+3. 用 [Flow & Paywall Builder](https://adapty.io/docs/ios-quickstart-paywalls) 创建并发布付费墙。只关联上述买断商品，保留购买按钮中的商品价格变量、原生购买和恢复购买操作。应用的导航栏提供返回或关闭按钮。
 4. [创建或打开 Placement](https://adapty.io/docs/create-placement)，将发布的内容分配给默认受众并保存发布。客户端按 Placement ID 获取页面。付费墙名称和访问级别 ID 都不能代替 Placement ID。
 
 ## 付费页与权益校验
 
-- 默认使用 SwiftUI 展示权益，用 Adapty 获取商品和本地化价格、记录展示并发起购买。客户端只接受指定访问级别的永久买断商品。缺少价格、商品类型或 ID 不符时禁止购买，仍可单独恢复购买。
-- 如需启用更新后的 Builder 页面，确保 Flow 带布局，且各语言的 Remote Config 均包含 `{"mustag_paywall":"pro_v1"}`。仅在此时激活 AdaptyUI。无标记时使用应用内页面，无需更改线上 Flow。
+- 应用通过 `AdaptyFlowView` 展示 Builder 页面，由 AdaptyUI 记录展示并发起购买，无需 Remote Config 开关。缺少布局或价格、商品不符合要求或加载失败时，显示状态页，可重试或单独恢复购买。
+- 在 Builder 保留由应用设置的字符串变量 `entry`。设置页预加载时传入 `settings`。受限操作分别传入 `batchEdit`、`batchSave`、`batchShare`、`rename` 或 `restore`，由同一页面的条件文本选择对应的本地化标题。新增语言时需覆盖所有分支和默认标题。
+- Builder 使用固定字号。客户端在系统字号较大时根据可用宽高重新排版并放大页面，最多放大到 1.6 倍。修改底部操作区时请复测小窗口中的滚动和按钮可达性。
 - 购买、恢复购买、前台刷新和 Profile 更新共用校验。指定 Access Level 和 `profile.subscriptions` 中的商品记录必须同为 Apple App Store 的有效永久权益，商品 ID 一致，未退款且无到期日。Debug 只接受沙盒记录。Release 在 StoreKit 验证的应用交易属于沙盒时接受沙盒记录，其他情况只接受正式记录。
 - 应用关闭 IDFA、IP 地址收集及 Adapty Attribution，只有 Debug 开启详细日志。分享调试日志前请清除标识符和请求头。
 
@@ -55,7 +56,7 @@ MusTag 的 [MusTag Pro Lifetime 付费墙](https://app.adapty.io/apps/c3bfb0e5/f
 
 ## 验证清单
 
-1. Debug 下的 `--ui-testing` 跳过 SDK 和商店交易。默认模拟免费用户，`MUSTAG_UI_TEST_PRO=1` 模拟已解锁用户，状态仅在测试进程中生效。
+1. Debug 下的 `--ui-testing` 仅使用本地模拟页面，跳过 SDK 和商店交易。默认模拟免费用户，`MUSTAG_UI_TEST_PRO=1` 模拟已解锁用户，状态仅在测试进程中生效。验收线上页面时移除此参数。
 2. 免费用户可单曲匹配、预览、保存和分享。多曲匹配、批量保存和分享、两处重命名规则、从备份恢复都应触发购买页。关闭后保留草稿和选择，购买后仍需重新确认操作。
 3. 进入设置时预加载商品，离开设置取消尚未完成的跳转。网络或页面异常可重试，也可以在状态页单独恢复购买。未找到展示位置时核对公钥、Placement ID、发布状态和默认受众。
 4. 移除 UI 测试参数，按 [沙盒测试步骤](https://adapty.io/docs/test-purchases-in-sandbox)使用沙盒测试账户验证取消、购买成功、等待批准、恢复、重启、重装和退款。确认 TestFlight 交易环境、正式商品可售状态、隐私披露和既有用户的权益安排后再发布。
