@@ -4,31 +4,13 @@ import SwiftUI
 struct WelcomeIllustration: View {
     var body: some View {
         ZStack {
-            record.offset(x: 34, y: -5)
+            VinylRecord().offset(x: 34, y: -5)
             sleeve.offset(x: -32, y: -5)
             tag.rotationEffect(.degrees(-13)).offset(x: 46, y: 44)
         }
         .frame(width: 220, height: 164)
         .accessibilityHidden(true)
         .allowsHitTesting(false)
-    }
-
-    private var record: some View {
-        Circle()
-            .fill(AngularGradient(colors: [.black, Color(white: 0.22), .black, Color(white: 0.38),
-                                           Color(white: 0.04), .black, Color(white: 0.24), .black], center: .center))
-            .overlay {
-                ForEach(0..<14) { ring in
-                    Circle().inset(by: CGFloat(ring) * 3 + 3)
-                        .stroke(.white.opacity(ring.isMultiple(of: 4) ? 0.23 : 0.1), lineWidth: 0.65)
-                }
-                Circle().fill(.pink.gradient).frame(width: 47)
-                Circle().strokeBorder(.white.opacity(0.45)).frame(width: 39)
-                Circle().fill(.black).frame(width: 6)
-                Circle().strokeBorder(.white.opacity(0.28), lineWidth: 0.75)
-            }
-            .frame(width: 130, height: 130)
-            .shadow(color: .black.opacity(0.2), radius: 5, y: 5)
     }
 
     private var sleeve: some View {
@@ -67,6 +49,31 @@ struct WelcomeIllustration: View {
             }
             .frame(width: 80, height: 48)
             .shadow(color: .black.opacity(0.19), radius: 4, y: 3)
+    }
+}
+
+struct VinylRecord: View {
+    var diameter: CGFloat = 130
+
+    var body: some View {
+        Circle()
+            .fill(AngularGradient(colors: [.black, Color(white: 0.22), .black, Color(white: 0.38),
+                                           Color(white: 0.04), .black, Color(white: 0.24), .black], center: .center))
+            .overlay {
+                ForEach(0..<14) { ring in
+                    Circle().inset(by: CGFloat(ring) * 3 + 3)
+                        .stroke(.white.opacity(ring.isMultiple(of: 4) ? 0.23 : 0.1), lineWidth: 0.65)
+                }
+                Circle().fill(.pink.gradient).frame(width: 47)
+                Circle().strokeBorder(.white.opacity(0.45)).frame(width: 39)
+                Circle().fill(.black).frame(width: 6)
+                Circle().strokeBorder(.white.opacity(0.28), lineWidth: 0.75)
+            }
+            .frame(width: 130, height: 130)
+            .shadow(color: .black.opacity(0.2), radius: 5, y: 5)
+            .scaleEffect(diameter / 130)
+            .frame(width: diameter, height: diameter)
+            .accessibilityHidden(true)
     }
 }
 

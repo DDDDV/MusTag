@@ -2317,6 +2317,72 @@ final class MusTagUITests: XCTestCase {
         XCTAssertFalse(capsule.exists)
     }
 
+    func testEditorShowsPendingChangesAndRevertsOneField() {
+        let appearance = XCUIDevice.shared.appearance
+        defer { XCUIDevice.shared.appearance = appearance }
+        XCUIDevice.shared.appearance = .light
+        app.launchArguments = ["--ui-testing", "--ui-testing-shazam", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        launchWithAudio()
+        let song = app.buttons["audioRow_UI Test.m4a"]
+        XCTAssertTrue(song.waitForExistence(timeout: 10))
+        song.tap()
+        let review = app.buttons["trackReviewButton"]
+        XCTAssertTrue(review.waitForExistence(timeout: 5))
+        XCTAssertFalse(review.isEnabled)
+        capture("editor-empty-zh")
+        app.navigationBars["编辑标签"].buttons.element(boundBy: 0).tap()
+        app.buttons["identifyButton"].tap()
+        checkMatchCard(nil)
+        song.tap()
+        let pending = app.staticTexts["trackPendingChanges"]
+        XCTAssertTrue(pending.waitForExistence(timeout: 5))
+        XCTAssertEqual(pending.label, "8 项修改待确认")
+        XCTAssertTrue(review.isEnabled)
+        capture("editor-match-zh")
+        XCUIDevice.shared.appearance = .dark
+        let cover = app.buttons["trackCoverPreview"]
+        XCTAssertTrue(cover.waitForExistence(timeout: 3))
+        capture("editor-match-dark-zh")
+        cover.tap()
+        let done = app.buttons["artworkPreviewDoneButton"]
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        done.tap()
+        let title = app.descendants(matching: .any)["tag_title"].firstMatch
+        XCTAssertEqual(title.value as? String, "Shazam matched title")
+        title.swipeLeft()
+        let revert = app.buttons["trackRevert_title"]
+        XCTAssertTrue(revert.waitForExistence(timeout: 3))
+        revert.tap()
+        XCTAssertEqual(title.value as? String, "Original title")
+        XCTAssertEqual(pending.label, "7 项修改待确认")
+        XCTAssertTrue(review.isEnabled)
+        let artist = app.descendants(matching: .any)["tag_artist"].firstMatch
+        XCTAssertEqual(artist.value as? String, "Shazam matched artist")
+        XCTAssertTrue(cover.isHittable)
+    }
+
+    func testEditorAtAccessibilitySize() throws {
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
+        launchWithAudio()
+        let song = app.buttons["audioRow_UI Test.m4a"]
+        XCTAssertTrue(song.waitForExistence(timeout: 10))
+        song.tap()
+        let review = app.buttons["trackReviewButton"]
+        XCTAssertTrue(review.waitForExistence(timeout: 5))
+        capture("editor-large")
+        try app.performAccessibilityAudit(for: .textClipped)
+        let album = app.descendants(matching: .any)["tag_album"].firstMatch
+        reveal(album)
+        album.tap()
+        album.typeText(" New")
+        XCTAssertFalse(review.exists)
+        XCTAssertTrue(app.buttons["dismissKeyboardButton"].isHittable)
+        app.buttons["dismissKeyboardButton"].tap()
+        XCTAssertTrue(review.waitForExistence(timeout: 3))
+        XCTAssertTrue(review.isEnabled)
+        capture("editor-large-edit")
+    }
+
     func testShazamRecognizesWithoutKeyAndKeepsResultsInDraftUntilSaved() {
         app.terminate()
         app.launchArguments += ["--ui-testing-with-audio", "--ui-testing-shazam"]

@@ -3,7 +3,8 @@ import SwiftUI
 struct TrackEditorView: View {
     @Environment(\.taskHidesBatchActions) private var taskHidesBatchActions
     @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.horizontalSizeClass) private var widthClass
+    @ScaledMetric(relativeTo: .subheadline) private var labelWidth: CGFloat = L10n.isChinese ? 84 : 98
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
     let documentID: UUID
@@ -18,73 +19,7 @@ struct TrackEditorView: View {
         Group {
             if let document = model.document(documentID) {
                 Form {
-                    Section {
-                        HStack(alignment: .top, spacing: 12) {
-                            Image(systemName: "waveform")
-                                .font(.title2)
-                                .foregroundStyle(.indigo)
-                                .padding(.top, 3)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(document.fileName).font(.subheadline.weight(.medium)).textSelection(.enabled)
-                                Text(document.url.deletingLastPathComponent().lastPathComponent)
-                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                            }
-                        }
-                        if let attribution = document.draftShazamAttribution {
-                            ShazamAttributionView(attribution: attribution,
-                                                  linkIdentifier: "draftAppleMusicLink")
-                        }
-                    }
-
-                    Section {
-                        tagInput(.title, document: document)
-                        tagInput(.artist, document: document)
-                        tagInput(.album, document: document)
-                        tagInput(.albumArtist, document: document)
-                    }
-
-                    Section {
-                        tagInput(.year, document: document)
-                        tagInput(.trackNumber, document: document)
-                        tagInput(.discNumber, document: document)
-                        tagInput(.genre, document: document)
-                    } footer: {
-                        Text(L10n.text("Changes stay in the draft until you review and save.", "修改先保存在草稿中，预览确认后才会写入文件。"))
-                    }
-
-                    Section {
-                        VStack(alignment: .leading, spacing: 12) {
-                            ArtworkPreviewButton(artwork: document.draftArtwork)
-                                .accessibilityIdentifier("artworkPreviewButton")
-                            if document.hasArtworkChanges {
-                                Label(L10n.text("New cover · not saved", "新封面 · 尚未保存"), systemImage: "arrow.down.circle")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.indigo)
-                                Button {
-                                    model.resetArtwork(for: documentID)
-                                } label: {
-                                    Text(document.originalArtwork == nil
-                                         ? L10n.text("Discard cover change", "撤销封面修改")
-                                         : L10n.text("Keep original cover", "保留原封面"))
-                                }
-                                .accessibilityIdentifier("resetArtworkButton")
-                            } else {
-                                Text(document.draftArtwork == nil
-                                     ? L10n.text("No embedded cover", "文件暂无内嵌封面")
-                                     : L10n.text("Current cover", "当前封面"))
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .padding(.vertical, 4)
-                    } header: {
-                        Text(L10n.text("Cover", "封面"))
-                    } footer: {
-                        Text(L10n.text("Choose a matching result to download its cover. Tap the image to preview it; it is written only when you review and save.", "选择匹配结果后下载对应封面。点击图片可放大预览，确认保存后才会写入文件。"))
-                    }
-
-                    lyricsSection(for: document)
-
+                    fileSection(for: document)
                     if let error = document.error {
                         Section {
                             Label(error, systemImage: "exclamationmark.circle")
@@ -93,13 +28,41 @@ struct TrackEditorView: View {
                         }
                     }
 
+                    Section {
+                        tagInput(.title, document: document)
+                        tagInput(.artist, document: document)
+                        tagInput(.album, document: document)
+                        tagInput(.albumArtist, document: document)
+                    } header: {
+                        Text(L10n.text("Song", "歌曲信息")).groupedPageHeading()
+                    }
+
+                    Section {
+                        tagInput(.year, document: document)
+                        tagInput(.trackNumber, document: document)
+                        tagInput(.discNumber, document: document)
+                        tagInput(.genre, document: document)
+                    } header: {
+                        Text(L10n.text("Release", "发行信息")).groupedPageHeading()
+                    } footer: {
+                        if document.original != document.draft {
+                            Text(L10n.text("Swipe left on a tag with a blue dot to revert it. Changes are written only after you review and save.",
+                                           "左滑带蓝点的标签可撤销该项修改。预览并确认保存后才会写入文件。"))
+                        } else {
+                            Text(L10n.text("Changes stay in the draft until you review and save.", "修改先保存在草稿中，预览确认后才会写入文件。"))
+                        }
+                    }
+
+                    coverSection(for: document)
+                    lyricsSection(for: document)
+
                     if let candidates = model.candidates[documentID], !candidates.isEmpty {
                         Section {
                             ForEach(candidates) { candidate in
                                 candidateView(candidate)
                             }
                         } header: {
-                            Text(L10n.text("Matching candidates", "匹配候选"))
+                            Text(L10n.text("Matching candidates", "匹配候选")).groupedPageHeading()
                         } footer: {
                             VStack(alignment: .leading, spacing: 6) {
                                 if candidates.contains(where: { $0.score != nil }) {
@@ -119,20 +82,25 @@ struct TrackEditorView: View {
                         }
                     }
                 }
+                .contentMargins(.top, 12, for: .scrollContent)
+                .listSectionSpacing(18)
                 .scrollDismissesKeyboard(.interactively)
+                .frame(maxWidth: 800)
+                .frame(maxWidth: .infinity)
+                .background(Color(uiColor: .systemGroupedBackground))
                 .disabled(model.isWorking)
                 .navigationTitle(L10n.text("Edit tags", "编辑标签"))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     let canShowExport = AudioExportEligibility.canExport(document)
                     if focusedField != nil {
-                        ToolbarItemGroup(placement: .keyboard) {
-                            Spacer()
+                        ToolbarItem(placement: .confirmationAction) {
                             Button(L10n.text("Done", "完成")) { focusedField = nil }
+                                .fontWeight(.semibold)
                                 .accessibilityIdentifier("dismissKeyboardButton")
                         }
                     }
-                    if canShowExport {
+                    if canShowExport && focusedField == nil {
                         ToolbarItem(placement: .topBarTrailing) {
                             Menu {
                                 Button {
@@ -200,8 +168,8 @@ struct TrackEditorView: View {
                         .accessibilityIdentifier("trackMoreButton")
                     }
                 }
-                .safeAreaInset(edge: .bottom) {
-                    if !taskHidesBatchActions {
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if !taskHidesBatchActions && focusedField == nil {
                         trackActionBar(for: document)
                     }
                 }
@@ -239,6 +207,75 @@ struct TrackEditorView: View {
         }
     }
 
+    @ViewBuilder
+    private func fileSection(for document: AudioDocument) -> some View {
+        if widthClass == .regular, typeSize < .xxLarge, let attribution = document.draftShazamAttribution {
+            Section {
+                HStack(spacing: 20) {
+                    TrackFileHeader(document: document)
+                    Divider()
+                    TrackRecognitionRecord(attribution: attribution)
+                }
+                .padding(.vertical, 4)
+            }
+        } else {
+            Section {
+                TrackFileHeader(document: document)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 4))
+            }
+            if let attribution = document.draftShazamAttribution {
+                Section {
+                    TrackRecognitionRecord(attribution: attribution)
+                        .listRowInsets(EdgeInsets(top: 4, leading: 18, bottom: 16, trailing: 18))
+                }
+            }
+        }
+    }
+
+    private func coverSection(for document: AudioDocument) -> some View {
+        Section {
+            if let artwork = document.draftArtwork {
+                HStack(spacing: 16) {
+                    ArtworkPreviewButton(artwork: artwork, size: 72, cornerRadius: 10)
+                        .accessibilityIdentifier("artworkPreviewButton")
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(document.hasArtworkChanges
+                             ? L10n.text("New cover · not saved", "新封面 · 尚未保存")
+                             : L10n.text("Current cover", "当前封面"))
+                            .font(.body.weight(.medium))
+                        Text(ByteCountFormatter.string(fromByteCount: Int64(artwork.byteCount), countStyle: .file))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 4)
+            } else {
+                HStack(spacing: 12) {
+                    Image(systemName: "photo").accessibilityHidden(true)
+                    Text(L10n.text("No embedded cover", "文件暂无内嵌封面"))
+                }
+                .foregroundStyle(.secondary)
+            }
+            if document.hasArtworkChanges {
+                Button {
+                    model.resetArtwork(for: documentID)
+                } label: {
+                    Label(document.originalArtwork == nil
+                          ? L10n.text("Discard cover change", "撤销封面修改")
+                          : L10n.text("Keep original cover", "保留原封面"), systemImage: "arrow.uturn.backward")
+                }
+                .accessibilityIdentifier("resetArtworkButton")
+            }
+        } header: {
+            Text(L10n.text("Cover", "封面")).groupedPageHeading()
+        } footer: {
+            Text(document.draftArtwork == nil
+                 ? L10n.text("Choose a match with artwork to download its cover.", "选择带封面的匹配结果后，会自动下载封面。")
+                 : L10n.text("Tap the cover to preview it. A new cover is embedded only after you review and save.", "轻点封面可放大预览。新封面在确认保存后才会写入文件。"))
+        }
+    }
+
     private func lyricsSection(for document: AudioDocument) -> some View {
         Section {
             VStack(alignment: .leading, spacing: 8) {
@@ -247,13 +284,13 @@ struct TrackEditorView: View {
                         Label(lyrics.summaryLabel,
                               systemImage: lyrics.kind == .synced ? "text.quote" : "doc.plaintext")
                             .font(.subheadline.weight(.medium))
-                            .foregroundStyle(lyrics.kind == .synced ? Color.indigo : .primary)
+                            .foregroundStyle(lyrics.kind == .synced ? Color.blue : .primary)
                             .accessibilityIdentifier("trackLyricsStatus")
                         Spacer()
                         if document.hasLyricsChanges {
                             Text(L10n.text("Not saved", "未保存"))
                                 .font(.caption.weight(.medium))
-                                .foregroundStyle(.indigo)
+                                .foregroundStyle(.blue)
                         }
                     }
                     if let lyricsPreview, !lyricsPreview.isEmpty {
@@ -269,11 +306,10 @@ struct TrackEditorView: View {
                     Label(L10n.text("Lyrics cleared · not saved", "已清空歌词 · 尚未保存"),
                           systemImage: "text.badge.minus")
                         .font(.subheadline)
-                        .foregroundStyle(.indigo)
+                        .foregroundStyle(.blue)
                         .accessibilityIdentifier("trackLyricsStatus")
                 } else {
-                    Text(L10n.text("No embedded lyrics", "文件暂无内嵌歌词"))
-                        .font(.subheadline)
+                    Label(L10n.text("No embedded lyrics", "文件暂无内嵌歌词"), systemImage: "text.quote")
                         .foregroundStyle(.secondary)
                         .accessibilityIdentifier("trackLyricsStatus")
                 }
@@ -358,57 +394,51 @@ struct TrackEditorView: View {
                 .accessibilityIdentifier("resetLyricsButton")
             }
         } header: {
-            Text(L10n.text("Lyrics", "歌词"))
+            Text(L10n.text("Lyrics", "歌词")).groupedPageHeading()
         } footer: {
             Text(L10n.text(
-                "LRCLIB searches using title, artist, album and duration. Synced lyrics embed per format spec (ID3v2 writes SYLT + USLT; FLAC/OGG/OPUS/M4A/APE/WV embed LRC) only after you review and save.",
-                "LRCLIB 仅依据歌名、艺术家、专辑与时长查询歌词。同步歌词按各音频格式规范内嵌（ID3v2 双写 SYLT + USLT；FLAC/OGG/OPUS/M4A/APE/WV 写入 LRC），预览确认后才会写入文件。"
+                "LRCLIB matches lyrics by title, artist, album and duration. Review and save to embed the lyrics.",
+                "LRCLIB 根据歌名、艺术家、专辑和时长匹配歌词。确认保存后，歌词会写入文件。"
             ))
         }
     }
 
     private func trackActionBar(for document: AudioDocument) -> some View {
-        let layout = typeSize.isAccessibilitySize
+        let layout = typeSize >= .xxLarge
             ? AnyLayout(VStackLayout(spacing: 10))
             : AnyLayout(HStackLayout(spacing: 10))
-        return FloatingGlassGroup(spacing: 10) {
-            layout {
-                Button { model.identify([documentID], automaticallyApply: true) } label: {
-                    Label(document.isScrapedOrComplete
-                          ? L10n.text("Re-match", "重新匹配")
-                          : L10n.text("Auto-match", "自动匹配"), systemImage: "waveform")
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                        .foregroundStyle(.indigo)
-                        .frame(maxWidth: .infinity, minHeight: 50)
-                        .padding(.horizontal, 14)
-                        .floatingGlassCapsule(colorScheme: colorScheme, tint: nil, interactive: !model.isWorking)
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(FloatingGlassButtonStyle())
-                .disabled(model.isWorking)
-                .accessibilityIdentifier("trackIdentifyButton")
-
-                Button { showsReview = true } label: {
-                    Text(L10n.text("Review changes", "预览修改"))
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                        .foregroundStyle(document.hasChanges ? Color.white : Color.secondary.opacity(0.6))
-                        .frame(maxWidth: .infinity, minHeight: 50)
-                        .padding(.horizontal, 14)
-                        .floatingGlassCapsule(colorScheme: colorScheme, tint: document.hasChanges ? .indigo : nil, interactive: document.hasChanges)
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(FloatingGlassButtonStyle())
-                .disabled(!document.hasChanges)
-                .accessibilityIdentifier("trackReviewButton")
+        return layout {
+            Button {
+                model.identify([documentID], automaticallyApply: true)
+            } label: {
+                Label(document.isScrapedOrComplete
+                      ? L10n.text("Re-match", "重新匹配")
+                      : L10n.text("Auto-match", "自动匹配"), systemImage: "waveform")
+                    .foregroundStyle(document.hasChanges ? Color.blue : .white)
+                    .frame(maxWidth: .infinity)
             }
+            .tint(document.hasChanges ? Color.blue.opacity(0.12) : .blue)
+            .disabled(model.isWorking)
+            .accessibilityIdentifier("trackIdentifyButton")
+
+            Button { showsReview = true } label: {
+                Text(L10n.text("Review changes", "预览修改"))
+                    .frame(maxWidth: .infinity)
+            }
+            .tint(.blue)
+            .disabled(!document.hasChanges)
+            .accessibilityIdentifier("trackReviewButton")
         }
+        .font(.headline)
+        .buttonStyle(.borderedProminent)
+        .buttonBorderShape(.capsule)
+        .controlSize(.large)
+        .frame(maxWidth: 600)
         .padding(.horizontal, 16)
-        .padding(.top, 6)
-        .padding(.bottom, 8)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity)
+        .background(Color(uiColor: .systemGroupedBackground))
+        .overlay(alignment: .top) { Divider() }
     }
 
     private func candidateView(_ candidate: MetadataCandidate) -> some View {
@@ -448,29 +478,220 @@ struct TrackEditorView: View {
     }
 
     private func tagInput(_ field: TagField, document: AudioDocument) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(field.label).font(.caption).foregroundStyle(.secondary)
-            TextField(field.label, text: Binding(get: {
-                model.document(documentID).map { field.value(in: $0.draft) } ?? ""
-            }, set: { value in
-                guard let current = model.document(documentID) else { return }
-                var tags = current.draft
-                field.set(value, in: &tags)
-                model.updateDraft(tags, for: documentID)
-            }), axis: .vertical)
-            .lineLimit(1...3)
-            .autocorrectionDisabled()
-            .textInputAutocapitalization(.never)
-            .focused($focusedField, equals: field)
-            .accessibilityIdentifier("tag_\(field.rawValue)")
-            if field.value(in: document.original) != field.value(in: document.draft) {
-                Text(L10n.text("Was: ", "原值：") + displayTag(field.value(in: document.original)))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
+        let original = field.value(in: document.original)
+        let draft = field.value(in: document.draft)
+        let changed = original != draft
+        let stacked = typeSize >= .xxLarge
+        let width = widthClass == .regular ? max(labelWidth, 122) : labelWidth
+        let layout = stacked
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 10))
+        let input = Binding<String>(get: {
+            model.document(documentID).map { field.value(in: $0.draft) } ?? ""
+        }, set: { value in
+            guard let current = model.document(documentID) else { return }
+            var tags = current.draft
+            field.set(value, in: &tags)
+            model.updateDraft(tags, for: documentID)
+        })
+
+        return HStack(spacing: 8) {
+            layout {
+                Text(field.label)
+                    .font(.subheadline)
+                    .foregroundStyle(focusedField == field ? Color.blue : .secondary)
+                    .frame(width: stacked ? nil : width, alignment: .leading)
+                    .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    TextField(field.label, text: input,
+                              prompt: Text(changed && draft.isEmpty
+                                           ? L10n.text("Will be cleared", "将清空")
+                                           : L10n.text("Not set", "未填写")), axis: .vertical)
+                        .lineLimit(1...3)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .focused($focusedField, equals: field)
+                        .accessibilityIdentifier("tag_\(field.rawValue)")
+                        .accessibilityHint(changed ? L10n.text("Modified", "已修改") : "")
+                    if changed && !original.isEmpty {
+                        Text(L10n.text("Was: ", "原值：") + original)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            if changed {
+                Circle().fill(.blue).frame(width: 7, height: 7).accessibilityHidden(true)
             }
         }
-        .padding(.vertical, 3)
+        .frame(minHeight: 44)
+        .padding(.vertical, stacked || (changed && !original.isEmpty) ? 8 : 3)
+        .contentShape(Rectangle())
+        .onTapGesture { focusedField = field }
+        .listRowInsets(EdgeInsets(top: 1, leading: 18, bottom: 1, trailing: 18))
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if changed {
+                Button {
+                    model.revertField(field, for: documentID)
+                } label: {
+                    Label(L10n.text("Revert", "撤销"), systemImage: "arrow.uturn.backward")
+                }
+                .tint(.blue)
+                .accessibilityIdentifier("trackRevert_\(field.rawValue)")
+            }
+        }
+    }
+}
+
+private struct TrackFileHeader: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.horizontalSizeClass) private var widthClass
+    let document: AudioDocument
+
+    private var changeCount: Int {
+        TagFieldDiff.changes(from: document.original, to: document.draft).count
+            + (document.hasArtworkChanges ? 1 : 0)
+            + (document.hasLyricsChanges ? 1 : 0)
+    }
+
+    var body: some View {
+        let stacked = typeSize >= .xxLarge
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+                             : AnyLayout(HStackLayout(spacing: 18))
+        let size: CGFloat = widthClass == .regular ? 84 : 76
+        layout {
+            if let artwork = document.draftArtwork {
+                ZStack(alignment: .leading) {
+                    VinylRecord(diameter: size * 0.94).offset(x: size * 0.48)
+                    ArtworkPreviewButton(artwork: artwork, size: size, cornerRadius: size * 0.13)
+                        .shadow(color: .black.opacity(0.18), radius: 4, y: 3)
+                        .accessibilityIdentifier("trackCoverPreview")
+                }
+                .frame(width: size * 1.42, alignment: .leading)
+            } else {
+                WelcomeIllustration()
+                    .scaleEffect(size / 137)
+                    .frame(width: size * 1.52, height: size * 1.2)
+            }
+            VStack(alignment: .leading, spacing: 7) {
+                Text(document.fileName)
+                    .font(.title2.bold())
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                let metadata = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+                                       : AnyLayout(HStackLayout(spacing: 14))
+                metadata {
+                    HStack(spacing: 5) {
+                        Image(systemName: "folder")
+                        Text(document.url.deletingLastPathComponent().lastPathComponent)
+                            .lineLimit(stacked ? nil : 1)
+                            .truncationMode(.middle)
+                    }
+                    if document.duration.isFinite, document.duration > 0 {
+                        let duration = Duration.seconds(document.duration.rounded(.down))
+                        HStack(spacing: 5) {
+                            Image(systemName: "clock")
+                            Text(duration.formatted(.time(pattern: duration >= .seconds(3600) ? .hourMinuteSecond : .minuteSecond)))
+                                .monospacedDigit()
+                        }
+                        .fixedSize()
+                    }
+                }
+                .imageScale(.small)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                let count = changeCount
+                if count > 0 {
+                    HStack(spacing: 6) {
+                        Circle().frame(width: 7, height: 7)
+                        Text(L10n.text(count == 1 ? "1 pending change" : "\(count) pending changes", "\(count) 项修改待确认"))
+                            .font(.subheadline.weight(.medium))
+                            .accessibilityIdentifier("trackPendingChanges")
+                    }
+                    .foregroundStyle(.blue)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+/// Keep the recognized track distinct from the current, editable tags.
+private struct TrackRecognitionRecord: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var showsDetails = false
+    let attribution: ShazamAttribution
+
+    var body: some View {
+        let layout = typeSize >= .xxLarge
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 12))
+        VStack(alignment: .leading, spacing: 6) {
+            layout {
+                HStack(spacing: 6) {
+                    Image(systemName: "shazam.logo.fill")
+                        .font(.title3)
+                        .foregroundStyle(.blue.gradient)
+                        .accessibilityHidden(true)
+                    Text(L10n.text("Shazam recognition record", "Shazam 识别记录"))
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if attribution.metadata != nil || attribution.appleMusicMetadata != nil {
+                    Button { showsDetails = true } label: {
+                        HStack(spacing: 4) {
+                            Text(L10n.text("Details", "识别详情"))
+                            Image(systemName: "chevron.forward").font(.caption.weight(.semibold))
+                        }
+                        .font(.subheadline)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(L10n.text("Recognition details", "识别详情"))
+                    .accessibilityIdentifier("shazamMetadataDetailsButton")
+                }
+            }
+            layout {
+                VStack(alignment: .leading, spacing: 3) {
+                    if !attribution.title.isEmpty {
+                        Text(attribution.title).font(.headline)
+                    }
+                    if !attribution.artist.isEmpty {
+                        Text(attribution.artist).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if let url = attribution.appleMusicURL {
+                    Link(destination: url) {
+                        HStack(spacing: 5) {
+                            Text("Apple Music")
+                            Image(systemName: "arrow.up.right").font(.caption.bold())
+                        }
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.pink)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(.pink.opacity(0.11), in: Capsule())
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: true)
+                    .accessibilityLabel(L10n.text("Listen on Apple Music", "在 Apple Music 中聆听"))
+                    .accessibilityIdentifier("draftAppleMusicLink")
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .sheet(isPresented: $showsDetails) {
+            RecognitionMetadataDetailsView(attribution: attribution)
+        }
     }
 }
 
@@ -611,7 +832,7 @@ private struct MetadataCandidateRow: View {
                 if candidate.source == .shazamKit {
                     Text(L10n.text("Recognized with Shazam", "由 Shazam 识别"))
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(.indigo)
+                        .foregroundStyle(.blue)
                 }
                 if !candidate.tags.album.isEmpty {
                     Text(candidate.tags.album).font(.subheadline).foregroundStyle(.primary)
@@ -634,13 +855,13 @@ private struct MetadataCandidateRow: View {
                 if isApplied {
                     Text(L10n.text("Applied to draft", "已填入草稿"))
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(.indigo)
+                        .foregroundStyle(.blue)
                 }
             }
             Spacer(minLength: 0)
             Image(systemName: isApplied ? "checkmark.circle.fill" : "arrow.down.to.line")
                 .font(.subheadline)
-                .foregroundStyle(isApplied ? Color.indigo : Color.secondary)
+                .foregroundStyle(isApplied ? Color.blue : Color.secondary)
                 .padding(.top, 3)
                 .accessibilityHidden(true)
         }
