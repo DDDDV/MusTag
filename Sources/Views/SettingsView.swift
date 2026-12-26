@@ -1,16 +1,17 @@
 import SwiftUI
 
 private enum SettingsDestination: Hashable {
-    case scrapeScope, matchingRules, lyrics, filename, backups, storage, licenses
+    case pro, scrapeScope, matchingRules, lyrics, filename, backups, storage, licenses
     case license(String)
 }
 
 struct SettingsIcon: View {
     enum Kind {
-        case scope, rules, lyrics, filename, undo, storage, version, licenses, help
+        case pro, scope, rules, lyrics, filename, undo, storage, version, licenses, help
 
         var design: (symbol: String, top: Color, bottom: Color) {
             switch self {
+            case .pro: ("sparkles", .pink, .indigo)
             case .scope: ("scope", .cyan, .blue)
             case .rules: ("slider.horizontal.3", Color(red: 0.60, green: 0.53, blue: 1), .indigo)
             case .lyrics: ("text.quote", Color(red: 1, green: 0.48, blue: 0.43), .pink)
@@ -93,7 +94,12 @@ private struct SettingsRow: View {
 
 struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var pro: ProStore
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var paywall: ProPaywall?
+    @State private var openingPro = false
+    @State private var showProProgress = false
     @State private var key = ""
     @State private var hasLoadedKey = false
     @State private var keyError: String?
@@ -102,6 +108,35 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack(path: $model.settingsNavigationPath) {
             List {
+                if pro.isEnabled {
+                    Section {
+                        Button {
+                            guard !openingPro, pro.action == nil else { return }
+                            openingPro = true
+                        } label: {
+                            HStack {
+                                SettingsRow(icon: .pro, title: "MusTag Pro", value: pro.settingsLabel)
+                                if showProProgress {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Image(systemName: "chevron.right")
+                                        .font(.footnote.weight(.semibold))
+                                        .foregroundStyle(.tertiary)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("MusTag Pro")
+                        .accessibilityValue(showProProgress ? L10n.text("Loading", "正在加载") : pro.settingsLabel)
+                        .accessibilityIdentifier("proSettingsButton")
+                        .task(id: openingPro) {
+                            guard openingPro else { return }
+                            try? await Task.sleep(for: .milliseconds(200))
+                            if !Task.isCancelled && openingPro { showProProgress = true }
+                        }
+                    }
+                }
                 Section {
                     Picker(L10n.text("Recognition service", "识别服务"), selection: $model.recognitionProvider) {
                         ForEach(RecognitionProvider.allCases) { provider in
@@ -242,8 +277,28 @@ struct SettingsView: View {
                 key = model.apiKey
                 hasLoadedKey = true
             }
+            .task(id: pro.canShowPaywall && scenePhase == .active) {
+                if scenePhase == .active { pro.preparePaywall() }
+                else { pro.discardPreparedPaywall() }
+            }
+            .task(id: openingPro) {
+                guard openingPro else { return }
+                let content = await pro.loadPaywall()
+                guard !Task.isCancelled else { return }
+                openingPro = false
+                showProProgress = false
+                guard model.selectedTab == .settings, model.settingsNavigationPath.isEmpty else { return }
+                paywall = content
+                model.settingsNavigationPath.append(SettingsDestination.pro)
+            }
+            .onDisappear {
+                openingPro = false
+                showProProgress = false
+                pro.discardPreparedPaywall()
+            }
             .navigationDestination(for: SettingsDestination.self) { destination in
                 switch destination {
+                case .pro: ProView(paywall: $paywall)
                 case .scrapeScope: ScrapeScopeSettingsView()
                 case .filename: FilenameSettingsView()
                 case .matchingRules: MatchingRulesView()
@@ -529,6 +584,8 @@ private struct LicenseView: View {
                         .accessibilityIdentifier("license-" + name)
                 }
                 NavigationLink("SMBClient · MIT", value: SettingsDestination.license("SMBClient"))
+                NavigationLink("Adapty · MIT", value: SettingsDestination.license("Adapty"))
+                    .accessibilityIdentifier("license-Adapty")
             }
             Section {
                 Link("ShazamKit", destination: URL(string: "https://developer.apple.com/shazamkit/")!)

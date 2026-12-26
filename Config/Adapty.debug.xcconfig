@@ -1,0 +1,5 @@
+// Override these settings per developer in the ignored file below.
+ADAPTY_PUBLIC_SDK_KEY =
+ADAPTY_PLACEMENT_ID = default
+ADAPTY_ACCESS_LEVEL_ID = mustag_pro
+#include? "Secrets.Adapty.xcconfig"

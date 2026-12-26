@@ -1782,6 +1782,54 @@ final class MusTagUITests: XCTestCase {
         XCTAssertTrue(app.buttons["addAudioButton"].firstMatch.waitForExistence(timeout: 3))
     }
 
+    func testSlowPaywallStaysInSettingsUntilReady() {
+        app.launchArguments.append("--ui-testing-delay-paywall")
+        app.launch()
+        let settings = app.tabBars.buttons["Settings"]
+        let row = app.buttons["proSettingsButton"]
+        let loading = NSPredicate(format: "value == %@", "Loading")
+        settings.tap()
+        row.tap()
+        expectation(for: loading, evaluatedWith: row)
+        waitForExpectations(timeout: 2)
+        XCTAssertFalse(app.buttons["proRestore"].exists)
+        XCTAssertFalse(app.buttons["proRetry"].exists)
+
+        // Leaving Settings cancels the pending navigation, even if the request finishes.
+        app.tabBars.buttons["Home"].tap()
+        settings.tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 3))
+        XCTAssertEqual(row.value as? String, "Test purchase")
+        row.tap()
+        XCTAssertTrue(app.buttons["proPurchase"].waitForExistence(timeout: 10))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 3))
+    }
+
+    func testLifetimeProStatusAndRestore() {
+        app.tabBars.buttons["Settings"].tap()
+        let row = app.buttons["proSettingsButton"]
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.tap()
+        let purchase = app.buttons["proPurchase"]
+        XCTAssertTrue(purchase.waitForExistence(timeout: 5))
+        XCTAssertTrue(purchase.label.contains("$4.99"))
+        let restore = app.buttons["proRestore"]
+        restore.tap()
+        let notice = app.staticTexts["proNotice"]
+        XCTAssertTrue(notice.waitForExistence(timeout: 3))
+        XCTAssertEqual(notice.label, "No lifetime purchase found.")
+        purchase.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["proActive"].firstMatch.waitForExistence(timeout: 3))
+        XCTAssertFalse(purchase.exists)
+        restore.tap()
+        XCTAssertEqual(notice.label, "Lifetime purchase restored.")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertEqual(row.value as? String, "Lifetime · Test")
+        app.tabBars.buttons["Home"].tap()
+        XCTAssertTrue(app.buttons["addAudioButton"].firstMatch.waitForExistence(timeout: 3))
+    }
+
     func testLicensesAreReadableOffline() {
         app.tabBars.buttons["Settings"].tap()
         let licenses = app.buttons["licensesButton"]
@@ -1800,6 +1848,14 @@ final class MusTagUITests: XCTestCase {
             XCTAssertTrue(text.waitForExistence(timeout: 3))
             XCTAssertTrue(text.label.localizedCaseInsensitiveContains("Redistribution and use"), name)
         }
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        let adapty = app.buttons["license-Adapty"]
+        if !adapty.isHittable { app.swipeUp() }
+        adapty.tap()
+        XCTAssertTrue(text.waitForExistence(timeout: 3))
+        XCTAssertTrue(text.label.contains("MIT License"))
+        XCTAssertTrue(text.label.contains("Adapty Tech Inc."))
+        XCTAssertTrue(text.label.contains("simdjson"))
     }
 
     func testFilenameSettingPersistsAndUndoRestoresOriginalName() throws {

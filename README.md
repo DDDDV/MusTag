@@ -5,10 +5,26 @@
 ## 打开和运行
 
 1. 使用 Xcode 打开 `MusTag.xcodeproj`，选择 `MusTag` Scheme。
-2. 选择已安装的 iPhone 或 iPad 模拟器运行。真机运行时，在 Signing & Capabilities 中选择自己的开发团队，并按需修改 Bundle Identifier。
-3. 工程已包含固定版本的第三方源码；正常构建不需要下载依赖，也不需要安装包管理器。
+2. 选择已安装的 iPhone 或 iPad 模拟器运行。真机运行时，在 Signing & Capabilities 中选择可为 `app.mustag` 签名的开发团队。
+3. 首次构建时 Xcode 通过 Swift Package Manager 获取锁定的 Adapty iOS SDK 4.8.0。音频解码器和 SMBClient 使用仓库内的源码。
 
 工程使用本机已有的 XcodeGen 生成。修改 `project.yml` 后，可以运行 `xcodegen generate` 更新工程；日常使用直接打开 `.xcodeproj` 即可。
+
+### Bundle ID
+
+| Xcode 目标 | Debug 和 Release 共用的 Bundle ID |
+| --- | --- |
+| MusTag | `app.mustag` |
+| MusTagTests | `app.mustag.tests` |
+| MusTagUITests | `app.mustag.uitests` |
+
+Apple Developer、App Store Connect 和 Adapty 中的 iOS 应用应统一使用主应用 ID `app.mustag`。真机测试前，请在 Apple Developer 核对该 ID 的注册、签名及 ShazamKit、MusicKit 和 App 内购买能力。旧 App ID 的验证记录仅供历史参考。
+
+切换 Bundle ID 后，旧测试版和新版使用各自的本地数据。卸载旧版前，请先保存需要的草稿并导出音频。新版可重新导入文件，旧版撤销记录不会随音频迁移。
+
+## MusTag Pro 测试
+
+Debug 版配置 Adapty 公开 SDK Key 后，可在「设置 → MusTag Pro」通过 Paywall Builder 测试永久买断、恢复购买和 Pro 状态。现有功能继续免费，Release 暂未开放购买。商品、展示位置和 Apple 沙盒配置见 [Adapty 联调指南](ADAPTY.md)。
 
 ## 支持格式
 
@@ -96,7 +112,7 @@ ShazamKit 和 MusicKit 均使用系统框架，不新增第三方依赖。Shazam
 
 批量 Shazam 识别最多同时处理 3 个文件，每次匹配使用独立的 `SHSession`；单个文件内的片段仍依次尝试。并发上限覆盖解码、识别、Apple Music 补全和封面处理，是应用的资源控制值，不代表 Apple 公布的服务额度。文件完成后即更新进度并保存草稿，单个文件失败不影响其他文件；取消会停止排队并取消正在处理的任务，保留已完成的草稿。AcoustID 仍按文件串行处理并遵守原有请求间隔。
 
-首次真实识别前，需要在 [Apple Developer → Certificates, Identifiers & Profiles](https://developer.apple.com/help/account/services/shazamkit/) 中为实际使用的 App ID 启用 **App Services → ShazamKit**，并用对应开发团队签名。工程已链接系统 ShazamKit.framework，但代码和模拟测试无法替代账户侧服务启用。项目保留现有 Bundle Identifier/签名团队；若使用自己的团队，请同步修改 App ID 和签名配置。
+首次真实识别前，需要在 [Apple Developer → Certificates, Identifiers & Profiles](https://developer.apple.com/help/account/services/shazamkit/) 中为 `app.mustag` 启用 **App Services → ShazamKit**，并用对应开发团队签名。工程已链接系统 ShazamKit.framework，仍需在账号中确认服务已启用。
 
 Apple Music 补全还需要在同一 App ID 的 **App Services → MusicKit** 中启用服务，使 MusicKit 能自动生成开发者令牌。工程已链接 MusicKit.framework，并在 Info.plist 配置 `NSAppleMusicUsageDescription`。首次需要查询 Apple Music 时，系统会请求音乐访问授权；拒绝后仍可使用 Shazam 基础识别和手动编辑，可在系统设置中重新授权。此流程只查询目录元数据，不读取个人曲库、修改播放列表或发起播放。
 
@@ -120,7 +136,7 @@ xcodebuild -project MusTag.xcodeproj -scheme MusTag \
   -disableAutomaticPackageResolution -skipPackageUpdates test
 ```
 
-如果本机存在重名模拟器，请使用 `id=设备 UUID` 替代名称。测试不自动下载运行时或依赖。可将 `TEST_RUNNER_MUSTAG_DSF_SAMPLES` 设为四个外部 DSF 回归样本所在的本地目录，以包含该项可选测试。
+如果本机存在重名模拟器，请使用 `id=设备 UUID` 替代名称。测试前请确认目标运行时已安装，且 Xcode 已解析锁定的 Adapty 包。可将 `TEST_RUNNER_MUSTAG_DSF_SAMPLES` 设为四个外部 DSF 回归样本所在的本地目录，以包含该项可选测试。
 
 测试覆盖十种格式的标签与封面、编码音频保持、备份和逐字节撤销、真实指纹与签名、识别响应解析，以及基本 UI 流程。WebDAV、FTP 和 WiFi 传输使用本机回环测试服务器；音乐服务器与识别测试使用固定响应，不会消耗服务额度。
 
@@ -177,7 +193,7 @@ xcodebuild -project MusTag.xcodeproj -scheme MusTag \
 - iPhone 16 Pro / iOS 18.6：147 项核心测试和 4 条受影响 UI 流程通过，覆盖 MusicKit 授权与精确 ID 查询、版本选择、年份/曲序/碟号、失败和取消、来源持久化、保存备份与恢复。
 - MusicBrainz 查询、手动搜索及 AcoustID 关联查询已移除，封面下载仅接受 Apple 图片域名。AcoustID 保留基础识别及固定 90% 自动匹配门槛。
 - 验证使用注入的固定响应，不代表真实在线查询已通过；仍需在签名设备上完成系统授权和在线验证。
-- 已在团队 `947X8JA62C` 的 `app.mustag.personal` 后台启用 MusicKit，保存后重新打开 App Services 确认勾选；真实手机目录查询仍需重新识别验证。
+- 当时已在团队 `947X8JA62C` 的旧 App ID 上启用并复查 MusicKit。当前的 `app.mustag` 需单独确认服务状态并验证真机目录查询。
 - 补全失败提示现区分开发者令牌、账户/权限、网络、目录无结果及标识冲突；74 项相关测试通过。该诊断改进需要重新构建应用后生效。
 - 日志：`work/apple-music-validation.log`、`work/apple-music-diagnostics-test.log`。
 - 候选合并与专辑选择优化：71 项相关单元测试、3 条 UI 流程通过，覆盖相同 Apple Music 歌曲去重、不同发行条目保留、冲突时保护手工草稿、采用后恢复原发行字段和封面，以及取消候选加载时草稿持久化。模拟器使用固定响应；日志：`work/merged-candidates-test.log`、`work/merged-candidates-final-test.log`。
@@ -203,7 +219,7 @@ xcodebuild -project MusTag.xcodeproj -scheme MusTag \
 - iPhone 16 Pro / iOS 18.6：119 项核心测试全部通过；新增签名转换、匹配超时/取消、Shazam 草稿及来源持久化、封面域隔离等测试。
 - 14 项 UI 用例首轮 13 项通过；修复候选行空白区域无法点击后，封面选择/保存/恢复、AcoustID 自动匹配及 Shazam 无 Key 识别三条相关流程复测全部通过。
 - 通用 iPhone Release 构建通过（未签名）；保留原 Bundle Identifier 和开发团队。
-- 已在开发者团队 `947X8JA62C` 下注册明确的 App ID `app.mustag.personal`，启用 ShazamKit App Service，并重新打开后台记录确认保存成功。
+- 当时已在团队 `947X8JA62C` 的旧 App ID 上启用并复查 ShazamKit。当前的 `app.mustag` 需单独确认服务状态。
 - 测试使用真实本地音频与固定服务响应，不发送实际识别请求。服务启用后的真机联网识别及真实返回的封面链接尚未验证。
 - 日志：`work/shazam-core-test.log`、`work/shazam-ui-test.log`、`work/shazam-ui-final-test.log`、`work/shazam-device-build.log`。
 
