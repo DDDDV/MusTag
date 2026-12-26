@@ -18,15 +18,15 @@ ADAPTY_ACCESS_LEVEL_ID = mustag_pro
 
 ## 首次启动引导
 
-[MusTag Onboarding](https://app.adapty.io/flows/c94f4d28-ec8c-4c8c-83b4-e5a301327c75/builder) 使用独立的 [`onboarding` 展示位置](https://app.adapty.io/placements/flows/01532fa7-03b9-4dc4-9c46-f51109886f14)，不绑定商品。`default` 继续用于 Pro。只有资料库读取成功、此前没有索引、没有内容或维护警告且尚未完成引导时才加载。跳过、完成、加载失败或超过 7 秒时进入正常界面，记录本机完成状态。未配置 SDK 时直接进入资料库。
+[MusTag Onboarding](https://app.adapty.io/flows/c94f4d28-ec8c-4c8c-83b4-e5a301327c75/builder) 使用独立的 [`onboarding` 展示位置](https://app.adapty.io/placements/flows/01532fa7-03b9-4dc4-9c46-f51109886f14)，不绑定商品。`default` 继续用于 Pro。只有资料库读取成功、此前没有索引、没有内容或维护警告且尚未完成引导时才加载。仅加载期间可点“跳过”。完成引导、跳过加载、加载失败或加载超出 7 秒时进入资料库，记录本机完成状态。未配置 SDK 时直接进入资料库。
 
-| 页面 | 主按钮 | 跳过 |
+| 页面 | 继续 | 返回 |
 | --- | --- | --- |
-| 从一首歌开始 | 进入第二页 | 结束引导 |
-| 补全专辑信息 | 发出 `requestPermission`，类型为 `music`。未决定时请求 MusicKit 授权 | 进入第三页 |
-| 通过 Wi-Fi 传歌 | 发出 `requestPermission`，类型为 `local_network`。用 Bonjour 确认本地网络可用 | 结束引导 |
+| 从一首歌开始 | 进入第二页，不申请权限 | 无 |
+| 补全专辑信息 | 发出 `requestPermission`，类型为 `music`。仅在尚未决定时请求 MusicKit 授权，随后进入第三页 | 回到第一页 |
+| 通过 Wi-Fi 传歌 | 发出 `requestPermission`，类型为 `local_network`。用 Bonjour 检查本地网络访问，随后结束引导 | 回到第二页 |
 
-授权事件只绑定在按钮点击上。两页都通过 `onResult.response` 继续。客户端在确认可用后显示绿色对号，再向 Adapty 返回结果。拒绝、受限或无法确认时直接继续。跳过后仍能在具体功能首次使用时申请。系统用途说明位于中英文 `InfoPlist.strings`。
+只有第二、三页的“继续”触发授权事件。两页都通过 `onResult.response` 继续。客户端在确认可用后显示绿色对号，再向 Adapty 返回结果。拒绝、受限或无法确认时直接继续。系统用途说明位于中英文 `InfoPlist.strings`。
 
 本地网络检查短暂发布并查找使用随机名称的 `_mustag-check._tcp` 服务，不接受连接，不传输音乐，检查结束即停止。没有发现服务时不显示成功，也不把结果保存为系统拒绝。修改 Builder 底部按钮尺寸时，请同步检查 [OnboardingView](Sources/Views/OnboardingView.swift) 的反馈位置。按 [Apple 本地网络隐私说明](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy) 在真机分别复测首次允许、拒绝和从系统设置重新开启。
 
