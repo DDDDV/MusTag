@@ -268,8 +268,8 @@ private struct BackupInformation: ViewModifier {
 
     private let title = L10n.text("Safe local save", "安全本地保存")
     private let message = L10n.text(
-        "Changes are saved to the MusTag folder in Files. Before each save, MusTag keeps the original tags and covers on this device for undo. Remote and imported source files are never changed.",
-        "修改仅保存到本机 MusTag 文件夹。每次保存前，MusTag 都会在本机保留原标签和封面，以便撤销。远程文件和导入来源的文件不会被修改。"
+        "Changes are saved to the MusTag folder in Files. MusTag backs up tags and covers on this device before each save. Restoring a backup requires Pro. Remote and imported source files are never changed.",
+        "修改仅保存到本机 MusTag 文件夹。每次保存前会自动备份原标签和封面，从备份恢复需解锁 Pro。远程文件和导入来源的文件不会被修改。"
     )
 
     func body(content: Content) -> some View {
@@ -303,6 +303,7 @@ private struct BackupInformation: ViewModifier {
 struct ReviewSheet: View {
     let documentIDs: [UUID]
     @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var pro: ProStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
     private struct FilenameRequest: Equatable {
@@ -329,10 +330,13 @@ struct ReviewSheet: View {
     }
 
     private var isBatch: Bool { documentIDs.count > 1 }
+    private var currentPolicy: SaveFilenamePolicy {
+        pro.isPro ? (overridePolicy ?? model.saveFilenamePolicy) : .keepOriginal
+    }
 
     var body: some View {
         let snapshot = cachedSnapshot ?? ReviewSnapshot(documents: model.documents, targetIDs: documentIDs)
-        let policy = overridePolicy ?? model.saveFilenamePolicy
+        let policy = currentPolicy
         let inputs = policy == .keepOriginal ? [] : snapshot.items.compactMap { item in
             excludedIDs.contains(item.id) || keptNames.contains(item.id) ? nil : item.renameInput
         }
@@ -386,12 +390,20 @@ struct ReviewSheet: View {
                                     Text(selection.summary(total: snapshot.items.count))
                                         .accessibilityIdentifier("reviewSelectionSummary")
                                 }
+                                if !pro.isPro {
+                                    Text(L10n.text("Automatic backup is free. Restoring requires Pro.",
+                                                   "自动备份免费，从备份恢复需解锁 Pro。"))
+                                        .accessibilityIdentifier("reviewBackupAccess")
+                                }
                             } actionButton: {
-                                Button(L10n.text("Save changes", "保存修改")) {
+                                Button(selection.fileCount > 1 && !pro.isPro
+                                       ? L10n.text("Batch save · Pro", "批量保存 · Pro")
+                                       : L10n.text("Save changes", "保存修改")) {
                                     let ids = snapshot.selectedIDs(excludedIDs: excludedIDs)
                                     guard !ids.isEmpty, !model.isWorking else { return }
-                                    model.save(ids, policy: policy, keepNames: keptNames, confirmedNames: names)
-                                    dismiss()
+                                    if model.save(ids, policy: policy, keepNames: keptNames, confirmedNames: names) {
+                                        dismiss()
+                                    }
                                 }
                                 .disabled(selection.fileCount == 0 || model.isWorking || !ready)
                                 .accessibilityIdentifier("confirmSaveButton")
@@ -426,6 +438,7 @@ struct ReviewSheet: View {
         .tint(.primary)
         .presentationDragIndicator(.visible)
         .libraryNotice()
+        .proOffers(for: [.batchSave, .rename])
         .onAppear { model.isShowingReview = true }
         .onDisappear { model.isShowingReview = false }
         .onReceive(model.$documents) { documents in
@@ -583,16 +596,19 @@ struct ReviewSheet: View {
             Menu {
                 ForEach(SaveFilenamePolicy.allCases, id: \.self) { policy in
                     Button {
+                        guard policy == .keepOriginal || pro.require(.rename) else { return }
                         overridePolicy = policy
                     } label: {
-                        if policy == (overridePolicy ?? model.saveFilenamePolicy) {
+                        if policy == currentPolicy {
                             Label(policy.label, systemImage: "checkmark")
+                        } else if !pro.isPro {
+                            Label(policy.label + " · Pro", systemImage: "lock.fill")
                         } else { Text(policy.label) }
                     }
                     .accessibilityIdentifier("reviewFilenamePolicy_\(policy.rawValue)")
                 }
             } label: {
-                Text(L10n.text("Filename for this save", "本次保存的文件名") + " · " + (overridePolicy ?? model.saveFilenamePolicy).label)
+                Text(L10n.text("Filename for this save", "本次保存的文件名") + " · " + currentPolicy.label)
             }
             .accessibilityIdentifier("reviewFilenameMenu")
             Button(L10n.text("About saving and undo", "关于保存与撤销")) {

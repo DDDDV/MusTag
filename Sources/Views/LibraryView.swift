@@ -91,6 +91,7 @@ private struct LibraryContentsView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var pro: ProStore
     var folder: AudioFolder? = nil
     @State private var selecting = false
     @State private var selected: Set<UUID> = []
@@ -538,7 +539,7 @@ private struct LibraryContentsView: View {
                             L10n.text(
                                 exportable.count == 1 ? "Share audio (1 file)" : "Share audio (\(exportable.count) files)",
                                 "分享文件夹内音频（\(exportable.count) 首）"
-                            ),
+                            ) + (exportable.count > 1 && !pro.isPro ? " · Pro" : ""),
                             systemImage: "square.and.arrow.up"
                         )
                     }
@@ -704,6 +705,7 @@ private struct LibraryContentsView: View {
         .buttonStyle(FloatingGlassButtonStyle())
         .disabled(!enabled)
         .accessibilityLabel(L10n.text("Fetch lyrics", "仅刮削歌词"))
+        .proLock(targets.count > 1 && !pro.isPro)
         .accessibilityIdentifier("fetchLyricsButton")
     }
 
@@ -756,6 +758,7 @@ private struct LibraryContentsView: View {
             .buttonStyle(FloatingGlassButtonStyle())
             .disabled(!enabled)
             .accessibilityLabel(L10n.text("Share \(exportable.count) files", "分享 \(exportable.count) 个文件"))
+            .proLock(!pro.isPro)
             .accessibilityIdentifier("batchShareButton")
         }
     }
@@ -808,6 +811,7 @@ private struct LibraryContentsView: View {
             .buttonStyle(FloatingGlassButtonStyle())
             .disabled(!enabled)
             .accessibilityLabel(L10n.text("Auto-match", "自动匹配"))
+            .proLock(targets.count > 1 && !pro.isPro)
             .accessibilityIdentifier("identifyButton")
         } else {
             Button {
@@ -831,6 +835,7 @@ private struct LibraryContentsView: View {
             }
             .buttonStyle(FloatingGlassButtonStyle())
             .disabled(!enabled)
+            .proLock(targets.count > 1 && !pro.isPro)
             .accessibilityIdentifier("identifyButton")
         }
     }
@@ -895,6 +900,7 @@ private struct LibraryContentsView: View {
                         .buttonStyle(FloatingGlassButtonStyle())
                         .disabled(targets.isEmpty)
                         .accessibilityLabel(L10n.text("Auto-match", "自动匹配"))
+                        .proLock(targets.count > 1 && !pro.isPro)
                         .accessibilityIdentifier("identifyButton")
 
                         browsingReviewPill(changed: changed, fullWidth: false)
@@ -940,6 +946,7 @@ private struct LibraryContentsView: View {
         .buttonStyle(FloatingGlassButtonStyle())
         .disabled(targets.isEmpty)
         .accessibilityLabel(L10n.text("Fetch lyrics", "仅刮削歌词"))
+        .proLock(targets.count > 1 && !pro.isPro)
         .accessibilityIdentifier("fetchLyricsButton")
     }
 
@@ -959,6 +966,7 @@ private struct LibraryContentsView: View {
         }
         .buttonStyle(FloatingGlassButtonStyle())
         .disabled(targets.isEmpty)
+        .proLock(targets.count > 1 && !pro.isPro)
         .accessibilityIdentifier("fetchLyricsButton")
     }
 
@@ -990,6 +998,7 @@ private struct LibraryContentsView: View {
                 Label(L10n.text("Fetch lyrics only", "仅刮削歌词"), systemImage: "text.quote")
             }
         }
+        .proLock(targets.count > 1 && !pro.isPro)
         .accessibilityIdentifier("identifyButton")
     }
 

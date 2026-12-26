@@ -1,38 +1,109 @@
 import SwiftUI
-#if DEBUG
+import StoreKit
 import Adapty
 import AdaptyUI
-#endif
 
 extension ProStore {
     var settingsLabel: String {
-        if isPro { return L10n.text("Lifetime · Test", "永久版 · 测试") }
-        return L10n.text("Test purchase", "测试购买")
+        if isPro { return L10n.text("Lifetime", "永久版") }
+        if awaitingConfirmation { return L10n.text("Pending", "等待确认") }
+        return L10n.text("Unlock", "解锁")
+    }
+}
+
+private extension ProFeature {
+    var title: String {
+        switch self {
+        case .batchEdit: L10n.text("Edit multiple tracks", "一次整理多首歌曲")
+        case .batchSave: L10n.text("Save selected tracks", "一次保存所选修改")
+        case .batchShare: L10n.text("Share multiple files", "同时分享多个文件")
+        case .rename: L10n.text("Name files from tags", "用标签整理文件名")
+        case .restore: L10n.text("Undo a saved edit", "恢复保存前的版本")
+        }
+    }
+}
+
+extension View {
+    // Present from the active sheet so a purchase never dismisses the user's work.
+    func proOffers(for features: Set<ProFeature>) -> some View {
+        modifier(ProOfferPresenter(features: features))
+    }
+
+    func proLock(_ locked: Bool) -> some View {
+        overlay(alignment: .topTrailing) {
+            if locked {
+                Image(systemName: "lock.fill")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 17, height: 17)
+                    .background(.indigo, in: Circle())
+                    .overlay { Circle().strokeBorder(Color(.systemBackground), lineWidth: 1) }
+                    .offset(x: 2, y: -2)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .accessibilityValue(locked ? L10n.text("Requires Pro", "需解锁 Pro") : "")
+    }
+}
+
+private struct ProOfferPresenter: ViewModifier {
+    @EnvironmentObject private var pro: ProStore
+    let features: Set<ProFeature>
+
+    func body(content: Content) -> some View {
+        content.sheet(item: Binding(
+            get: { pro.requestedFeature.flatMap { features.contains($0) ? $0 : nil } },
+            set: { pro.requestedFeature = $0 }
+        )) { feature in
+            ProOfferSheet(feature: feature)
+        }
+    }
+}
+
+private struct ProOfferSheet: View {
+    @EnvironmentObject private var pro: ProStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var paywall: ProPaywall?
+    let feature: ProFeature
+
+    var body: some View {
+        NavigationStack {
+            ProView(paywall: $paywall, feature: feature)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(L10n.text("Close", "关闭"), systemImage: "xmark") { dismiss() }
+                            .accessibilityIdentifier("closeProOffer")
+                    }
+                }
+        }
+        .tint(.indigo)
+        .onChange(of: pro.isPro, initial: true) { _, active in
+            if active { dismiss() }
+        }
     }
 }
 
 struct ProView: View {
     @EnvironmentObject private var pro: ProStore
     @Binding var paywall: ProPaywall?
+    var feature: ProFeature? = nil
     @State private var attempt = 0
 
     var body: some View {
-        ZStack {
-            #if DEBUG
-            if pro.canShowPaywall, case let .builder(configuration, levelID) = paywall {
-                builder(configuration, levelID: levelID)
+        Group {
+            if pro.canShowPaywall, case let .builder(configuration, levelID, environment) = paywall {
+                builder(configuration, levelID: levelID, environment: environment)
             } else {
                 status
             }
-            #else
-            status
-            #endif
         }
-        .navigationTitle("MusTag Pro · Sandbox")
+        .navigationTitle("MusTag Pro")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .task(id: attempt) {
-            guard attempt > 0 else { return }
+            // Settings preloads its offer before navigating. A locked action opens immediately.
+            guard attempt > 0 || feature != nil else { return }
             let content = await pro.loadPaywall()
             if !Task.isCancelled { paywall = content }
         }
@@ -42,8 +113,7 @@ struct ProView: View {
         }
     }
 
-    #if DEBUG
-    private func builder(_ configuration: AdaptyUI.FlowConfiguration, levelID: String) -> some View {
+    private func builder(_ configuration: AdaptyUI.FlowConfiguration, levelID: String, environment: AppStore.Environment) -> some View {
         AdaptyFlowView(
             flowConfiguration: configuration,
             didStartPurchase: { _ in pro.purchaseStarted() },
@@ -52,7 +122,7 @@ struct ProView: View {
                 case .userCancelled: pro.purchaseFinished(.cancelled)
                 case .pending: pro.purchaseFinished(.pending)
                 case .success(let profile, _):
-                    pro.purchaseFinished(.completed(hasAccess: profile.hasLifetimeAccess(levelID)))
+                    pro.purchaseFinished(.completed(hasAccess: profile.hasLifetimeAccess(levelID, environment: environment)))
                 @unknown default: pro.purchaseFinished(.failed)
                 }
             },
@@ -62,7 +132,7 @@ struct ProView: View {
             },
             didStartRestore: { pro.restoreStarted() },
             didFinishRestore: { profile in
-                pro.restoreFinished(hasAccess: profile.hasLifetimeAccess(levelID))
+                pro.restoreFinished(hasAccess: profile.hasLifetimeAccess(levelID, environment: environment))
                 paywall = nil
             },
             didFailRestore: { _ in
@@ -82,41 +152,108 @@ struct ProView: View {
         pro.paywallFailed()
         paywall = nil
     }
-    #endif
 
     private var status: some View {
         ScrollView {
-            VStack(spacing: 20) {
-                WelcomeIllustration()
-                if pro.isPro {
-                    Label(L10n.text("Lifetime access active", "已开通永久版"), systemImage: "checkmark.seal.fill")
-                        .font(.title3.bold())
-                        .foregroundStyle(.green)
-                        .accessibilityIdentifier("proActive")
-                } else if pro.action == .loading {
-                    ProgressView(L10n.text("Loading lifetime offer…", "正在加载永久买断…"))
+            VStack(spacing: 16) {
+                WelcomeIllustration().scaleEffect(0.64).frame(height: 106)
+                VStack(spacing: 6) {
+                    if pro.isPro {
+                        Label(L10n.text("Lifetime access active", "已开通永久版"), systemImage: "checkmark.seal.fill")
+                            .font(.title3.bold())
+                            .foregroundStyle(.green)
+                            .accessibilityIdentifier("proActive")
+                    } else {
+                        Text(feature?.title ?? L10n.text("Unlock MusTag Pro", "解锁 MusTag Pro"))
+                            .font(.title.bold())
+                            .accessibilityIdentifier("proFeatureTitle")
+                        Text(L10n.text("One purchase. Lifetime access.", "一次买断，永久使用。"))
+                            .foregroundStyle(.secondary)
+                    }
                 }
+                VStack(alignment: .leading, spacing: 16) {
+                    benefit("square.stack.3d.up.fill", L10n.text("Batch editing", "批量编辑"),
+                            L10n.text("Match tags and lyrics, review the changes and save them together.",
+                                      "批量匹配标签和歌词，核对后一起保存。"))
+                    benefit("character.cursor.ibeam", L10n.text("Rename on save", "按规则重命名"),
+                            L10n.text("Use titles, artists or track numbers.",
+                                      "保存时用歌名、艺术家或曲序整理文件名。"))
+                    benefit("square.and.arrow.up", L10n.text("Batch sharing", "批量分享"),
+                            L10n.text("Share tracks or entire folders at once.",
+                                      "一次分享多首歌曲或整个文件夹内的音乐。"))
+                    benefit("clock.arrow.circlepath", L10n.text("Restore from backup", "从备份恢复"),
+                            L10n.text("Recover previous tags, artwork and filenames.",
+                                      "还原保存前的标签、封面和文件名。"))
+                }
+                .padding(18)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
+                Text(L10n.text("Identify, edit, save and share single tracks for free.",
+                               "单曲识别、编辑、保存和分享均可免费使用。"))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: 460)
+            .padding(20)
+            .frame(maxWidth: .infinity)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) { purchaseActions }
+        .multilineTextAlignment(.center)
+        .background(Color(.systemGroupedBackground))
+    }
+
+    private func benefit(_ symbol: String, _ title: String, _ detail: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: symbol)
+                .font(.title3.weight(.medium))
+                .frame(width: 30)
+                .foregroundStyle(.indigo)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.headline)
+                Text(detail).font(.subheadline).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .multilineTextAlignment(.leading)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var purchaseActions: some View {
+        VStack(spacing: 8) {
+            if !pro.isEnabled {
+                Text(L10n.text("Purchases are unavailable in this build.", "当前版本暂不支持购买。"))
+                    .foregroundStyle(.secondary)
+            } else {
                 if let notice = pro.notice {
                     Text(notice.message)
+                        .font(.callout)
                         .foregroundStyle(.secondary)
                         .accessibilityIdentifier("proNotice")
                 }
-                if !pro.isPro && !pro.awaitingConfirmation && pro.action == nil {
-                    #if DEBUG
-                    if case .fixture(let purchase) = paywall {
-                        Button(L10n.text("Test purchase · $4.99", "测试买断 · $4.99")) {
-                            pro.purchaseStarted()
-                            purchase()
-                            pro.purchaseFinished(.completed(hasAccess: true))
+                if !pro.isPro && !pro.awaitingConfirmation {
+                    if pro.action == .loading {
+                        ProgressView(L10n.text("Loading lifetime offer…", "正在加载永久买断…"))
+                    } else if pro.canShowPaywall, case .native(let offer) = paywall {
+                        Button {
+                            Task { await pro.purchase(offer) }
+                        } label: {
+                            if pro.action == .purchasing {
+                                ProgressView().tint(.white).frame(maxWidth: .infinity)
+                            } else {
+                                Text(L10n.text("Unlock Pro · \(offer.price)", "解锁 Pro · \(offer.price)"))
+                                    .font(.headline).frame(maxWidth: .infinity)
+                            }
                         }
+                        .controlSize(.large)
                         .buttonStyle(.borderedProminent)
+                        .disabled(pro.action != nil)
                         .accessibilityIdentifier("proPurchase")
-                    } else {
+                        .task { await offer.shown() }
+                    } else if pro.action == nil {
                         Button(L10n.text("Try again", "重试")) { attempt += 1 }
                             .buttonStyle(.borderedProminent)
                             .accessibilityIdentifier("proRetry")
                     }
-                    #endif
                 }
                 Button {
                     Task { await pro.restore() }
@@ -130,17 +267,14 @@ struct ProView: View {
                 .frame(minHeight: 44)
                 .disabled(pro.action != nil)
                 .accessibilityIdentifier("proRestore")
-                Text(L10n.text("Test purchases don’t unlock extra features. All current tools remain free.",
-                               "测试购买不会解锁额外功能。所有现有工具均可免费使用。"))
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
             }
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: 460)
-            .padding(24)
-            .frame(maxWidth: .infinity)
         }
-        .background(Color(.systemGroupedBackground))
+        .tint(.indigo)
+        .frame(maxWidth: 460)
+        .padding(.horizontal, 20)
+        .padding(.top, 12)
+        .frame(maxWidth: .infinity)
+        .background(.bar)
     }
 }
 
@@ -148,14 +282,16 @@ private extension ProStore.Notice {
     var message: String {
         switch self {
         case .configuration(.missingPlacement(let id)):
+            #if DEBUG
             L10n.text("Adapty couldn’t find placement “\(id)”. Check the ID and publish the flow.",
                       "Adapty 未找到展示位置「\(id)」。请核对 Placement ID 并发布对应的付费墙。")
+            #else
+            L10n.text("Pro is temporarily unavailable. Try again later.", "Pro 暂时无法购买，请稍后再试。")
+            #endif
         case .configuration(.invalidFlow):
-            L10n.text("Use Paywall Builder and include only the MusTag Pro lifetime product.",
-                      "请在 Paywall Builder 中配置付费墙，并只关联 MusTag Pro 永久买断商品。")
+            L10n.text("The lifetime offer is unavailable. Try again later.", "永久版暂时无法购买，请稍后再试。")
         case .configuration(.invalidProduct):
-            L10n.text("Check the lifetime product, its price and access level in Adapty and App Store Connect.",
-                      "请在 Adapty 和 App Store Connect 核对买断商品、价格和访问级别。")
+            L10n.text("Couldn’t verify the lifetime product. Try again later.", "无法验证永久版商品，请稍后再试。")
         case .unavailable:
             L10n.text("Couldn’t load the lifetime offer or purchase status. Check your connection and try again.",
                       "未能获取买断商品或购买状态，请检查网络后重试。")

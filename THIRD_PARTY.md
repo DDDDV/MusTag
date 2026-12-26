@@ -28,7 +28,7 @@ The new subsets omit release binaries, command-line programs, separate encoders,
 
 ## Adapty
 
-The app links the `Adapty` and `AdaptyUI` products from one official Swift package. The first resolution needs network access. The SDK builds its own supporting targets, including UIBuilder, Logger and Codable with the bundled simdjson 4.4.2. The [offline notices](Sources/Resources/Licenses/Adapty.txt) include the SDK license, [simdjson MIT license](https://github.com/simdjson/simdjson/blob/v4.4.2/LICENSE-MIT) and embedded attribution. The package supplies its own privacy manifests. See [purchase configuration](ADAPTY.md) for Debug activation and sandbox testing.
+The app links the `Adapty` and `AdaptyUI` products from one official Swift package. The first resolution needs network access. The SDK builds its own supporting targets, including UIBuilder, Logger and Codable with the bundled simdjson 4.4.2. The [offline notices](Sources/Resources/Licenses/Adapty.txt) include the SDK license, [simdjson MIT license](https://github.com/simdjson/simdjson/blob/v4.4.2/LICENSE-MIT) and embedded attribution. The package supplies its own privacy manifests. See [purchase configuration](ADAPTY.md) for activation in Debug and Release, lifetime access and sandbox testing.
 
 ## Audio fixtures and verification
 

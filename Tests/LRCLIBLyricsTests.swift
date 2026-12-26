@@ -466,7 +466,7 @@ final class LRCLIBLyricsTests: XCTestCase {
             appleMusicProvider: { _ in nil }
         )
         let model = AppModel(
-            fileStore: store,
+            pro: .unlockedForTests, fileStore: store,
             recognition: recognition,
             lyricsService: makeLRCLIBService(),
             recognitionProvider: .shazamKit,

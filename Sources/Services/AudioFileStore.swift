@@ -1642,9 +1642,7 @@ actor AudioFileStore {
             guard url.isFileURL, url.host == root.host, !url.pathComponents.contains("..") else { return nil }
             let path = AudioFileStore.filePathComponents(url)
             guard path.starts(with: rootPath) else { return nil }
-            let suffix = Array(path.dropFirst(rootPath.count))
-            if let top = suffix.first, top.caseInsensitiveCompare(".Trash") == .orderedSame { return nil }
-            return suffix
+            return Array(path.dropFirst(rootPath.count))
         }
 
         private func openParentDirectory(segments: ArraySlice<String>, transientFDs: inout [Int32]) -> Int32? {
@@ -1689,13 +1687,35 @@ actor AudioFileStore {
                 guard fstat(rootFD, &info) == 0 else { return nil }
                 return try body(normalized, suffix, rootFD, nil, info)
             }
+            return try withChild(components: suffix) { parent, name, info in
+                try body(normalized, suffix, parent, name, info)
+            }
+        }
+
+        // Indexed documents already carry a relative path. Validate it directly
+        // instead of building an absolute URL and normalizing it back to components.
+        func withDocument<T>(
+            path: String,
+            body: (Int32, String, stat) throws -> T
+        ) rethrows -> T? {
+            // Each component must be a single POSIX name even with combining characters.
+            guard let parts = AudioFileStore.relativeComponents(path),
+                  parts.allSatisfy({ !$0.utf8.contains(UInt8(ascii: "/")) }) else { return nil }
+            return try withChild(components: parts.map(String.init), body: body)
+        }
+
+        private func withChild<T>(
+            components suffix: [String],
+            body: (Int32, String, stat) throws -> T
+        ) rethrows -> T? {
+            guard let top = suffix.first, top.caseInsensitiveCompare(".Trash") != .orderedSame else { return nil }
             var transientFDs: [Int32] = []
             defer { for fd in transientFDs { close(fd) } }
             guard let parentFD = openParentDirectory(segments: suffix.dropLast(), transientFDs: &transientFDs),
                   let leaf = suffix.last else { return nil }
             var info = stat()
             guard fstatat(parentFD, leaf, &info, AT_SYMLINK_NOFOLLOW) == 0 else { return nil }
-            return try body(normalized, suffix, parentFD, leaf, info)
+            return try body(parentFD, leaf, info)
         }
     }
 
@@ -1715,13 +1735,13 @@ actor AudioFileStore {
         var seen = Set<String>()
         for document in documents {
             if Task.isCancelled { break }
-            guard let path = document.libraryRelativePath, let source = try? lexicalURL(path) else {
+            guard let path = document.libraryRelativePath else {
                 result.missing.append(document.fileName)
                 continue
             }
             if !seen.insert(path).inserted { continue }
-            let verified = try? cursor.withEntry(at: source) { _, _, parentFD, name, info -> VerifiedExportFile in
-                guard let name, info.st_mode & S_IFMT == S_IFREG,
+            let verified = try? cursor.withDocument(path: path) { parentFD, name, info -> VerifiedExportFile in
+                guard info.st_mode & S_IFMT == S_IFREG,
                       document.localFileID == nil || document.localFileID == LocalFileObjectID(info),
                       SHA256.isDigest(document.sourceHash) else { throw sourceChanged() }
                 let fd = openat(parentFD, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
@@ -1730,11 +1750,11 @@ actor AudioFileStore {
                 var opened = stat()
                 guard fstat(fd, &opened) == 0, LocalFileIdentity(info) == LocalFileIdentity(opened) else { throw sourceChanged() }
 
-                var copy = copies.directory.appendingPathComponent(name)
+                var copy = copies.directory.appendingPathComponent(name, isDirectory: false)
                 if manager.fileExists(atPath: copy.path) {
                     let folder = copies.directory.appendingPathComponent(document.id.uuidString, isDirectory: true)
                     try manager.createDirectory(at: folder, withIntermediateDirectories: false)
-                    copy = folder.appendingPathComponent(name)
+                    copy = folder.appendingPathComponent(name, isDirectory: false)
                 }
                 if fclonefileat(fd, AT_FDCWD, copy.path, 0) != 0 {
                     let out = open(copy.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
@@ -2481,10 +2501,13 @@ actor AudioFileStore {
         return try fileHash(handle, checkingCancellation: checkingCancellation)
     }
 
+    // Batch exports format 32 bytes per file. Reuse the lowercase hex pairs.
+    private static let hexPairs = (0...255).map { String(format: "%02x", $0) }
+
     private static func fileHash(_ handle: FileHandle, checkingCancellation: Bool) throws -> String {
         var hasher = SHA256()
         try handle.streamAudioBytes(checkingCancellation: checkingCancellation) { hasher.update(data: $0) }
-        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        return hasher.finalize().map { hexPairs[Int($0)] }.joined()
     }
 }
 

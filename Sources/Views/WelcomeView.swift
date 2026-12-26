@@ -22,8 +22,8 @@ struct WelcomeView: View {
                             .font(.title2.bold())
                             .accessibilityAddTraits(.isHeader)
                         Text(L10n.text(
-                            "Use audio fingerprints to match titles, artists, albums and covers in batches, or edit tags by hand. Supports \(AudioFormats.summary).",
-                            "通过音频指纹批量匹配歌名、艺术家、专辑和封面，也可手动编辑。支持 \(AudioFormats.summary)。"))
+                            "Identify and edit one track for free or organize a whole album with Pro. Supports \(AudioFormats.summary).",
+                            "免费识别和编辑单曲，解锁 Pro 可批量整理整张专辑。支持 \(AudioFormats.summary)。"))
                             .font(.subheadline).foregroundStyle(.secondary)
                             .lineSpacing(2).frame(maxWidth: 430)
                     }
@@ -55,8 +55,8 @@ struct WelcomeView: View {
                 .accessibilityIdentifier("welcomeFAQButton")
             } footer: {
                 Label {
-                    Text(L10n.text("Review before saving. Only local copies in MusTag are updated. Your previous tags and covers are kept on this device.",
-                                   "预览确认后，只会更新 MusTag 文件夹中的本机副本。每次保存前会自动保留原标签和封面。"))
+                    Text(L10n.text("Review before saving. Only local copies in MusTag are updated. Automatic backups are free. Restoring requires Pro.",
+                                   "预览确认后，只会更新 MusTag 文件夹中的本机副本。自动备份免费，从备份恢复需解锁 Pro。"))
                 } icon: {
                     Image(systemName: "checkmark.shield").accessibilityHidden(true)
                 }
@@ -93,6 +93,11 @@ struct FAQView: View {
                             "MusTag supports \(AudioFormats.english). Import files or folders, receive music over Wi-Fi, or download from WebDAV, SMB, FTP, Subsonic, Navidrome and FeiNiu Music in Connections. All files are saved locally.",
                             "支持 \(AudioFormats.chinese)。可导入文件或文件夹、使用 WiFi 传歌，或在“连接”中从 WebDAV、SMB、FTP、Subsonic、Navidrome、飞牛音乐下载。所有文件均保存在本机。"))
 
+                    answer("sparkles", question: L10n.text("What does Pro unlock?", "Pro 可以解锁哪些功能？"),
+                           text: L10n.text(
+                            "Identify, edit, save and share one track at a time for free. A one-time Pro purchase unlocks batch tag and lyric matching, batch saving and sharing, automatic renaming and restoring from backups.",
+                            "单曲识别、编辑、保存和分享均免费。一次买断 Pro，可批量匹配标签和歌词、批量保存和分享、按规则重命名，以及从备份恢复文件。"))
+
                     answer("waveform", question: L10n.text("How does recognition work?", "如何识别并补全标签？"),
                            text: L10n.text(
                             "After importing, tap Auto-match for your library, a folder or selected files. ShazamKit identifies songs without an API key or microphone. Available titles, artists, covers and album details are added to drafts for you to review. You can also edit tags manually.",
@@ -105,13 +110,13 @@ struct FAQView: View {
 
                     answer("checkmark.shield", question: L10n.text("Will my original audio change?", "会改变原来的音质吗？"),
                            text: L10n.text(
-                            "When you confirm a save, MusTag updates the local copy and preserves the encoded audio. Before each save, it keeps the original tags and covers on this device so you can undo the change in Settings. Undo requires the local file and app data. Deleting the audio file or uninstalling MusTag makes undo unavailable.",
-                            "确认保存后，MusTag 只会更新本机副本，保留原有的音频编码。每次保存前都会在本机保留原标签和封面，方便你在设置中撤销。撤销需要保留本地音频文件和 App 数据。删除音频或卸载 MusTag 后将无法撤销。"))
+                            "MusTag preserves the encoded audio and backs up tags and covers before saving the local copy. With Pro you can undo changes in Settings. Deleting the audio file or uninstalling MusTag makes undo unavailable.",
+                            "保存时只会更新本机副本，保留原有的音频编码，并自动备份原标签和封面。Pro 用户可在设置中撤销。删除音频或卸载 MusTag 后将无法撤销。"))
 
                     answer("square.and.pencil", question: L10n.text("What if a song isn't recognized?", "没有匹配结果怎么办？"),
                            text: L10n.text(
-                            "Your existing tags are kept. Open a track to edit its details manually. Matches depend on the recognition service's catalog; covers and album details may not be available for every song. Lyrics are not currently supported.",
-                            "原有标签会保留，可以点开歌曲手动编辑。匹配结果取决于识别服务的曲库，部分歌曲可能缺少封面或专辑信息。目前暂不支持歌词。"))
+                            "Your existing tags are kept. Open a track to edit its details manually. Covers, lyrics and album details may not be available for every song.",
+                            "原有标签会保留，可以点开歌曲手动编辑。部分歌曲可能缺少封面、歌词或专辑信息。"))
                 }
                 .padding(24)
                 .frame(maxWidth: 620, alignment: .leading)

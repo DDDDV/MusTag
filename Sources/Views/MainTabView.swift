@@ -57,6 +57,7 @@ struct MainTabView: View {
             }
         }
         .libraryNotice(isEnabled: !model.isShowingImportSources && !model.isShowingReview)
+        .proOffers(for: model.isShowingImportSources ? [] : [.batchEdit, .batchShare])
         .localDeletionConfirmation(isEnabled: !model.isShowingImportSources)
         .audioExportPresenter()
         .audioExportFallbackAlert(isEnabled: !model.isShowingImportSources && !model.isShowingReview)

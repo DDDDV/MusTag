@@ -5,13 +5,31 @@ private enum SettingsDestination: Hashable {
     case license(String)
 }
 
+#if DEBUG
+private extension ProStore.DebugMode {
+    var title: String {
+        switch self {
+        case .adapty: L10n.text("Follow Adapty", "跟随 Adapty")
+        case .free: L10n.text("Force Free", "强制免费版")
+        case .pro: L10n.text("Force Pro", "强制 Pro 版")
+        }
+    }
+}
+#endif
+
 struct SettingsIcon: View {
     enum Kind {
         case pro, scope, rules, lyrics, filename, undo, storage, version, licenses, help
+        #if DEBUG
+        case debug
+        #endif
 
         var design: (symbol: String, top: Color, bottom: Color) {
             switch self {
             case .pro: ("sparkles", .pink, .indigo)
+            #if DEBUG
+            case .debug: ("ladybug.fill", .orange, .red)
+            #endif
             case .scope: ("scope", .cyan, .blue)
             case .rules: ("slider.horizontal.3", Color(red: 0.60, green: 0.53, blue: 1), .indigo)
             case .lyrics: ("text.quote", Color(red: 1, green: 0.48, blue: 0.43), .pink)
@@ -108,35 +126,15 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack(path: $model.settingsNavigationPath) {
             List {
-                if pro.isEnabled {
-                    Section {
-                        Button {
-                            guard !openingPro, pro.action == nil else { return }
-                            openingPro = true
-                        } label: {
-                            HStack {
-                                SettingsRow(icon: .pro, title: "MusTag Pro", value: pro.settingsLabel)
-                                if showProProgress {
-                                    ProgressView().controlSize(.small)
-                                } else {
-                                    Image(systemName: "chevron.right")
-                                        .font(.footnote.weight(.semibold))
-                                        .foregroundStyle(.tertiary)
-                                }
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("MusTag Pro")
-                        .accessibilityValue(showProProgress ? L10n.text("Loading", "正在加载") : pro.settingsLabel)
-                        .accessibilityIdentifier("proSettingsButton")
-                        .task(id: openingPro) {
-                            guard openingPro else { return }
-                            try? await Task.sleep(for: .milliseconds(200))
-                            if !Task.isCancelled && openingPro { showProProgress = true }
-                        }
-                    }
+                #if DEBUG
+                if typeSize.isAccessibilitySize {
+                    if pro.isEnabled { Section { proButton } }
+                } else {
+                    debugProSection
                 }
+                #else
+                if pro.isEnabled { Section { proButton } }
+                #endif
                 Section {
                     Picker(L10n.text("Recognition service", "识别服务"), selection: $model.recognitionProvider) {
                         ForEach(RecognitionProvider.allCases) { provider in
@@ -190,9 +188,9 @@ struct SettingsView: View {
                     .accessibilityValue(typeSize.isAccessibilitySize ? "LRCLIB · " + lyricsSettingsSummary : lyricsSettingsSummary)
                     .accessibilityIdentifier("lyricsSettingsButton")
                     NavigationLink(value: SettingsDestination.filename) {
-                        SettingsRow(icon: .filename, title: SaveFilenamePolicy.settingLabel)
+                        SettingsRow(icon: .filename, title: SaveFilenamePolicy.settingLabel, value: pro.isPro ? nil : "Pro")
                     }
-                    .accessibilityValue(model.saveFilenamePolicy.label)
+                    .accessibilityValue(pro.isPro ? model.saveFilenamePolicy.label : "Pro")
                     .accessibilityIdentifier("renameOnSaveButton")
                 }
 
@@ -237,7 +235,8 @@ struct SettingsView: View {
 
                 Section {
                     NavigationLink(value: SettingsDestination.backups) {
-                        SettingsRow(icon: .undo, title: L10n.text("Undo saved changes", "撤销已保存的修改"))
+                        SettingsRow(icon: .undo, title: L10n.text("Undo saved changes", "撤销已保存的修改"),
+                                    value: pro.isPro ? nil : "Pro")
                     }
                     .accessibilityIdentifier("backupHistoryButton")
                     NavigationLink(value: SettingsDestination.storage) {
@@ -245,7 +244,7 @@ struct SettingsView: View {
                     }
                     .accessibilityIdentifier("storageSettingsButton")
                 } footer: {
-                    Text(L10n.text("Before each save, MusTag keeps the original tags and covers on this device. Undo requires the local audio file and app data. Deleting the file or uninstalling MusTag makes undo unavailable.", "每次保存前，MusTag 都会在本机保留原标签和封面。撤销需要保留对应的本地音频文件和 App 数据。删除音频或卸载 MusTag 后将无法撤销。"))
+                    Text(L10n.text("Automatic backups and previews are free. Restoring from a backup requires Pro and the local audio file and app data. Deleting the file or uninstalling MusTag makes undo unavailable.", "自动备份和查看预览免费，从备份恢复需解锁 Pro，并保留对应的本地音频文件和 App 数据。删除音频或卸载 MusTag 后将无法撤销。"))
                 }
 
                 Section {
@@ -264,6 +263,11 @@ struct SettingsView: View {
             .navigationTitle(L10n.text("Settings", "设置"))
             .navigationBarTitleDisplayMode(.large)
             .toolbar {
+                #if DEBUG
+                if typeSize.isAccessibilitySize {
+                    ToolbarItem(placement: .topBarTrailing) { debugProMenu }
+                }
+                #endif
                 if keyIsFocused {
                     ToolbarItemGroup(placement: .keyboard) {
                         Spacer()
@@ -309,6 +313,78 @@ struct SettingsView: View {
                 case .license(let name): LicenseTextView(name: name)
                 }
             }
+        }
+    }
+
+    #if DEBUG
+    private var debugProSection: some View {
+        Section {
+            if pro.isEnabled { proButton }
+            debugProMenu
+        } footer: {
+            if pro.debugMode != .adapty {
+                Text(L10n.text("This setting only affects this device. Select Follow Adapty to verify a purchase or restore.",
+                               "仅影响本机。要验证购买或恢复结果，请选「跟随 Adapty」。"))
+            }
+        }
+    }
+
+    private var debugProMenu: some View {
+        let title = L10n.text("Pro (Debug)", "Pro 状态调试")
+        return Menu {
+            Picker(title, selection: $pro.debugMode) {
+                ForEach(ProStore.DebugMode.allCases, id: \.self) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            if typeSize.isAccessibilitySize {
+                Image(systemName: "ladybug.fill")
+                    .foregroundStyle(pro.debugMode == .adapty ? Color.secondary : .orange)
+            } else {
+                HStack {
+                    SettingsRow(icon: .debug, title: title, value: pro.debugMode.title)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .contentShape(Rectangle())
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityValue(pro.debugMode.title)
+        .accessibilityIdentifier("debugProModePicker")
+        .disabled(openingPro || pro.action != nil)
+    }
+    #endif
+
+    private var proButton: some View {
+        Button {
+            guard !openingPro, pro.action == nil else { return }
+            openingPro = true
+        } label: {
+            HStack {
+                SettingsRow(icon: .pro, title: "MusTag Pro", value: pro.settingsLabel)
+                if showProProgress {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("MusTag Pro")
+        .accessibilityValue(showProProgress ? L10n.text("Loading", "正在加载") : pro.settingsLabel)
+        .accessibilityIdentifier("proSettingsButton")
+        .task(id: openingPro) {
+            guard openingPro else { return }
+            try? await Task.sleep(for: .milliseconds(200))
+            if !Task.isCancelled && openingPro { showProProgress = true }
         }
     }
 
@@ -495,13 +571,15 @@ private struct ScrapeScopeSettingsView: View {
 
 private struct FilenameSettingsView: View {
     @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var pro: ProStore
 
     var body: some View {
         Form {
             Section {
                 Picker(SaveFilenamePolicy.settingLabel, selection: $model.saveFilenamePolicy) {
                     ForEach(SaveFilenamePolicy.allCases, id: \.self) { policy in
-                        Text(policy.label).tag(policy).accessibilityIdentifier("filenamePolicy_\(policy.rawValue)")
+                        Text(policy.label + (policy != .keepOriginal && !pro.isPro ? " · Pro" : ""))
+                            .tag(policy).accessibilityIdentifier("filenamePolicy_\(policy.rawValue)")
                     }
                 }
                 .pickerStyle(.inline)
@@ -518,6 +596,7 @@ private struct FilenameSettingsView: View {
         }
         .navigationTitle(SaveFilenamePolicy.settingLabel)
         .navigationBarTitleDisplayMode(.inline)
+        .proOffers(for: model.selectedTab == .settings ? [.rename] : [])
     }
 }
 

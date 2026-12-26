@@ -788,8 +788,89 @@ final class LibraryFlowTests: XCTestCase {
     }
 
     @MainActor
+    func testFreeEditingBlocksBatchActionsAndBackupRestoreUntilConfirmed() async throws {
+        let pro = ProStore(client: nil)
+        let model = await loadedModel(pro: pro)
+        model.importFiles(try ["First", "Second"].map { try audio($0, in: root) })
+        try await waitUntilIdle(model)
+        let ids = Set(model.documents.map(\.id))
+        XCTAssertEqual(ids.count, 2)
+        let first = try XCTUnwrap(model.documents.first)
+        let original = try Data(contentsOf: first.url)
+        model.identify(ids, automaticallyApply: true, respectScrapeScope: true)
+        XCTAssertEqual(pro.requestedFeature, .batchEdit)
+        XCTAssertFalse(model.isWorking)
+        XCTAssertNil(model.matchBatch)
+        pro.requestedFeature = nil
+        model.fetchLyrics(ids, respectScrapeScope: true)
+        XCTAssertEqual(pro.requestedFeature, .batchEdit)
+        XCTAssertFalse(model.isWorking)
+        model.requestShare(documentIDs: Array(ids))
+        XCTAssertEqual(pro.requestedFeature, .batchShare)
+        XCTAssertNil(model.activeExportRequest)
+        for id in ids {
+            model.updateDraft(AudioTags(title: "Edit"), for: id)
+        }
+        XCTAssertFalse(model.save(ids))
+        XCTAssertEqual(pro.requestedFeature, .batchSave)
+        XCTAssertFalse(model.save([first.id], policy: .artistTitle))
+        XCTAssertEqual(pro.requestedFeature, .rename)
+        XCTAssertTrue(model.backupRecords.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: first.url), original)
+        XCTAssertEqual(model.changedDocuments.count, 2)
+
+        pro.requestedFeature = nil
+        XCTAssertTrue(model.save([first.id]))
+        try await waitUntilIdle(model)
+        XCTAssertNil(pro.requestedFeature)
+        XCTAssertEqual(model.changedDocuments.count, 1)
+        let backup = try XCTUnwrap(model.backupRecords.first)
+        let saved = try Data(contentsOf: first.url)
+        XCTAssertNotEqual(saved, original)
+        let preview = try await model.previewRestore(backup)
+        XCTAssertTrue(preview.state.canRestore)
+        XCTAssertFalse(model.restore(backup))
+        XCTAssertEqual(pro.requestedFeature, .restore)
+        XCTAssertEqual(try Data(contentsOf: first.url), saved)
+        pro.restoreFinished(hasAccess: true)
+        XCTAssertFalse(model.isWorking, "Unlocking must not restore a file without confirmation")
+        XCTAssertTrue(model.restore(backup))
+        try await waitUntilIdle(model)
+        XCTAssertEqual(try Data(contentsOf: first.url), original)
+    }
+
+    @MainActor
+    func testRefundSuppressesStoredAndExplicitRenameWithoutLosingThePreference() async throws {
+        let suite = "ProRename-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = AudioFileStore(codec: NativeMetadataCodec(), storageDirectory: root.appendingPathComponent("State"))
+        let pro = ProStore.unlockedForTests
+        let model = AppModel(pro: pro, fileStore: store, preferences: defaults)
+        await model.load()
+        model.saveFilenamePolicy = .title
+        model.importFiles([try audio("First", in: root)])
+        try await waitUntilIdle(model)
+        let first = try XCTUnwrap(model.documents.first)
+        model.updateDraft(AudioTags(title: "Concert"), for: first.id)
+        let plan = try await model.plannedFilenames(model.documents.compactMap(FilenameRenameInput.init), policy: .title)
+        XCTAssertNotNil(plan[first.id])
+        pro.restoreFinished(hasAccess: false)
+        XCTAssertEqual(model.saveFilenamePolicy, .keepOriginal)
+        model.saveFilenamePolicy = .trackTitle
+        XCTAssertEqual(pro.requestedFeature, .rename)
+        XCTAssertFalse(model.save([first.id], policy: .title, confirmedNames: plan))
+        XCTAssertTrue(model.save([first.id]))
+        try await waitUntilIdle(model)
+        XCTAssertEqual(model.document(first.id)?.fileName, first.fileName)
+        XCTAssertEqual(model.document(first.id)?.original.title, "Concert")
+        pro.restoreFinished(hasAccess: true)
+        XCTAssertEqual(model.saveFilenamePolicy, .title)
+    }
+
+    @MainActor
     func testReviewSavesConfirmedNamesAndKeepsSkippedFilename() async throws {
-        let model = await loadedModel()
+        let model = await loadedModel(pro: .unlockedForTests)
         let urls = try ["First", "Second"].map { try audio($0, in: root) }
         model.importFiles(urls)
         try await waitUntilIdle(model)
@@ -817,7 +898,7 @@ final class LibraryFlowTests: XCTestCase {
 
     @MainActor
     func testReviewRenamesTracksWithUnchangedTitleWhenOtherFieldsChange() async throws {
-        let model = await loadedModel()
+        let model = await loadedModel(pro: .unlockedForTests)
         let firstURL = try audio("20-Nocturne", in: root)
         let secondURL = try audio("48-Snow", in: root)
         let matchingURL = try audio("Maple", in: root)
@@ -865,7 +946,7 @@ final class LibraryFlowTests: XCTestCase {
         let album = try directory("Album")
         let song = try audio("Song", in: album)
         let originalBytes = try Data(contentsOf: song)
-        let model = await loadedModel()
+        let model = await loadedModel(pro: .unlockedForTests)
         model.importFiles([album])
         try await waitUntilIdle(model)
         let document = try XCTUnwrap(model.documents.first)
@@ -1342,9 +1423,9 @@ final class LibraryFlowTests: XCTestCase {
     }
 
     @MainActor
-    private func loadedModel() async -> AppModel {
+    private func loadedModel(pro: ProStore? = nil) async -> AppModel {
         let store = AudioFileStore(codec: NativeMetadataCodec(), storageDirectory: root.appendingPathComponent("State"))
-        let model = AppModel(fileStore: store)
+        let model = AppModel(pro: pro, fileStore: store)
         await model.load()
         return model
     }

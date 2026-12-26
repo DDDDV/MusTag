@@ -1,0 +1,930 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>MusTag · 连接原型</title>
+<style>
+body { margin:0; color-scheme:light dark; background:light-dark(#edf0f6,#141518) radial-gradient(light-dark(#d6dbe6,#2b2d34) .8px,transparent 1px) 0 0/16px 16px; }
+body > main { display:grid; min-height:100dvh; align-items:center }
+body #mt-stage .cursor-interaction:not(:disabled) { cursor:pointer }
+@media (max-width:500px) {
+  body main #mt-stage { padding:0 }
+  body main #mt-stage .mt-phone { width:100%; max-width:none; height:100dvh; border-radius:0; box-shadow:none }
+  body main #mt-stage .mt-status { height:env(safe-area-inset-top); padding:0; visibility:hidden }
+  body main #mt-stage .mt-hero { margin-top:8px }
+  body main #mt-stage .mt-tabs { padding-bottom:max(10px,env(safe-area-inset-bottom)) }
+  body main #mt-stage .mt-sheet { max-height:calc(100% - 12px - env(safe-area-inset-top)); padding-bottom:max(20px,env(safe-area-inset-bottom)) }
+}
+</style>
+</head>
+<body>
+<main>
+<!--preview-start-->
+<div id="mt-stage" class="viz-dotted-background" lang="zh-Hans">
+  <div class="mt-phone" aria-label="MusTag 连接">
+    <div class="mt-status" aria-hidden="true">
+      <strong>9:41</strong>
+      <svg width="76" height="16" viewBox="0 0 76 16" fill="currentColor">
+        <rect y="10" width="3.6" height="5" rx="1"/><rect x="5.2" y="7.5" width="3.6" height="7.5" rx="1"/><rect x="10.4" y="5" width="3.6" height="10" rx="1"/><rect x="15.6" y="2" width="3.6" height="13" rx="1"/>
+        <path d="M25 5Q33.8-2.5 43 5L41 7.2Q34 1.3 27 7.2ZM28.4 8.5Q34 3.4 39.7 8.5L37.7 10.7Q34 7.4 30.4 10.7ZM31.5 12Q34 9.8 36.5 12L34 15Z"/>
+        <rect x="49" y="2" width="23.5" height="12" rx="3.5" fill="none" stroke="currentColor" opacity=".42"/><rect x="50.6" y="3.6" width="20.2" height="8.8" rx="2"/><path d="M74 6Q77 8 74 10" opacity=".6"/>
+      </svg>
+    </div>
+    <div class="mt-app"></div>
+    <div class="mt-modal"></div>
+    <div class="mt-toast" role="status" aria-live="polite"></div>
+  </div>
+</div>
+<style>
+#mt-stage { width:100%; padding:22px 10px; box-sizing:border-box; display:grid; justify-items:center; container-type:inline-size }
+#mt-stage .mt-phone {
+  --paper:light-dark(#f3f4f9,#101115); --surface:light-dark(#fff,#202126); --ink:light-dark(#111520,#f7f8fe);
+  --dim:light-dark(#686e7e,#acb2c1); --muted:light-dark(#858b9a,#989fae); --rule:light-dark(#e7e8ef,#393a42);
+  --blue:light-dark(#1168eb,#67aeff); --onblue:#fff; --fill:light-dark(#136ff1,#1672eb);
+  --pale:light-dark(#eaf2ff,#22364f); --soft:light-dark(#f1f3f8,#303239); --danger:light-dark(#d72d33,#ff7975);
+  --ok:light-dark(#118450,#58d9a2); --warn:light-dark(#ac5509,#ffb56d);
+  --wash:light-dark(#e0eaff,#172039); --lilac:light-dark(#e9e9ff,#1d1b34); --gap:19px;
+  --float:0 4px 14px rgba(36,56,101,.055),0 1px 3px rgba(41,53,95,.04);
+  --top:46px; --corner:22px;
+  width:100%; max-width:402px; height:844px; min-width:0; position:relative; isolation:isolate; overflow:hidden;
+  display:flex; flex-direction:column; background:var(--paper); color:var(--ink); border-radius:46px;
+  box-shadow:0 0 0 1px light-dark(#131b351a,#ffffff26),0 12px 32px #141d351b,0 2px 8px #18214f0a;
+  font:400 15px/1.42 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Microsoft YaHei",sans-serif;
+  text-align:left; letter-spacing:0; -webkit-font-smoothing:antialiased; -webkit-tap-highlight-color:transparent;
+  color-scheme:light dark; container-type:inline-size;
+}
+#mt-stage .mt-phone[data-theme="dark"] { color-scheme:dark }
+#mt-stage .mt-phone[data-theme="light"] { color-scheme:light }
+#mt-stage .mt-phone::before { content:""; pointer-events:none; position:absolute; inset:0 0 auto; height:338px; z-index:-1; background:linear-gradient(0deg,var(--paper),transparent 72%),radial-gradient(ellipse at 94% 10%,var(--lilac),transparent 60%),linear-gradient(130deg,var(--wash),var(--paper) 82%) }
+#mt-stage * { box-sizing:border-box }
+#mt-stage :is(h1,h2,h3,p,form) { color:inherit; margin:0; padding:0; font-family:inherit; letter-spacing:normal }
+#mt-stage :is(button, input, select) { appearance:none; -webkit-appearance:none; font:inherit; color:inherit; background:none; margin:0; padding:0; border:0; border-radius:0; min-width:0; text-align:inherit; letter-spacing:inherit; box-shadow:none }
+#mt-stage input::placeholder { color:var(--muted); opacity:1 }
+#mt-stage button { display:flex; align-items:center; justify-content:center; flex-shrink:0; gap:6px; line-height:1.3; touch-action:manipulation; position:relative; transition:opacity .13s, transform .16s; user-select:none; -webkit-user-select:none }
+#mt-stage button:active:not(:disabled) { transform:scale(.976); opacity:.74 }
+#mt-stage button:disabled { opacity:.42 }
+#mt-stage .mt-status { height:var(--top); padding:4px 8% 0 9%; display:flex; align-items:center; justify-content:space-between; flex:none; color:var(--ink); font-size:16px; letter-spacing:-.25px }
+#mt-stage .mt-status strong { font-weight:640 }
+#mt-stage .mt-icon { display:inline-block; flex:none; vertical-align:middle }
+#mt-stage .mt-app { display:flex; flex-direction:column; flex:1; min-height:0; position:relative }
+#mt-stage .mt-scroll { overflow:auto; overscroll-behavior:contain; scrollbar-width:none; padding:0 var(--gap); min-height:0; flex:1 }
+#mt-stage :is(.mt-scroll,.mt-body)::-webkit-scrollbar { display:none }
+#mt-stage .mt-hero { position:relative; height:116px; display:flex; justify-content:center; flex-direction:column; align-items:flex-start; gap:7px; padding:0 3px 4px }
+#mt-stage h1 { font-size:34px; font-weight:715; letter-spacing:.35px; line-height:1.25 }
+#mt-stage .mt-art { position:absolute; width:60%; height:128px; right:-9px; bottom:0; pointer-events:none }
+#mt-stage .mt-manual { font-size:14px; font-weight:550; color:var(--blue); min-height:34px; padding:0 13px 0 10px; gap:4px; border-radius:20px; background:light-dark(#ffffffc4,#ffffff10); box-shadow:0 1px 2px #15255208,inset 0 0 0 1px light-dark(#fff9,#fff1) }
+#mt-stage .mt-manual::after, #mt-stage .mt-go::after { content:""; position:absolute; inset:-6px -3px }
+#mt-stage .mt-address { padding:7px 8px 7px 16px; display:flex; align-items:center; gap:10px; color:var(--blue); min-height:55px; border-radius:19px; background:var(--surface); box-shadow:var(--float); position:relative }
+#mt-stage .mt-address:focus-within { box-shadow:0 3px 14px #1672eb20 }
+#mt-stage .mt-address input { flex:1; min-width:0; height:40px; font-size:16px; color:var(--ink) }
+#mt-stage .mt-go { width:39px; height:39px; border-radius:14px; background:linear-gradient(150deg,#419bff,#1269ee 82%); color:var(--onblue); box-shadow:0 2px 5px #196ee32b }
+#mt-stage .mt-error { font-size:13px; color:var(--danger); margin:8px 3px 0; overflow-wrap:anywhere }
+#mt-stage .mt-quick { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); margin:19px -5px 0 }
+#mt-stage .mt-quick button { flex-direction:column; gap:7px; min-height:78px; font-weight:500; font-size:13px }
+#mt-stage .mt-tile { display:grid; place-items:center; width:52px; height:52px; border-radius:17px; background:var(--surface); box-shadow:var(--float) }
+#mt-stage .mt-tile svg { width:36px; height:36px; display:block }
+#mt-stage .mt-heading { display:flex; align-items:center; justify-content:space-between; padding:0 3px; min-height:44px; margin-top:12px; gap:4px }
+#mt-stage h2 { font-size:19px; font-weight:655; line-height:1.3 }
+#mt-stage .mt-heading h2 { display:flex; gap:7px; align-items:center }
+#mt-stage .mt-action { min-height:44px; color:var(--blue); font-size:14px; font-weight:500; gap:4px; min-width:44px }
+#mt-stage .mt-box { background:var(--surface); border-radius:var(--corner); overflow:hidden; box-shadow:0 2px 5px #38436a04 }
+#mt-stage .mt-line { position:relative; display:flex; min-width:0; align-items:center; padding-right:14px; gap:4px }
+#mt-stage .mt-line+.mt-line::before { content:""; position:absolute; height:1px; transform:scaleY(.63); top:0; left:71px; right:0; background:var(--rule) }
+#mt-stage .mt-row { display:flex; align-items:center; gap:12px; min-width:0; flex:1; min-height:68px; padding:10px 0 10px 14px; justify-content:flex-start; text-align:left }
+#mt-stage .mt-item { min-width:0; display:flex; flex:1; flex-direction:column; align-items:flex-start; gap:4px }
+#mt-stage .mt-name { display:flex; align-items:center; gap:5px; font-weight:590; font-size:16px; max-width:100%; line-height:1.33 }
+#mt-stage .mt-cut { display:block; max-width:100%; min-width:0; text-overflow:ellipsis; white-space:nowrap; overflow:hidden }
+#mt-stage .mt-sub { font-size:13px; line-height:1.37; color:var(--dim); max-width:100%; overflow-wrap:anywhere; font-weight:400 }
+#mt-stage .mt-iconbox { display:grid; place-items:center; flex:none; position:relative; width:45px; height:45px; border-radius:14px; color:var(--blue); background:var(--pale) }
+#mt-stage .mt-iconbox svg:not(.mt-icon) { width:100%; height:100% }
+#mt-stage .mt-iconbox.mt-plain { background:none }
+#mt-stage .mt-live::after { content:""; position:absolute; width:9px; height:9px; border-radius:50%; background:#2ac77c; border:2px solid var(--surface); right:-1px; bottom:0 }
+#mt-stage .mt-warn { color:var(--warn) }
+#mt-stage .mt-blue { color:var(--blue) }
+#mt-stage .mt-green { color:var(--ok) }
+#mt-stage .mt-chevron { color:var(--muted); opacity:.72; margin-left:4px; display:flex; align-items:center }
+#mt-stage .mt-pill { display:inline-flex; align-items:center; justify-content:center; background:var(--pale); color:var(--blue); font-size:14px; font-weight:590; border-radius:20px; min-width:62px; min-height:33px; padding:5px 13px; white-space:nowrap; flex:none }
+#mt-stage .mt-service-menu { min-height:44px }
+#mt-stage .mt-service-menu .mt-pill { font-size:12px; padding:5px 9px; gap:3px; font-weight:540 }
+#mt-stage .mt-input-tip { margin:9px 5px 0; color:var(--blue); font-size:13px; display:flex; align-items:center; gap:6px }
+#mt-stage .mt-input-tip:empty { display:none }
+#mt-stage .mt-input-tip span { overflow-wrap:anywhere }
+#mt-stage .mt-clear { width:24px; height:40px; color:var(--dim) }
+#mt-stage .mt-clear[hidden] { display:none }
+#mt-stage .mt-explain { color:var(--dim); font-size:13px; min-height:44px; gap:5px; margin:4px auto 0 }
+#mt-stage .mt-tabs { display:flex; align-items:center; padding:7px 20px 18px; gap:8px; flex:none; position:relative }
+#mt-stage .mt-tabs::before { content:""; pointer-events:none; background:linear-gradient(transparent,var(--paper)); position:absolute; bottom:100%; left:0; width:100%; height:7px }
+#mt-stage .mt-trio,#mt-stage .mt-lens { height:64px; display:flex; align-items:center; background:light-dark(#fafbff,#24252a); box-shadow:0 2px 12px #17203910,0 0 0 1px light-dark(#d8dbe4,#45464e),inset 0 0 0 2px light-dark(#fff,#ffffff08); border-radius:40px; padding:5px }
+#mt-stage .mt-trio { flex:1 }
+#mt-stage .mt-trio button { flex:1; flex-direction:column; font-size:10px; font-weight:600; gap:1px; height:100%; border-radius:36px }
+#mt-stage .mt-trio [aria-current],#mt-stage .mt-lens[aria-current] { color:var(--blue); background:light-dark(#e7ebf2,#393c47) }
+#mt-stage .mt-lens { width:64px }
+#mt-stage .mt-compact .mt-hero { height:76px; flex-direction:row; align-items:center; justify-content:space-between }
+#mt-stage .mt-compact .mt-art { display:none }
+#mt-stage .mt-modal:empty,#mt-stage .mt-toast:empty { display:none }
+#mt-stage .mt-modal { position:absolute; inset:0; z-index:2; display:flex; flex-direction:column; justify-content:flex-end; background:rgba(7,16,38,.34); animation:mt-fade .18s ease-out }
+#mt-stage .mt-sheet { display:flex; flex-direction:column; background:var(--paper); border-radius:29px 29px 0 0; padding:0 0 26px; max-height:calc(100% - var(--top) - 12px); min-height:228px; overflow:hidden; box-shadow:0 -10px 40px #11183710; animation:mt-slide .26s cubic-bezier(.2,.78,.15,1) }
+#mt-stage .mt-handle { width:38px; height:5px; border-radius:5px; margin:8px auto 0; background:var(--muted); opacity:.4; flex:none }
+#mt-stage .mt-bar { display:grid; grid-template-columns:44px minmax(0,1fr) 44px; gap:4px; align-items:center; padding:5px 13px 9px; flex:none }
+#mt-stage .mt-bar h2 { text-align:center; font-size:17px }
+#mt-stage .mt-round { width:44px; height:44px; display:grid; place-items:center; color:var(--dim) }
+#mt-stage .mt-round::before { content:""; background:var(--ink); opacity:.065; border-radius:50%; position:absolute; inset:5px }
+#mt-stage .mt-body { padding:0 var(--gap) 3px; min-height:0; overflow:auto; overscroll-behavior:contain; scrollbar-width:none }
+#mt-stage .mt-body>.mt-heading:first-child { margin-top:0 }
+#mt-stage .mt-body .mt-heading h2 { font-size:15px; font-weight:570; color:var(--dim) }
+#mt-stage .mt-hint { font-size:13px; color:var(--dim); margin:9px 4px 13px; line-height:1.55; overflow-wrap:anywhere }
+#mt-stage .mt-intro { text-align:center; display:flex; align-items:center; flex-direction:column; gap:7px; margin:5px 0 19px; padding:0 6px }
+#mt-stage .mt-intro .mt-iconbox { width:68px; height:68px; border-radius:20px; margin-bottom:4px }
+#mt-stage .mt-intro h2 { font-size:21px; overflow-wrap:anywhere; max-width:100% }
+#mt-stage .mt-intro p { color:var(--dim); font-size:14px; line-height:1.6; overflow-wrap:anywhere; max-width:100% }
+@media(max-height:730px) {
+  #mt-stage .mt-body .mt-intro { margin:2px 0 12px; gap:3px }
+  #mt-stage .mt-intro .mt-iconbox { width:42px; height:42px; margin-bottom:0 }
+  #mt-stage .mt-intro h2 { font-size:18px }
+  #mt-stage .mt-field { min-height:46px }
+  #mt-stage .mt-body .mt-box + .mt-box { margin-top:9px }
+}
+#mt-stage .mt-primary,#mt-stage .mt-secondary { display:flex; align-items:center; justify-content:center; width:100%; min-height:50px; padding:10px; font-size:16px; font-weight:590; border-radius:16px; margin-top:14px; color:var(--onblue); background:var(--fill) }
+#mt-stage .mt-secondary { color:var(--blue); background:var(--surface) }
+#mt-stage .mt-secondary.mt-danger { color:var(--danger) }
+#mt-stage .mt-foot { flex:none; padding:0 var(--gap) }
+#mt-stage .mt-foot .mt-hint { text-align:center; margin-bottom:0; font-size:12px }
+#mt-stage .mt-center { margin:5px auto 0 }
+#mt-stage .mt-field { display:flex; align-items:center; padding:0 14px; gap:9px; min-height:50px; font-size:15px; width:100%; justify-content:space-between }
+#mt-stage .mt-field+.mt-field { border-top:1px solid var(--rule) }
+#mt-stage .mt-field>span:first-child { flex:none }
+#mt-stage .mt-field input,#mt-stage .mt-field select { flex:1; width:0; min-height:46px; text-align:right; font-size:16px }
+#mt-stage .mt-field select { color:var(--blue); direction:rtl }
+#mt-stage .mt-field .mt-sub { text-align:right; font-size:14px }
+#mt-stage .mt-box + .mt-box { margin-top:14px }
+#mt-stage .mt-body .mt-row { min-height:68px }
+#mt-stage .mt-body .mt-name { font-size:15px; font-weight:550 }
+#mt-stage .mt-body .mt-sub { white-space:normal }
+#mt-stage .mt-body .mt-row .mt-iconbox:not(.mt-plain) { width:42px; height:42px }
+#mt-stage .mt-badge { font-size:11px; font-weight:560; color:var(--blue); background:var(--pale); border-radius:6px; padding:2px 5px; white-space:nowrap }
+#mt-stage .mt-empty { padding:21px 14px; text-align:center; color:var(--dim) }
+#mt-stage .mt-empty .mt-action { margin:4px auto -10px }
+#mt-stage .mt-wait { display:grid; place-items:center; text-align:center; gap:12px; padding:25px 0; overflow-wrap:anywhere }
+#mt-stage .mt-spin { animation:mt-spin 1s linear infinite }
+#mt-stage .mt-spinner { margin:auto; width:34px; height:34px; border-radius:50%; border:3px solid var(--pale); border-top-color:var(--blue); animation:mt-spin .8s linear infinite }
+#mt-stage .mt-toast { position:absolute; z-index:4; top:54px; left:50%; transform:translateX(-50%); padding:11px 18px; border-radius:24px; background:var(--ink); color:var(--paper); box-shadow:var(--float); white-space:nowrap; max-width:95%; font-size:14px; font-weight:500; pointer-events:none; animation:mt-fade .16s ease-out }
+#mt-stage .mt-alt-title { display:flex; align-items:center; justify-content:space-between; padding:17px 2px 8px }
+#mt-stage .mt-check { display:flex; align-items:center; min-width:44px; height:48px; color:var(--muted); padding-left:8px }
+#mt-stage .mt-check + .mt-row { padding-left:0 }
+#mt-stage .mt-line:has(.mt-check)::before { left:48px }
+#mt-stage .mt-selected { color:var(--blue) }
+#mt-stage .mt-track { height:7px; width:100%; border-radius:6px; overflow:hidden; background:var(--rule); margin:12px 0 }
+#mt-stage .mt-track div { height:100%; background:var(--blue); transition:width .15s }
+#mt-stage .mt-search { margin:12px 0 18px }
+#mt-stage .mt-switch { width:44px; border-radius:20px; height:26px; padding:2px; background:var(--muted); display:flex; flex:none }
+#mt-stage .mt-switch::before { content:""; width:22px; height:22px; background:#fff; border-radius:50%; box-shadow:0 1px 4px #12264c33 }
+#mt-stage [aria-checked="true"] .mt-switch { justify-content:flex-end; background:#26b971 }
+@container (max-width:360px) {
+  #mt-stage .mt-phone { --gap:14px; --corner:19px; border-radius:34px }
+  #mt-stage .mt-row { gap:9px; padding-left:10px }
+  #mt-stage .mt-line { padding-right:10px }
+  #mt-stage .mt-line+.mt-line::before { left:64px }
+  #mt-stage .mt-quick button { font-size:12px }
+  #mt-stage .mt-name { font-size:15px }
+  #mt-stage .mt-sub { font-size:12px }
+  #mt-stage .mt-pill { min-width:52px; padding:4px 9px; font-size:13px }
+  #mt-stage .mt-address { gap:7px; padding-left:12px }
+  #mt-stage .mt-tabs { padding-inline:14px }
+}
+@keyframes mt-spin { to { transform:rotate(360deg) } }
+@keyframes mt-fade { from { opacity:0 } to { opacity:1 } }
+@keyframes mt-slide { from { transform:translateY(35px); opacity:.7 } to { transform:translateY(0); opacity:1 } }
+@media(prefers-reduced-motion:reduce) { #mt-stage * { transition:none!important; animation:none!important } }
+</style>
+<script>
+(() => {
+  'use strict';
+  const root = document.getElementById('mt-stage');
+  const $ = selector => root.querySelector(selector);
+  const phone = $('.mt-phone'), app = $('.mt-app'), modal = $('.mt-modal'), toast = $('.mt-toast');
+  const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'})[c]);
+  const paths = {
+    plus:'M12 4v16M4 12h16', close:'M6 6l12 12M18 6L6 18',
+    next:'M9 5l7 7-7 7', back:'M15 4l-8 8 8 8', arrow:'M4 12h16m-7-7 7 7-7 7',
+    link:'M9 15l6-6m-4-2 2.5-2.5a4.95 4.95 0 1 1 7 7L17.9 14m-11.8-4-2.6 2.5a4.95 4.95 0 1 0 7 7L13 17',
+    refresh:'M19.6 10a7.8 7.8 0 1 0-.5 6M20 4v6h-6',
+    down:'M5 9l7 7 7-7', up:'M5 15l7-7 7 7',
+    question:'M21.5 12a9.5 9.5 0 1 1-19 0 9.5 9.5 0 0 1 19 0M9 9a3 3 0 1 1 4.6 2.55c-1 .6-1.6 1.1-1.6 2.3M12 17h.01',
+    home:'M2 10.6l9-7.1a1.6 1.6 0 0 1 2 0l9 7.1M4.5 9V20a1 1 0 0 0 1 1h4v-7h5v7h4a1 1 0 0 0 1-1V9M18 6.5V4',
+    settings:'M9.8 2h4.4l.5 2.4 1.9.8 2-1.3 2.7 3-1.3 2 .7 1.8 2.1.5v3.5l-2.6.5-.7 1.7 1.2 2-2.9 2.5-1.9-1.3-1.9.6-.6 2h-3.3l-.6-2.4-1.9-.8-2 1.2-2.5-2.8 1.3-2-.8-1.9-2.3-.5V10l2.4-.5.8-1.9-1.3-2 3-2.5 2 1.3 1.2-.4ZM16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0',
+    search:'M17.4 10.2a7.25 7.25 0 1 1-14.5 0 7.25 7.25 0 0 1 14.5 0M15.6 15.5l6 6',
+    folder:'M2 7V5a2 2 0 0 1 2-2h4l3 3h9q2 0 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7Zm0 2h20',
+    disk:'M21.5 12a9.5 9.5 0 1 1-19 0 9.5 9.5 0 1 1 19 0M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0M6 11q.5-4 5-5m2 12q4-.5 5-5',
+    speaker:'M5 5q0-3 3-3h8q3 0 3 3v14q0 3-3 3H8q-3 0-3-3ZM16 14a4 4 0 1 1-8 0 4 4 0 1 1 8 0M11 6h2',
+    server:'M3 5q0-2 2-2h14q2 0 2 2v3q0 2-2 2H5q-2 0-2-2ZM3 16q0-2 2-2h14q2 0 2 2v3q0 2-2 2H5q-2 0-2-2ZM7 6.5h.1M7 17.5h.1',
+    globe:'M22 12A10 10 0 1 1 2 12a10 10 0 1 1 20 0M2 12h20M12 2q-9 10 0 20 9-10 0-20',
+    music:'M9 17.5V5l12-2v12M9 17.5a3.5 2.75 0 1 1-7 0 3.5 2.75 0 1 1 7 0M21 15a3.5 2.75 0 1 1-7 0 3.5 2.75 0 1 1 7 0M9 9l12-2',
+    wave:'M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4',
+    wifi:'M2 8a15 15 0 0 1 20 0M5 12a10.5 10.5 0 0 1 14 0m-11 4a6 6 0 0 1 8 0m-4 3.5h.01',
+    check:'M4.5 12l5 5L20 6.5', circle:'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0',
+    pin:'M8 3h8l-1 2v5l3 3v1H6v-1l3-3V5Zm4 11v7',
+    edit:'M15 5l4 4M3 21l4.4-1 13-13a2.5 2.5 0 0 0-3.5-3.5l-13 13ZM12 21h9',
+    download:'M12 3v12M7 10l5 5 5-5M3 15v4q0 2 2 2h14q2 0 2-2v-4',
+    alert:'M10 4q2-3.5 4 0l8 14q1.3 3-2 3H4Q.7 21 2 18ZM12 9v5m0 3h.01'
+  };
+  function icon(type,size=21,weight=1.9) {
+    return `<svg class="mt-icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" aria-hidden="true" stroke="currentColor" stroke-width="${weight}" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[type]}"/></svg>`;
+  }
+
+  // The album sleeve, record and mint music tag echo MusTag's welcome illustration.
+  const art = `<svg class="mt-art" viewBox="0 0 220 150" aria-hidden="true">
+    <defs>
+      <linearGradient id="mt-vinyl" x2=".85" y2="1"><stop stop-color="#57638f"/><stop offset=".44" stop-color="#1d284e"/><stop offset=".78" stop-color="#0f1939"/><stop offset="1" stop-color="#434978"/></linearGradient>
+      <linearGradient id="mt-sleeve" x2=".33" y2="1"><stop stop-color="#68c6ff"/><stop offset=".55" stop-color="#4195ff"/><stop offset="1" stop-color="#1961ec"/></linearGradient>
+      <linearGradient id="mt-back" x2=".16" y2="1"><stop stop-color="#3e8cff"/><stop offset="1" stop-color="#1744c0"/></linearGradient>
+      <linearGradient id="mt-note" x1="0" y1="0" x2=".8" y2=".98"><stop stop-color="#99fae5"/><stop offset="1" stop-color="#15c394"/></linearGradient>
+      <linearGradient id="mt-label" x2=".85" y2=".75"><stop stop-color="#d6e4ff"/><stop offset="1" stop-color="#6088fc"/></linearGradient>
+      <filter id="mt-blur" x="-50%" width="200%" y="-140%" height="380%"><feGaussianBlur stdDeviation="5"/></filter>
+      <filter id="mt-shadow" x="-40%" width="180%" y="-40%" height="190%"><feDropShadow dx="0" dy="5" stdDeviation="4" flood-color="#1836a2" flood-opacity=".21"/></filter>
+    </defs>
+    <ellipse cx="120" cy="132" rx="66" ry="6" fill="#334faa" opacity=".2" filter="url(#mt-blur)"/>
+    <ellipse cx="114" cy="81" rx="103" ry="36" transform="rotate(-22 114 81)" stroke="#799ceb" stroke-opacity=".65" stroke-dasharray="3 5" fill="none"/>
+    <g transform="rotate(-9 106 98)" filter="url(#mt-shadow)">
+      <path d="M46 59q0-9 10-9h26q5 0 9 5l6 7h52q11 0 11 10v48q0 11-10 11H56q-10 0-10-11Z" fill="url(#mt-back)"/>
+      <rect x="52" y="64" width="102" height="56" rx="7" fill="#e2edff"/>
+    </g>
+    <g transform="translate(127 66)" filter="url(#mt-shadow)">
+      <circle r="52" fill="url(#mt-vinyl)" stroke="#545e85" stroke-width=".9"/>
+      <path d="M0 0-44-28A52 52 0 0 1-19-48ZM0 0l44 28a52 52 0 0 1-25 20Z" fill="#dce0ff" opacity=".12"/>
+      ${[25,29,33,37,41,45,49].map(r=>`<circle r="${r}" fill="none" stroke="#d8dcff" stroke-opacity=".17" stroke-width=".65"/>`).join('')}
+      <path d="M-37-28A46 46 0 0 1-5-46M19 42A46 46 0 0 0 42 19" fill="none" stroke="#e2efff" stroke-width="1.4" stroke-linecap="round" opacity=".6"/>
+      <circle r="21" fill="url(#mt-label)"/><circle r="16" fill="none" stroke="#dce6ff"/><circle r="4.2" fill="#20264a"/><circle r="1.9" fill="#e7edff"/>
+    </g>
+    <g transform="rotate(-9 106 98)" filter="url(#mt-shadow)">
+      <path d="M46 120 41 80q-1-10 9-10h39q6 0 9-4l4-4q3-4 9-4h46q10 0 9 10l-6 52q-1 11-12 11H57q-10 0-11-11Z" fill="url(#mt-sleeve)" stroke="#8cceff" stroke-width="1.1"/>
+      <path d="M42 84q1-11 11-11h36q8 0 11-4l4-4q3-4 9-4h44q7 0 8 5" fill="none" stroke="#a6daff" opacity=".6"/>
+      <g stroke="white" stroke-linecap="round" stroke-width="3.9">
+        ${[5,14,24,11,32,20,10,19,7].map((h,i)=>`<path d="M${66+7*i} ${100-h/2}v${h}" opacity="${i%3===0?.72:1}"/>`).join('')}
+      </g>
+    </g>
+    <g transform="translate(166 108) rotate(13)" filter="url(#mt-shadow)">
+      <rect x="-21" y="-21" width="42" height="42" rx="13" fill="url(#mt-note)" stroke="#a1f8e7"/>
+      <path d="M-1 5V-9l12-3v6L3-4V7c0 6-13 8-13 2 0-3 4-5 9-4Z" fill="white"/>
+    </g>
+    <path d="M51 20q0 9 9 10-9 1-9 10-1-9-10-10 9-1 10-10M194 54q0 6 6 7-6 0-6 7-1-7-7-7 6-1 7-7" fill="#598dfb"/>
+    <circle cx="27" cy="92" r="3.6" fill="#51d7c1"/><circle cx="186" cy="21" r="2.7" fill="#99b5ff"/>
+  </svg>`;
+  const glyphs = {
+    file:`<path d="M6 6q0-4 4-4h10l10 10v18q0 4-4 4H10q-4 0-4-4Z" fill="url(#mt-purple)"/><path d="M20 2v6q0 4 4 4h6" fill="#d6ccff"/><path d="M11 22v2m4-6v10m4-12v14m4-10v6m4-5v3" stroke="white" stroke-linecap="round" stroke-width="2.2" transform="translate(-1 -2)"/>`,
+    dir:`<path d="M2 10q0-4 4-4h7q2 0 4 3h12q5 0 5 4v13q0 4-4 4H6q-4 0-4-4Z" fill="#1874ee"/><path d="M4 12h28v13H4Z" fill="#dfedff"/><rect x="2" y="14" width="32" height="17" rx="4" fill="url(#mt-sky)"/>`,
+    air:`<path d="M3 12.5a22 22 0 0 1 30 0M8 18.3a14.7 14.7 0 0 1 20 0M13 24a7.8 7.8 0 0 1 10 0" stroke="#10b99f" stroke-width="4.1" fill="none" stroke-linecap="round"/><circle cx="18" cy="29" r="2.8" fill="#00b291"/>`,
+    local:`<rect x="3" y="3" width="30" height="30" rx="8" fill="url(#mt-peach)"/><path d="M14 22V11l12-2v11m-12-6 12-2" fill="none" stroke="white" stroke-width="2.5" stroke-linejoin="round"/><ellipse cx="11.3" cy="23" rx="4" ry="3.2" fill="white"/><ellipse cx="23.2" cy="21" rx="4" ry="3.2" fill="white"/>`,
+    nas:`<rect x="4" y="4" width="28" height="28" rx="5" fill="url(#mt-steel)"/><rect x="7" y="7" width="8" height="22" rx="2" fill="#343f58"/><rect x="16" y="7" width="8" height="22" rx="2" fill="#36445d"/><path d="M9 10h4m5 0h4M9 25h4m5 0h4" stroke="#a3acc0" stroke-width="1.2"/><path d="M27 9h1m-1 3h1m-1 3h1" stroke="#68ffba" stroke-width="1.5" stroke-linecap="round"/><circle cx="27.5" cy="25" r="1.6" fill="#d9e3f3"/>`,
+    album:`<circle cx="22" cy="18" r="13.6" fill="#252644"/><circle cx="22" cy="18" r="11" fill="none" stroke="#484966"/><circle cx="22" cy="18" r="5" fill="#ffaf9f"/><path d="M25 7q6 2 7 8" fill="none" stroke="#bdb6cf"/><g transform="rotate(-8 12 20)"><rect x="2" y="7" width="21" height="24" rx="2.5" fill="url(#mt-purple)"/><circle cx="16" cy="14" r="4" fill="#ffe5b5"/><path d="M2 20q5-7 10-1t11-2v11q0 3-3 3H5q-3 0-3-3Z" fill="#655ded"/><path d="M2 25q5-7 10-1t11-2v6q0 3-3 3H5q-3 0-3-3Z" fill="#4239bf"/></g>`,
+    tower:`<path d="M5 11q0-1 2-2l13-5 10 4q2 1 2 3v16l-13 5-14-5Z" fill="#b8c4d9"/><path d="M5 11l14 5v16L5 27Z" fill="#7487a6"/><path d="M19 16l13-5v16l-13 5Z" fill="#3e506b"/><path d="M22 17v11m3-12v11m3-12v11" stroke="#24364d" stroke-width="2"/><path d="M22 18v1m3-2v1m3-2v1" stroke="#69f3b6" stroke-width="1.2"/>`,
+    laptop:`<rect x="4.4" y="6" width="27.2" height="20.2" rx="2.3" fill="#2a354b"/><rect x="6" y="7.5" width="24" height="17" rx="1" fill="url(#mt-sky)"/><path d="M6 22q6-2 11-8t13-4v14H6" fill="#a3d5fd"/><path d="M6 24q8-9 12-7t12-5v12Z" fill="#496ae7"/><path d="M1 26h34q0 3-4 3H5q-4 0-4-3" fill="#8695ab"/><path d="M14 26h8" stroke="#405675"/>`
+  };
+  const gradients = {purple:['#b9a2ff','#7354f2'],sky:['#7bcbff','#2583ff'],peach:['#ff9670','#ff5069'],steel:['#b0bed7','#64738e']};
+  phone.insertAdjacentHTML('afterbegin', `<svg aria-hidden="true" width="0" height="0" style="position:absolute"><defs>${Object.entries(gradients).map(([name,[from,to]])=>`<linearGradient id="mt-${name}" x2=".35" y2="1"><stop stop-color="${from}"/><stop offset="1" stop-color="${to}"/></linearGradient>`).join('')}</defs></svg>`);
+  const glyph = key => `<svg viewBox="0 0 36 36" aria-hidden="true">${glyphs[key]}</svg>`;
+  function pic(key, live=false) {
+    return `<span class="mt-iconbox${glyphs[key]?' mt-plain':''}${live?' mt-live':''}">${glyphs[key]?glyph(key):icon(key,23)}</span>`;
+  }
+
+  const services = {
+    smb:['SMB','共享文件夹','folder','smb',445],
+    dav:['WebDAV','网络文件夹','globe','https',443],
+    ftp:['FTP','文件服务器','server','ftp',21],
+    navi:['Navidrome','按专辑找歌','disk','https',443],
+    sub:['Subsonic','按歌手找歌','speaker','https',443],
+    fn:['飞牛音乐','飞牛曲库','music','https',5667]
+  };
+  const nearby = [
+    {name:'书房 NAS',host:'192.168.1.36',icon:'tower', kinds:['smb','fn','dav']},
+    {name:'MacBook Pro',host:'192.168.1.18',icon:'laptop', kinds:['smb']}
+  ];
+  const original = [
+    {name:'家庭 NAS',host:'192.168.1.10',icon:'nas',kind:'smb',scheme:'smb',port:445,path:'/Music',last:'无损收藏'},
+    {name:'私人音乐库',host:'music.example.com',icon:'album',kind:'navi',scheme:'https',port:443,path:'/',last:'最近添加'}
+  ];
+  const samples = [
+    ['晚风.flac','36.4 MB'], ['月光漫步.m4a','9.8 MB'], ['城市剪影.wav','54.2 MB'],
+    ['Blue Hour.flac','38.3 MB'], ['晴日.mp3','8.4 MB'], ['云端.m4a','6.8 MB']
+  ];
+  const folders = [['无损收藏',0,2],['周末歌单',2,4],['最近添加',4,6]];
+  const options = {scene:'daily', theme:'auto', nearFirst:false, compact:false};
+  const state = {tab:'links',saved:[],files:[],manage:false,resume:true,discover:true,addr:'',query:'',pending:false};
+  const stack = [];
+  let sheetTimer, refreshTimer, toastTimer, opener;
+  const musicKind = kind => ['sub','navi','fn'].includes(kind);
+  const unavailable = host => host==='offline.local'||host.endsWith('.invalid');
+  const serviceTitle = kind => services[kind][0];
+  const nameFor = kind => musicKind(kind)?'album':'nas';
+  const deviceAt = host => nearby.find(d => d.host===host);
+  const hostsEqual = (a,b) => a.host===b.host && a.kind===b.kind && a.scheme===b.scheme && Number(a.port)===Number(b.port) && (a.path||'/')===(b.path||'/');
+  const btn = (action,html,cls='mt-action',attrs='') => `<button type="button" class="cursor-interaction ${cls}" data-go="${esc(action)}" ${attrs}>${html}</button>`;
+  const next = `<span class="mt-chevron">${icon('next',16,2.6)}</span>`;
+  const pill = title => `<span class="mt-pill">${title}</span>`;
+  const box = inner => `<div class="mt-box">${inner}</div>`;
+  const hint = txt => `<p class="mt-hint">${txt}</p>`;
+  const heading = (title,action='') => `<div class="mt-heading"><h2>${title}</h2>${action}</div>`;
+  const primary = (action,title,disabled=false) => btn(action,title,'mt-primary',disabled?'disabled':'');
+  const secondary = (action,title) => btn(action,title,'mt-secondary');
+  const intro = (key,title,detail) => `<div class="mt-intro">${pic(key)}<h2>${esc(title)}</h2><p>${esc(detail)}</p></div>`;
+  const label = (title,detail='',extra='') => `<span class="mt-item"><span class="mt-name"><span class="mt-cut">${esc(title)}</span>${extra}</span>${detail?`<span class="mt-sub mt-cut">${esc(detail)}</span>`:''}</span>`;
+  const line = (action,html,prefix='',suffix='') => `<div class="mt-line">${prefix}${btn(action,html,'mt-row')}${suffix}</div>`;
+  const row = (action,key,title,detail='',end=next,extra='') => line(action,pic(key)+label(title,detail,extra)+end);
+  const center = (action,html) => btn(action,html,'mt-action mt-center');
+  const empty = (title,html) => box(`<div class="mt-empty">${title}${html}</div>`);
+  function notify(message) {
+    clearTimeout(toastTimer);
+    toast.textContent=message;
+    toastTimer=setTimeout(()=>toast.textContent='',2050);
+  }
+  const addressBar = (value='',placeholder='输入或粘贴服务器地址') => `<form class="mt-address" data-form="address">
+    ${icon('link',22,2.2)}<input aria-label="服务器地址" autocomplete="off" inputmode="url" autocapitalize="off" spellcheck="false" maxlength="280" placeholder="${placeholder}" value="${esc(value)}">
+    ${btn('clear',icon('close',17,2.5),'mt-clear','aria-label="清空地址" '+(value?'':'hidden'))}
+    <button class="mt-go cursor-interaction" type="submit" aria-label="识别地址并连接">${icon('arrow',23,2.4)}</button></form><div role="alert" class="mt-address-error"></div>`;
+  // A device has a preferred route, plus other saved or advertised services.
+  function groupFor(host) {
+    const saved=state.saved.filter(d=>d.host===host);
+    const device=deviceAt(host);
+    const extra=state.discover && options.scene!=='empty' && device
+      ? device.kinds.filter(k=>!saved.some(s=>s.kind===k)) : [];
+    const recent=saved.reduce((a,b)=>(b.used||0)>(a.used||0)?b:a);
+    return {saved,device,extra,recent,count:saved.length+extra.length};
+  }
+  function savedSection() {
+    if (!state.saved.length) return '';
+    const seen=new Set();
+    return heading('我的连接',btn('manage',state.manage?'完成':'管理'))+
+      box(state.saved.map(entry=>{
+        if (!state.manage && seen.has(entry.host)) return '';
+        seen.add(entry.host);
+        const group=groupFor(entry.host), s=state.manage?entry:group.recent, i=state.saved.indexOf(s);
+        const path = [s.path==='/'?'':s.path.slice(1),state.resume?s.last:''].filter(Boolean).join(' / ');
+        const detail = serviceTitle(s.kind)+'  ·  '+(s.offline?'暂时无法连接':path||s.host);
+        const menu = !state.manage && group.count>1?btn('services:'+i,pill(group.count+' 项服务'+icon('down',13,2.2)),'mt-service-menu'):'';
+        const end = state.manage?`<span class="mt-blue">${icon('edit',20)}</span>`:menu?'':s.offline?pill('重试'):next;
+        const pinned=state.manage?s.pin:group.saved.some(v=>v.pin);
+        return line('saved:'+i,pic(s.icon,!s.offline)+label(s.name,detail,pinned?`<span class="mt-blue">${icon('pin',15,2.2)}</span>`:'')+end,'',menu);
+      }).join(''));
+  }
+  function nearSection() {
+    const devices=nearby.filter(d=>!state.saved.some(s=>s.host===d.host));
+    const found = state.discover && options.scene!=='empty';
+    const action = state.pending?`<span class="mt-sub">正在查找…</span>`:state.discover?btn('refresh',icon('refresh',17,2.2)+'刷新'):btn('allow','开启');
+    const list = state.pending?empty('正在查找同一 Wi-Fi 下的设备…',center('stopRefresh','停止查找')):
+      !state.discover?empty('允许访问本地网络即可发现设备',center('allow','开启附近设备发现')):
+      !found?empty('暂未发现设备',center('manual','手动添加 NAS 或服务器')):
+      devices.length===0?empty('附近的设备都已添加',center('manual','添加其他服务器')):
+      box(devices.map(d=>row('near:'+nearby.indexOf(d),d.icon,d.name,d.host+'  ·  '+(d.kinds.length>1?d.kinds.length+' 项服务':serviceTitle(d.kinds[0])),pill('连接'))).join(''));
+    return heading('附近设备',action)+list+btn('help',icon('question',16)+'没找到设备？','mt-explain');
+  }
+  function connections() {
+    const shortcuts=[['file','导入文件'],['dir','导入文件夹'],['air','Wi-Fi 传歌'],['local','本机音乐']];
+    return `<div class="mt-hero"><h1>连接</h1>${btn('manual',icon('plus',18,2.4)+'手动添加','mt-manual')}${art}</div>
+      ${addressBar(state.addr)}
+      <div class="mt-quick">${shortcuts.map(([k,name])=>btn(k,`<span class="mt-tile">${glyph(k)}</span>${name}`,'')).join('')}</div>
+      ${options.nearFirst?nearSection()+savedSection():savedSection()+nearSection()}
+      ${!state.saved.length?heading('首次连接')+box(row('sample','link','试试示例地址','自动识别服务和路径')):''}`;
+  }
+  function tabBar() {
+    const tab = (name,key,title,cls='')=>btn('tab:'+name,icon(key,25,state.tab===name?2.55:2.05)+title,cls,(state.tab===name?'aria-current="page" ':'')+'aria-label="'+(title||'搜索')+'"');
+    return `<nav class="mt-tabs" aria-label="主导航"><div class="mt-trio">${tab('home','home','首页')}${tab('links','link','连接')}${tab('settings','settings','设置')}</div>${tab('search','search','','mt-lens')}</nav>`;
+  }
+  function render(keepPosition=false) {
+    const y=keepPosition?$('.mt-scroll')?.scrollTop:0;
+    phone.dataset.theme=options.theme;
+    phone.classList.toggle('mt-compact',options.compact);
+    const body=state.tab==='links'?connections():state.tab==='settings'?preferences():library();
+    app.innerHTML=`<div class="mt-scroll">${body}</div>${tabBar()}`;
+    $('.mt-scroll').scrollTop=y||0;
+  }
+  function remember() {
+    if (!window.openai?.setWidgetState) return;
+    // Only ordinary presentation choices leave the preview. Never send addresses or account data.
+    window.openai.setWidgetState({modelContent:null,privateContent:{resume:state.resume,discover:state.discover}}).catch(()=>{});
+  }
+  function restore(snapshot) {
+    const saved=snapshot?.privateContent;
+    if (!saved) return;
+    for (const key of ['resume','discover']) if(typeof saved[key]==='boolean') state[key]=saved[key];
+    if (!stack.length && !root.contains(document.activeElement)) render(true);
+  }
+  function scenario() {
+    stopRefresh();
+    state.saved=options.scene==='first'?[]:original.map(s=>({...s}));
+    if (options.scene==='offline') state.saved[1].offline=true;
+    state.files=options.scene==='first'?[]:[0,2];
+    state.discover=options.scene!=='denied';
+    state.manage=false; state.tab='links'; state.addr=''; state.query='';
+    closeSheet(); render();
+  }
+
+  // A sheet owns its navigation, timers and transient form values.
+  function current() { return stack[stack.length-1]; }
+  function show(page,data={},replace=false) {
+    if (!stack.length) opener=document.activeElement;
+    if (replace) stack.pop();
+    stack.push({page,...data});
+    draw();
+  }
+  function closeSheet() {
+    clearTimeout(sheetTimer);
+    stack.length=0;
+    modal.replaceChildren();
+    app.inert=false;
+    if (opener?.isConnected) opener.focus({preventScroll:true});
+    opener=null;
+  }
+  function back() {
+    if(stack.length<2) return closeSheet();
+    stack.pop(); draw();
+  }
+  function draw() {
+    clearTimeout(sheetTimer);
+    app.inert=true;
+    const s=current();
+    const [title,contents,foot='']=pages[s.page](s);
+    const goBack = stack.length>1?btn('back',icon('back'),'mt-round','aria-label="上一步"'):'<span></span>';
+    modal.innerHTML=`<section class="mt-sheet" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+      <div class="mt-handle"></div>
+      <div class="mt-bar">${goBack}<h2 class="mt-cut">${esc(title)}</h2>${btn('close',icon('close',18,2.4),'mt-round','aria-label="关闭"')}</div>
+      <div class="mt-body">${contents}</div>${foot?`<div class="mt-foot">${foot}</div>`:''}</section>`;
+    if (s.page!=='config') $('.mt-bar [data-go="close"]').focus({preventScroll:true});
+    if (s.y) $('.mt-body').scrollTop=s.y;
+  }
+  function wait(message,detail,done) {
+    show('waiting',{message,detail});
+    sheetTimer=setTimeout(()=>{stack.pop();done();},560);
+  }
+  function stopRefresh() {
+    clearTimeout(refreshTimer);
+    state.pending=false;
+  }
+  function refresh() {
+    stopRefresh(); state.pending=true; render(true);
+    refreshTimer=setTimeout(()=>{
+      state.pending=false;
+      if (options.scene==='empty') options.scene='daily';
+      render(true);
+      if(!stack.length && state.tab==='links') notify('已更新附近设备');
+    },900);
+  }
+
+  // Local parsing only. The prototype never resolves a host or requests access to the LAN.
+  function parseAddress(input) {
+    const raw=input.trim().replaceAll('\\','/').replace(/^\/\//,'smb://');
+    if (!raw) throw Error('请输入服务器地址。');
+    if (/[?#]/.test(raw) || raw.replace(/^\w+:\/\//,'').split('/')[0].includes('@'))
+      throw Error('地址中请勿包含账号、密码、查询参数或片段。');
+    const bits=raw.match(/^(?:([a-z]+):\/\/)?(\[[a-f\d:.]+\]|[^:/\s]+)(?::([0-9]+))?(\/.*)?$/i);
+    if (!bits) throw Error('请检查地址和端口，例如 192.168.1.36。');
+    const scheme=(bits[1]||'').toLowerCase(), host=bits[2].toLowerCase();
+    if (scheme && !['smb','ftp','http','https'].includes(scheme)) throw Error('支持 SMB、FTP、HTTP 或 HTTPS 地址。');
+    if (bits[3] && (+bits[3]<1 || +bits[3]>65535)) throw Error('端口应在 1 到 65535 之间。');
+    if(/^[0-9.]+$/.test(host) && (host.split('.').length!==4 || host.split('.').some(n=>!n || +n>255 || String(+n)!==n)))
+      throw Error('IP 地址有误，请检查每一段数字。');
+    if(!host.startsWith('[') && host.split('.').some(n=>!n || !/^[\p{L}\d_-]+$/u.test(n) || n.startsWith('-') || n.endsWith('-'))) throw Error('请检查主机名，或输入设备的 IP 地址。');
+    try { new URL('https://'+host); } catch { throw Error('请检查服务器地址。'); }
+    let path;
+    try { path=decodeURIComponent(bits[4]||'/').replace(/\/+$/,'')||'/'; }
+    catch { throw Error('请检查文件夹路径。'); }
+    if (path.split('/').some(p=>p==='..'||p==='.') || /[?#]/.test(path)) throw Error('请填写完整路径。');
+    return {host,scheme,port:Number(bits[3])||null,path};
+  }
+  function infer(a) {
+    const port=a.port, path=a.path.toLowerCase();
+    if (a.scheme==='smb'||(!a.scheme && port===445)) return 'smb';
+    if (a.scheme==='ftp'||(!a.scheme && port===21)) return 'ftp';
+    if(port===4533||path.includes('navidrome')) return 'navi';
+    if(port===4040||path.includes('subsonic')) return 'sub';
+    if(port===5666||port===5667||path.includes('fnmusic')) return 'fn';
+    if([5005,5006].includes(port)||path.includes('dav')) return 'dav';
+  }
+  const defaultPort = (kind,scheme) => scheme==='http'?({navi:4533,sub:4040,fn:5666}[kind]||80):services[kind][4];
+  function draft(kind,a={},extra={}) {
+    const scheme=kind==='smb'||kind==='ftp'?kind:['http','https'].includes(a.scheme)?a.scheme:
+      [4533,4040,5666,5005].includes(a.port)?'http':'https';
+    return {host:a.host||'',port:a.port||defaultPort(kind,scheme),kind,scheme,path:a.path||'/',
+      name:a.name||'',icon:a.icon||nameFor(kind),last:'',guest:false,...extra};
+  }
+  function configure(kind,addr={},advanced=false) {
+    const data=draft(kind,addr);
+    const existing=state.saved.findIndex(x=>hostsEqual(x,data));
+    if(existing!==-1) return openSaved(existing);
+    show('config',{data,advanced,save:true});
+  }
+  function detect(a) {
+    const direct=infer(a);
+    const device=deviceAt(a.host);
+    const saved=state.saved.filter(s=>s.host===a.host && (!a.port||Number(s.port)===a.port) && (!a.scheme||a.scheme===s.scheme) && (a.path==='/'||s.path===a.path) && (!direct||s.kind===direct));
+    if (saved.length===1 && (direct||!device)) return openSaved(state.saved.indexOf(saved[0]));
+    if (saved.length && !direct) return serviceMenu(saved[0]);
+    if (unavailable(a.host)) return show('offline',{data:a});
+    const options=direct?[direct]:device?.kinds||(a.scheme||a.port?['dav','navi','sub','fn']:['smb','dav','navi']);
+    const addr={...device,...a};
+    if (options.length===1) return configure(options[0],addr);
+    show('choose',{addr,kinds:options,known:!!device});
+  }
+  function submitAddress(form) {
+    const value=form.querySelector('input').value;
+    if (!value.trim()) {
+      if(!modal.contains(form)) return show('address');
+      form.querySelector('input').focus();
+      return;
+    }
+    try {
+      const a=parseAddress(value);
+      wait('正在识别服务',a.host,()=>detect(a));
+    } catch (e) {
+      const el=form.nextElementSibling;
+      el.className='mt-address-error mt-error'; el.textContent=e.message;
+    }
+  }
+  function openSaved(i) {
+    const data=state.saved[i];
+    if (data.offline) return show('offline',{data,index:i});
+    openBrowser(data,i);
+  }
+  function serviceMenu(data) {
+    const group=groupFor(data.host);
+    show('services',{group,addr:group.device||{host:data.host,name:data.name}});
+  }
+  const badge = text=>`<span class="mt-badge">${esc(text)}</span>`;
+  const serviceRow = (key,action,manual=false) => {
+    const [name,desc,iconKey]=services[key];
+    const tasks={smb:'浏览共享文件夹',fn:'按专辑或歌手浏览',dav:'浏览网络文件夹'};
+    return row(action,iconKey,manual?name:tasks[key]||desc,manual?desc:name,next);
+  };
+  const field = (key,title,value,placeholder='',mode='text') =>
+    `<label class="mt-field"><span>${title}</span><input data-field="${key}" value="${esc(value)}" placeholder="${placeholder}" inputmode="${mode}" maxlength="180" autocapitalize="off" spellcheck="false" autocomplete="off"></label>`;
+  const select = (key,title,value,items)=>`<label class="mt-field"><span>${title}</span><select class="cursor-interaction" data-field="${key}">${items.map(([k,n])=>`<option value="${k}" ${k===value?'selected':''}>${n}</option>`).join('')}</select>${icon('down',14)}</label>`;
+  const pair = (title,value)=>`<div class="mt-field"><span>${title}</span><span class="mt-sub">${esc(value)}</span></div>`;
+  const toggle = (key,title,on)=>btn(key,`<span>${title}</span><span class="mt-switch"></span>`,'mt-field',`role="switch" aria-checked="${on}"`);
+  function configPage(s) {
+    const d=s.data;
+    const target=d.host?d.host+':'+d.port+(d.path==='/'?'':d.path):'填写地址后即可连接';
+    const advanced=select('kind','服务类型',d.kind,Object.keys(services).map(k=>[k,serviceTitle(k)]))+
+      field('host','服务器',d.host,'IP 或域名','url')+
+      (['ftp','smb'].includes(d.kind)?'':select('scheme','协议',d.scheme,[['https','HTTPS'],['http','HTTP']]))+
+      field('port','端口',d.port,'默认','numeric')+
+      field('path',d.kind==='smb'?'共享路径':'路径',d.path,'/')+
+      (d.kind==='smb'?field('domain','域',d.domain,'可选'):'');
+    const settings=btn('advanced',`<span>${s.advanced?'收起服务器参数':'服务器参数'}</span>${icon(s.advanced?'up':'down',17)}`,'mt-field',`aria-expanded="${s.advanced}"`);
+    const title=s.index!=null?'编辑连接':'连接到 '+serviceTitle(d.kind);
+    const account=(d.kind==='smb'?select('auth','登录方式',d.guest?'guest':'account',[['account','账号登录'],['guest','访客']]):'')+
+      (!d.guest?pair('账号','demo')+pair('密码','••••••••'):'');
+    return [title,
+      (s.advanced?'':intro(d.icon,d.name||serviceTitle(d.kind),target))+
+      box(settings+(s.advanced?advanced:''))+
+      box(field('name','连接名称',d.name,d.host||serviceTitle(d.kind))+account)+
+      hint(d.guest?'使用访客身份访问共享目录。':'原型已填入演示账号，无需提供真实密码。')+
+      (s.index==null?box(toggle('save','保存到我的连接',s.save)):'')+
+      (['ftp','http'].includes(d.scheme)?hint('<span class="mt-warn">此连接使用明文传输，请确认网络可信。</span>'):''),
+      '<div role="alert" class="mt-error"></div>'+primary('connect',s.index!=null?'验证并保存':'连接并打开')];
+  }
+  function connect(s,confirmed=false) {
+    const d={...s.data};
+    try {
+      const addr=parseAddress(d.host);
+      if(addr.scheme && !(['http','https'].includes(addr.scheme)&&!['smb','ftp'].includes(d.kind)) && addr.scheme!==d.kind)
+        throw Error('地址与服务类型不符，请检查协议。');
+      d.host=addr.host;
+      if(addr.scheme) d.scheme=addr.scheme;
+      d.port=addr.port||Number(d.port||defaultPort(d.kind,d.scheme));
+      if(!Number.isInteger(d.port)||d.port<1||d.port>65535) throw Error('端口应在 1 到 65535 之间。');
+      const folder=addr.path!=='/'?addr.path:('/'+d.path.trim().replace(/^\/+/,''));
+      d.path=parseAddress(d.host+folder).path;
+      d.name=d.name.trim()||d.host;
+      if (s.index!=null && state.saved.some((v,i)=>i!==s.index && hostsEqual(v,d))) throw Error('已保存相同服务，请直接打开已有连接。');
+    } catch (err) {
+      $('.mt-foot .mt-error').textContent=err.message;
+      return;
+    }
+    if(!confirmed && ['http','ftp'].includes(d.scheme)) return show('confirm',{config:s});
+    wait('正在验证连接',d.host,()=>{
+      if (unavailable(d.host)) return show('offline',{data:d});
+      d.offline=false;
+      if(s.index!=null) {
+        state.saved[s.index]=d; state.manage=false;
+        closeSheet(); render(); notify('已保存连接'); return;
+      }
+      let index=state.saved.findIndex(v=>hostsEqual(v,d));
+      if(index<0 && s.save) {
+        index=state.saved.findIndex(v=>!v.pin);
+        if(index<0) index=state.saved.length;
+        state.saved.splice(index,0,d);
+      }
+      state.addr=''; state.manage=false;
+      render();
+      openBrowser(index<0?d:state.saved[index],index);
+      notify(s.save?'已连接并保存':'已连接');
+    });
+  }
+  let usageOrder=0;
+  function openBrowser(data,index) {
+    if(index>=0) { data.used=++usageOrder; render(true); }
+    const folder=state.resume?folders.findIndex(f=>f[0]===data.last):-1;
+    stack.length=0;
+    show('browser',{data,index,folder,chosen:new Set()});
+  }
+  const examples=['smb://192.168.1.36/Music','https://nas.example.com/dav','offline.local'];
+  const pages={
+    waiting: s=>['正在连接',`<div class="mt-wait" role="status"><div class="mt-spinner"></div><h2>${s.message}</h2><p class="mt-sub">${esc(s.detail)}</p></div>`,secondary('back','取消')],
+    address:s=>['输入服务器地址',
+      addressBar(s.value,'IP、域名或完整链接')+hint('可粘贴带端口和路径的地址，也支持 Windows 共享路径。')+
+      heading('试试示例地址')+box(examples.map((v,i)=>row('example:'+i,['folder','globe','alert'][i],v,['直接打开共享目录','识别 WebDAV 服务','体验连接失败后的处理'][i])).join('')),
+      center('manual','手动选择服务') ],
+    manual:s=>['手动添加',heading('文件服务')+box(['smb','dav','ftp'].map(k=>serviceRow(k,'manualKind:'+k,true)).join(''))+
+      heading('音乐服务')+box(['navi','sub','fn'].map(k=>serviceRow(k,'manualKind:'+k,true)).join('')),
+      center('address',icon('link',17)+'用地址自动识别')],
+    choose:s=>['选择连接方式',intro(s.addr.icon||'nas',s.addr.name||s.addr.host,s.known?s.addr.host+'  ·  '+s.kinds.length+' 项服务':'选择你要访问的服务')+
+      box(s.kinds.map(k=>serviceRow(k,'choose:'+k)).join('')),
+      center('manual','选择其他服务')],
+    services:({group,addr})=>['切换服务',intro(addr.icon||'nas',addr.name,addr.host)+
+      heading('已保存')+box(group.saved.map(d=>row('use:'+state.saved.indexOf(d),services[d.kind][2],serviceTitle(d.kind),d.name+' · '+(d.last||d.path),next,d===group.recent?badge('上次使用'):'')).join(''))+
+      (group.extra.length?heading('其他可用服务')+box(group.extra.map(k=>serviceRow(k,'choose:'+k)).join('')):''),
+      center('manual','手动添加其他服务')],
+    config:configPage,
+    confirm:s=>['确认连接',intro('alert','连接未加密','账号和文件将以明文传输。仅在你信任的网络中继续。'),primary('confirm','继续演示')+center('back','返回修改')],
+    offline:s=>['连接失败',intro('alert',s.retried?'设备仍未响应':'暂时无法连接',s.data.host+' 没有响应。请检查服务器地址、网络和设备电源。')+
+      box(row('fix','edit','检查服务器地址',s.data.host)+row('help','question','查看连接帮助')),
+      primary('retry','重新连接')],
+    manage:s=>['管理连接',intro(s.data.icon,s.data.name,serviceTitle(s.data.kind)+'  ·  '+s.data.host)+
+      box(row('pin','pin',s.data.pin?'取消置顶':'置顶连接')+row('edit','edit','编辑连接')+row('another','link','连接同一设备的其他服务')),
+      btn('remove','移除连接','mt-secondary mt-danger')],
+    remove:s=>['移除连接',intro(s.data.icon,'移除“'+s.data.name+'”？','已下载的音乐和本地修改都会保留。'),
+      btn('removeYes','确认移除','mt-secondary mt-danger')+center('back','取消')],
+    help:()=>['连接帮助',intro('air','没找到设备？','先确认手机和服务器连接到同一 Wi-Fi。')+
+      box(row('allow','wifi','检查本地网络权限','在系统设置中允许 MusTag 访问本地网络')+
+        row('address','link','已知 IP 或域名','输入完整地址，可包含端口和路径')+
+        row('manual','server','设备未广播服务','确认已启用文件共享或音乐服务，手动添加')),
+      primary('again','重新查找附近设备')],
+    permission:()=>['附近设备发现',intro('wifi','允许发现附近设备？','MusTag 可以显示同一网络中广播服务的设备。选中设备后才会检查它提供的服务。')+
+      hint('本次为权限演示，不会访问本地网络。'),primary('granted','允许发现')+center('address','直接输入地址')],
+
+    browser:s=>browserPage(s),
+    files:s=>browserPage(s),
+    local:()=>['本机音乐',intro('local','MusTag',state.files.length+' 个音频文件 · 我的 iPhone / MusTag')+tracks(state.files),
+      primary('file','导入文件')],
+    info:s=>['文件信息',intro('file',samples[s.id][0],'已保存在本机')+
+      box(pair('文件大小',samples[s.id][1])+pair('位置','我的 iPhone / MusTag')),primary('back','完成')],
+    wifi:s=>['Wi-Fi 传歌',intro('air',s.active?'等待电脑传入音乐':'从电脑传入音乐',s.active?'在同一网络的电脑浏览器中打开以下地址。':'请让电脑和手机连接同一 Wi-Fi。')+
+      (s.active?box(pair('示例地址','http://192.168.1.8:8080/4821'))+hint('演示地址无法访问。离开此页即停止接收。'):hint('本次仅模拟接收，不会启动网络服务。')),
+      s.active?primary('receive','模拟接收 2 首歌曲')+center('close','停止接收'):primary('startWifi','开启接收')],
+    progress:s=>['传输中',intro('download',s.verb+'中',s.indices.length+' 个音频文件')+
+      '<div class="mt-track" role="progressbar" aria-label="传输进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div style="width:0"></div></div><p class="mt-hint" data-progress>准备文件…</p>',secondary('back','取消传输')],
+    done:s=>['传输完成',intro('local','已'+s.verb+' '+s.count+' 首歌曲',s.kept?'已保留 '+s.kept+' 个已有副本，本机修改不受影响。':'仅编辑本机副本，原始文件保持不变。'),
+      primary('local','在本机音乐中查看')+center('close','完成')]
+  };
+
+  function checkmark(on) {
+    return on?'<span class="mt-selected">'+icon('check',22,2.8)+'</span>':icon('circle',21,1.5);
+  }
+  function indexes(s) {
+    if (s.folder>=0) {
+      const [,start,end]=folders[s.folder];
+      return samples.map((_,i)=>i).slice(start,end);
+    }
+    return samples.map((_,i)=>i);
+  }
+  function browserPage(s) {
+    const remote=s.page==='browser', byAlbum=remote && musicKind(s.data.kind);
+    const top=s.folder<0, onlyFiles=s.mode==='file';
+    const available=indexes(s), all=available.every(i=>s.chosen.has(i));
+    const header=remote?s.data.name:s.mode==='dir'?'导入文件夹':'导入文件';
+    const base=remote?(byAlbum?'专辑':s.data.path==='/'?'共享文件夹':s.data.path):'示例文件';
+    const parentBtn=top?esc(base):btn('parent',icon('back',16)+esc(base),'mt-action');
+    const list=top&&!onlyFiles?folders.map(([name,start,end],i)=>{
+      const selected=available.filter(n=>n>=start&&n<end && s.chosen.has(n)).length;
+      const on=selected===end-start;
+      const check=btn('pickFolder:'+i,checkmark(on),'mt-check',`aria-label="选择${name}" aria-pressed="${on}"`);
+      return line('folder:'+i,pic(byAlbum?'album':'dir')+label(name,selected?'已选 '+selected+' / '+(end-start)+' 首':(end-start)+' 首歌曲')+next,check);
+    }).join(''):available.map(i=>{
+      const [name,size]=samples[i],on=s.chosen.has(i);
+      return line('pick:'+i,`<span class="mt-check">${checkmark(on)}</span>`+label(name,size+(state.files.includes(i)?' · 本机已有':'')));
+    }).join('');
+    return [top?header:folders[s.folder][0],
+      heading(`<span class="mt-cut">${parentBtn}</span>`,btn('selectAll',all?'取消全选':'全选'))+
+      box(list)+hint(remote?'选择歌曲或整个文件夹。只下载所选音乐，保留原文件。':'此处使用示例文件，不会读取设备上的内容。'),
+      primary('transfer',(remote?'下载':'导入')+(s.chosen.size?'所选 '+s.chosen.size+' 首':'所选音乐'),!s.chosen.size)];
+  }
+  function transfer(indices,verb) {
+    show('progress',{indices,verb});
+    let percent=0;
+    function step() {
+      percent+=10;
+      const track=$('.mt-track');
+      track.firstElementChild.style.width=percent+'%';
+      track.setAttribute('aria-valuenow',percent);
+      $('[data-progress]').textContent=samples[indices[Math.min(Math.floor(indices.length*percent/100),indices.length-1)]][0]+' · '+percent+'%';
+      if(percent<100) {sheetTimer=setTimeout(step,160);return;}
+      const fresh=indices.filter(i=>!state.files.includes(i));
+      state.files.unshift(...fresh);
+      stack.length=0;
+      render(true);
+      show('done',{count:fresh.length,kept:indices.length-fresh.length,verb});
+    }
+    sheetTimer=setTimeout(step,150);
+  }
+  function tracks(ids) {
+    return ids.length?box(ids.map(i=>row('info:'+i,'file',samples[i][0],samples[i][1])).join('')):empty('这里还没有音乐',center('tab:links','前往连接'));
+  }
+  function searchResults() {
+    const matches=state.files.filter(i=>samples[i][0].toLowerCase().includes(state.query.trim().toLowerCase()));
+    return matches.length?tracks(matches):empty('没有找到相关音乐',center('tab:links','前往连接'));
+  }
+  function library() {
+    if(state.tab==='search') return `<div class="mt-alt-title"><h1>搜索</h1></div><div class="mt-address mt-search">${icon('search')}<input aria-label="搜索资料库" placeholder="搜索本机音乐" value="${esc(state.query)}"></div><div class="mt-results">${searchResults()}</div>`;
+    return `<div class="mt-alt-title"><h1>MusTag</h1>${btn('tab:links',icon('plus')+'导入音乐')}</div>`+heading('本机资料库')+tracks(state.files);
+  }
+  function preferences() {
+    return '<div class="mt-alt-title"><h1>设置</h1></div>'+heading('连接偏好')+
+      box(toggle('resume','打开上次浏览的位置',state.resume)+toggle('discover','发现附近设备',state.discover))+
+      hint('打开已保存的连接时，可直接回到上次浏览的文件夹。')+
+      heading('原型预览')+
+      box(select('scene','演示场景',options.scene,scenes)+select('theme','外观',options.theme,themes)+
+        toggle('priority','优先显示附近设备',options.nearFirst)+toggle('compact','紧凑标题',options.compact))+
+      hint('切换场景将重新载入对应的示例数据。所有设备与文件都是模拟的。');
+  }
+  function setFolder(s,index) {
+    s.folder=index;
+    if (s.page==='browser' && s.index>=0) {
+      s.data.last=index>=0?folders[index][0]:'';
+      render(true);
+    }
+    draw();
+  }
+  function toggleItems(s,ids) {
+    const selected=ids.every(i=>s.chosen.has(i));
+    ids.forEach(i=>selected?s.chosen.delete(i):s.chosen.add(i));
+    s.y=$('.mt-body').scrollTop;
+    draw();
+  }
+  function showNearby(i) {
+    const device=nearby[i];
+    const kinds=device.kinds;
+    if(kinds.length===1) configure(kinds[0],device);
+    else show('choose',{addr:device,kinds,known:true});
+  }
+  const scenes=[['daily','日常使用'],['first','首次使用'],['offline','连接失效'],['denied','未授权'],['empty','未发现设备']];
+  const themes=[['auto','跟随系统'],['light','浅色'],['dark','深色']];
+  root.addEventListener('submit',e=>{
+    e.preventDefault();
+    if(e.target.dataset.form==='address') submitAddress(e.target);
+  });
+  root.addEventListener('keydown',e=>{
+    if(e.key==='Escape' && stack.length) {e.preventDefault();back();}
+    if(e.key==='Enter' && e.target.matches('[data-field]') && e.target.tagName==='INPUT' && current()?.page==='config') {e.preventDefault();connect(current());}
+  });
+  root.addEventListener('input',e=>{
+    const input=e.target;
+    if(input.tagName!=='INPUT') return;
+    if(input.closest('.mt-address') && !input.closest('.mt-search')) {
+      if(!modal.contains(input)) state.addr=input.value;
+      const form=input.closest('form'), msg=form.nextElementSibling;
+      form.querySelector('.mt-clear').hidden=!input.value;
+      msg.textContent=''; msg.className='mt-address-error mt-input-tip';
+      let addr;
+      try { addr=parseAddress(input.value); } catch { return; }
+      const kind=infer(addr);
+      if(kind) msg.innerHTML=icon('check',16,2.4)+'<span>已识别 '+serviceTitle(kind)+(addr.path!=='/'?' · '+esc(addr.path):'')+'</span>';
+    }
+    if(input.closest('.mt-search')) {
+      state.query=input.value; $('.mt-results').innerHTML=searchResults();
+    }
+    if(input.dataset.field && current()?.page==='config') {
+      current().data[input.dataset.field]=input.value;
+      $('.mt-foot .mt-error').textContent='';
+    }
+  });
+  root.addEventListener('change',e=>{
+    const key=e.target.dataset.field, value=e.target.value, s=current();
+    if(e.target.tagName!=='SELECT') return;
+    if(key==='scene') {options.scene=value;scenario();return;}
+    if(key==='theme') {options.theme=value;render(true);return;}
+    if(!s||s.page!=='config') return;
+    if(key==='kind') {
+      const {host,path,name}=s.data;
+      s.data=draft(value,{host,path,name});
+    } else if(key==='scheme') {
+      if(Number(s.data.port)===defaultPort(s.data.kind,s.data.scheme)) s.data.port=defaultPort(s.data.kind,value);
+      s.data.scheme=value;
+    } else if(key==='auth') s.data.guest=value==='guest';
+    s.y=$('.mt-body').scrollTop;
+    draw();
+  });
+  root.addEventListener('click',event=>{
+    if(event.target===modal) {closeSheet();return;}
+    const button=event.target.closest('button[data-go]');
+    if(!button||button.disabled) return;
+    const [action,arg]=button.dataset.go.split(':'), i=Number(arg), s=current();
+    switch(action) {
+    case 'tab':
+      closeSheet(); state.tab=arg; state.manage=false; render();
+      if(arg==='search') $('.mt-search input').focus();
+      break;
+    case 'back':back();break;
+    case 'close':closeSheet();break;
+    case 'clear':{
+      const input=button.closest('form').querySelector('input');
+      input.value=''; input.dispatchEvent(new Event('input',{bubbles:true})); input.focus();break;
+    }
+    case 'manual':{
+      let addr=s?.addr;
+      const input=s?.page==='address'?$('.mt-body .mt-address input').value:!s?state.addr:'';
+      if(input.trim()) {
+        try { addr=parseAddress(input); }
+        catch { /* Allow a fresh manual entry even if the pasted address is incomplete. */ }
+      }
+      show('manual',{addr});break;
+    }
+    case 'address':case 'sample':
+      show('address'); break;
+    case 'example':
+      $('.mt-body .mt-address input').value=examples[i];
+      submitAddress($('.mt-body .mt-address'));break;
+    case 'manualKind':configure(arg,s.addr||{},true);break;
+    case 'choose':configure(arg,s.addr);break;
+    case 'near':showNearby(i);break;
+    case 'services':serviceMenu(state.saved[i]);break;
+    case 'use':openSaved(i);break;
+    case 'refresh':refresh();break;
+    case 'stopRefresh':stopRefresh();render(true);break;
+    case 'help':show('help');break;
+    case 'allow':show('permission');break;
+    case 'again':case 'granted':
+      if(!state.discover && action==='again') {show('permission'); break;}
+      closeSheet();state.discover=true;state.tab='links';remember();refresh();break;
+    case 'manage':state.manage=!state.manage;render(true);break;
+    case 'saved':
+      if (state.manage) show('manage',{index:i,data:state.saved[i]});
+      else openSaved(i);
+      break;
+    case 'pin':
+      s.data.pin=!s.data.pin;state.saved.sort((a,b)=>Number(!!b.pin)-Number(!!a.pin));
+      state.manage=false;closeSheet();render(true);notify(s.data.pin?'连接已置顶':'已取消置顶');break;
+    case 'edit':show('config',{index:s.index,data:{...s.data},advanced:true,save:true});break;
+    case 'another':show('manual',{addr:{host:s.data.host}});break;
+    case 'remove':show('remove',{index:s.index,data:s.data});break;
+    case 'removeYes':
+      state.saved.splice(s.index,1);state.manage=false;closeSheet();render();notify('已移除连接，本机文件已保留');break;
+    case 'save':s.save=!s.save;s.y=$('.mt-body').scrollTop;draw();break;
+    case 'advanced':s.advanced=!s.advanced;s.y=0;draw();break;
+    case 'connect':connect(s);break;
+    case 'confirm':stack.pop();connect(s.config,true);break;
+    case 'fix':
+      if(s.index!=null) show('config',{index:s.index,data:{...s.data},save:true,advanced:true});
+      else if (stack.at(-2)?.page==='config') back();
+      else show('address',{value:s.data.host});
+      break;
+    case 'retry':
+      wait('正在重新连接',s.data.host,()=>{
+        if (s.index!=null) {
+          s.data.offline=false;render(true);openSaved(s.index);notify('连接已恢复');
+        } else {s.retried=true;draw();}
+      });break;
+    case 'file':case 'dir':show('files',{mode:action,folder:-1,chosen:new Set()});break;
+    case 'local':show('local');break;
+    case 'info':show('info',{id:i});break;
+    case 'folder':setFolder(s,i);break;
+    case 'parent':setFolder(s,-1);break;
+    case 'pick':toggleItems(s,[i]);break;
+    case 'pickFolder':{
+      const [,first,end]=folders[i];
+      toggleItems(s,indexes(s).filter(id=>id>=first&&id<end));break;
+    }
+    case 'selectAll':toggleItems(s,indexes(s));break;
+    case 'transfer':transfer([...s.chosen],s.page==='files'?'导入':'下载');break;
+    case 'air':show('wifi',{active:false});break;
+    case 'startWifi':s.active=true;draw();break;
+    case 'receive':transfer([4,5],'接收');break;
+    case 'resume':case 'discover':
+      if(action==='discover'&&!state.discover) {show('permission');break;}
+      state[action]=!state[action];remember();render(true);break;
+    case 'priority':options.nearFirst=!options.nearFirst;render(true);break;
+    case 'compact':options.compact=!options.compact;render(true);break;
+    }
+  });
+
+  scenario();
+  restore(window.openai?.widgetState);
+  window.addEventListener('openai:set_globals',e=>restore(e.detail?.globals?.widgetState));
+  if (globalThis.Tweak) {
+    let previous=options.scene;
+    const tweak=new Tweak({container:phone,onChange:()=>{
+      if(previous!==options.scene) {previous=options.scene;scenario();}
+      else render(true);
+    }});
+    const choices=items=>items.map(([value,label])=>({label,value}));
+    tweak.addSelect(options,'scene',{label:'演示场景',options:choices(scenes)});
+    tweak.addSelect(options,'theme',{label:'外观',options:choices(themes)});
+    tweak.addToggle(options,'nearFirst',{label:'优先显示附近设备'});
+    tweak.addToggle(options,'compact',{label:'紧凑标题'});
+  }
+})();
+</script>
+<!--preview-end-->
+</main>
+</body>
+</html>

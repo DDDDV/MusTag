@@ -3,6 +3,7 @@ import SwiftUI
 struct RestorePreviewSheet: View {
     let backup: BackupRecord
     @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var pro: ProStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var preview: RestorePreview?
@@ -53,10 +54,10 @@ struct RestorePreviewSheet: View {
                 } actionButton: {
                     Button(role: .destructive) {
                         guard preview?.state.canRestore == true, !model.isWorking else { return }
-                        dismiss()
-                        model.restore(backup)
+                        if model.restore(backup) { dismiss() }
                     } label: {
-                        Text(L10n.text("Confirm restore", "确认恢复原文件"))
+                        Text(pro.isPro ? L10n.text("Confirm restore", "确认恢复原文件")
+                                       : L10n.text("Restore from backup · Pro", "从备份恢复 · Pro"))
                             .frame(maxWidth: .infinity)
                     }
                     .disabled(preview?.state.canRestore != true || model.isWorking)
@@ -83,6 +84,7 @@ struct RestorePreviewSheet: View {
             }
         }
         .tint(.primary)
+        .proOffers(for: [.restore])
     }
 
     private func notice(_ text: String, blocked: Bool) -> some View {

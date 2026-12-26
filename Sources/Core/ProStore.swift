@@ -1,6 +1,17 @@
 import Combine
 import Foundation
 
+enum ProFeature: String, Identifiable {
+    case batchEdit, batchSave, batchShare, rename, restore
+    var id: String { rawValue }
+}
+
+struct LifetimeOffer {
+    let price: String
+    let shown: () async -> Void
+    let purchase: @MainActor () async throws -> ProStore.PurchaseResult
+}
+
 enum ProPaywallError: Error, Equatable {
     case missingPlacement(String), invalidFlow, invalidProduct
 }
@@ -29,12 +40,53 @@ final class ProStore: ObservableObject {
     @Published private(set) var action: Action?
     @Published private(set) var notice: Notice?
     @Published private(set) var awaitingConfirmation = false
+    @Published var requestedFeature: ProFeature?
 
     init(client: ProClient?) { self.client = client }
 
+    #if DEBUG
+    enum DebugMode: String, CaseIterable { case adapty, free, pro }
+
+    private static let debugModeKey = "debugProMode"
+    private var debugPreferences: UserDefaults?
+    @Published var debugMode: DebugMode = .adapty {
+        didSet {
+            guard debugMode != oldValue else { return }
+            debugPreferences?.set(debugMode.rawValue, forKey: Self.debugModeKey)
+            if !canShowPaywall { discardPreparedPaywall() }
+            if !awaitingConfirmation { notice = nil }
+        }
+    }
+
+    func loadDebugMode(from preferences: UserDefaults) {
+        debugPreferences = preferences
+        debugMode = preferences.string(forKey: Self.debugModeKey).flatMap(DebugMode.init(rawValue:)) ?? .adapty
+    }
+    #endif
+
+    // Keep receiving store updates while overriding local feature gates and paywall visibility.
+    private var effectiveAccess: Bool? {
+        #if DEBUG
+        switch debugMode {
+        case .adapty: break
+        case .free: return false
+        case .pro: return true
+        }
+        #endif
+        return access
+    }
+
     var isEnabled: Bool { client != nil }
-    var isPro: Bool { access == true }
-    var canShowPaywall: Bool { access == false && !awaitingConfirmation }
+    var isPro: Bool { effectiveAccess == true }
+    var canShowPaywall: Bool { effectiveAccess == false && !awaitingConfirmation }
+
+    // Never queue a file operation across a purchase. The user must confirm it
+    // again with the current selection, filenames and backup preview.
+    func require(_ feature: ProFeature) -> Bool {
+        if isPro { return true }
+        requestedFeature = feature
+        return false
+    }
 
     func observe() async {
         await client?.observe { [weak self] in self?.apply($0) }
@@ -49,16 +101,13 @@ final class ProStore: ObservableObject {
 
     private func apply(_ current: Bool) {
         revision += 1
-        if current {
-            discardPreparedPaywall()
-            awaitingConfirmation = false
-        }
+        if current { awaitingConfirmation = false }
         if current != access { notice = nil }
         access = current
+        if !canShowPaywall { discardPreparedPaywall() }
     }
 
-    // Prepare a fresh Builder session for the next presentation only. The SDK
-    // records the impression when AdaptyFlowView actually appears.
+    // Prepare a fresh offer for the next presentation only. Don't count a view yet.
     func preparePaywall() {
         guard let client, canShowPaywall, action == nil, preparedPaywall == nil else { return }
         preparedPaywall = Task { [weak self] in
@@ -83,7 +132,7 @@ final class ProStore: ObservableObject {
         action = .loading
         notice = nil
         defer { action = nil }
-        if access == nil { await refresh() }
+        if effectiveAccess == nil { await refresh() }
         guard !isPro, !Task.isCancelled else { return nil }
         guard canShowPaywall else {
             notice = .unavailable
@@ -114,7 +163,13 @@ final class ProStore: ObservableObject {
         if !isPro { notice = .unavailable }
     }
 
-    // AdaptyUI owns the transaction. These callbacks only update MusTag's state.
+    func purchase(_ offer: LifetimeOffer) async {
+        guard canShowPaywall, action == nil else { return }
+        purchaseStarted()
+        do { purchaseFinished(try await offer.purchase()) }
+        catch { purchaseFinished(.failed) }
+    }
+
     func purchaseStarted() {
         action = .purchasing
         notice = nil
@@ -125,12 +180,12 @@ final class ProStore: ObservableObject {
         switch result {
         case .completed(let hasAccess):
             if hasAccess { apply(true) }
-            if !isPro {
+            if access != true {
                 awaitingConfirmation = true
                 notice = .unconfirmed
             }
         case .pending:
-            if !isPro {
+            if access != true {
                 awaitingConfirmation = true
                 notice = .pending
             }
@@ -152,7 +207,7 @@ final class ProStore: ObservableObject {
             return
         }
         apply(hasAccess)
-        notice = isPro ? .restored : .nothingToRestore
+        notice = hasAccess ? .restored : .nothingToRestore
     }
 
     func restore() async {

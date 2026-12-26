@@ -17,6 +17,7 @@ enum LibraryLoadState: Equatable {
 
 @MainActor
 final class AppModel: ObservableObject {
+    let pro: ProStore
     // An unread library must never be presented as an empty library.
     @Published private(set) var libraryLoadState: LibraryLoadState = .loading
     @Published var documents: [AudioDocument] = [] {
@@ -65,8 +66,17 @@ final class AppModel: ObservableObject {
         }
     }
     private let scopedPreferences: UserDefaults?
-    @Published var saveFilenamePolicy: SaveFilenamePolicy {
-        didSet { scopedPreferences?.set(saveFilenamePolicy.rawValue, forKey: "saveFilenamePolicy") }
+    @Published private var preferredFilenamePolicy: SaveFilenamePolicy {
+        didSet { scopedPreferences?.set(preferredFilenamePolicy.rawValue, forKey: "saveFilenamePolicy") }
+    }
+    // Keep the preference across a pending entitlement check or refund, but
+    // never apply a previously selected rule to a free user's save.
+    var saveFilenamePolicy: SaveFilenamePolicy {
+        get { pro.isPro ? preferredFilenamePolicy : .keepOriginal }
+        set {
+            guard newValue == .keepOriginal || pro.require(.rename) else { return }
+            preferredFilenamePolicy = newValue
+        }
     }
     @Published var scrapeScope: ScrapeScope {
         didSet { scopedPreferences?.set(scrapeScope.rawValue, forKey: "scrapeScope") }
@@ -163,12 +173,14 @@ final class AppModel: ObservableObject {
         #endif
     }
 
-    init(fileStore: AudioFileStore? = nil,
+    init(pro: ProStore? = nil,
+         fileStore: AudioFileStore? = nil,
          recognition: MusicRecognitionService = MusicRecognitionService(),
          coverArt: CoverArtService = CoverArtService(),
          lyricsService: LRCLIBService? = nil,
          recognitionProvider: RecognitionProvider? = nil,
          preferences: UserDefaults = .standard) {
+        self.pro = pro ?? ProStore(client: nil)
         self.preferences = preferences
         if !Self.isUITesting {
             scopedPreferences = preferences
@@ -177,7 +189,7 @@ final class AppModel: ObservableObject {
             scopedPreferences = ProcessInfo.processInfo.environment["MUSTAG_UI_TEST_LIBRARY_ID"]
                 .flatMap(UUID.init(uuidString:)).flatMap { UserDefaults(suiteName: "MusTagUITests-" + $0.uuidString) }
         }
-        saveFilenamePolicy = scopedPreferences?.string(forKey: "saveFilenamePolicy")
+        preferredFilenamePolicy = scopedPreferences?.string(forKey: "saveFilenamePolicy")
             .flatMap(SaveFilenamePolicy.init(rawValue:)) ?? .keepOriginal
         scrapeScope = scopedPreferences?.string(forKey: "scrapeScope")
             .flatMap(ScrapeScope.init(rawValue:)) ?? .missingOnly
@@ -188,6 +200,11 @@ final class AppModel: ObservableObject {
             metadataApplicationPolicy = MetadataApplicationPolicy()
         }
         let isRunningUnitTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        #if DEBUG
+        if !isRunningUnitTests, let scopedPreferences {
+            self.pro.loadDebugMode(from: scopedPreferences)
+        }
+        #endif
         if let data = scopedPreferences?.data(forKey: "lyricsFetchSettings"),
            let decoded = try? JSONDecoder().decode(LyricsFetchSettings.self, from: data) {
             lyricsSettings = decoded
@@ -936,6 +953,7 @@ final class AppModel: ObservableObject {
         guard !isWorking else { return }
         let targets = documents.filter { ids.contains($0.id) }
         guard !targets.isEmpty else { return }
+        guard targets.count == 1 || pro.require(.batchEdit) else { return }
         let scope: ScrapeScope = respectScrapeScope ? scrapeScope : .all
         let policy = metadataApplicationPolicy
         let syncedOnly = lyricsSettings.syncedOnly
@@ -1298,12 +1316,14 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func retryFailedMatches() {
+    @discardableResult
+    func retryFailedMatches() -> Bool {
         guard !isWorking, let batch = matchBatch, !batch.isRunning,
-              let failed = batch.issues[.failed] else { return }
+              let failed = batch.issues[.failed] else { return false }
         let items = documents.filter { failed.contains($0.id) }
-        guard !items.isEmpty else { return }
+        guard !items.isEmpty, items.count == 1 || pro.require(.batchEdit) else { return false }
         startIdentification(items, automaticallyApply: true, batch: batch, retry: true)
+        return batch.isRunning
     }
 
     func identify(_ ids: Set<UUID>, automaticallyApply: Bool = false, respectScrapeScope: Bool = false,
@@ -1311,6 +1331,7 @@ final class AppModel: ObservableObject {
         guard !isWorking else { return }
         let targets = documents.filter { ids.contains($0.id) }
         guard !targets.isEmpty else { return }
+        guard targets.count == 1 || pro.require(.batchEdit) else { return }
         let scope: ScrapeScope = respectScrapeScope ? scrapeScope : .all
         let items = targets.filter(scope.includes)
         let skipped = targets.count - items.count
@@ -1530,17 +1551,20 @@ final class AppModel: ObservableObject {
     }
 
     func plannedFilenames(_ inputs: [FilenameRenameInput], policy: SaveFilenamePolicy) async throws -> [UUID: PlannedFilename] {
-        try await fileStore.plannedFilenames(inputs, policy: policy)
+        guard pro.isPro else { return [:] }
+        return try await fileStore.plannedFilenames(inputs, policy: policy)
     }
 
     /// Called only after the review sheet's explicit confirmation.
+    @discardableResult
     func save(_ ids: Set<UUID>, policy: SaveFilenamePolicy? = nil, keepNames: Set<UUID> = [],
-              confirmedNames: [UUID: PlannedFilename]? = nil) {
+              confirmedNames: [UUID: PlannedFilename]? = nil) -> Bool {
         let policy = policy ?? saveFilenamePolicy
-        guard !isWorking else { return }
+        guard !isWorking else { return false }
         let items = documents.filter { ids.contains($0.id) && $0.hasChanges }
-        guard !items.isEmpty else { return }
-        guard begin(.saving, total: items.count) else { return }
+        guard !items.isEmpty, items.count == 1 || pro.require(.batchSave),
+              policy == .keepOriginal || pro.require(.rename),
+              begin(.saving, total: items.count) else { return false }
         runOperation { [self] in
             defer { finish() }
             var failures: [String] = []
@@ -1583,6 +1607,7 @@ final class AppModel: ObservableObject {
             }
             if !failures.isEmpty { notice = failures.prefix(5).joined(separator: "\n") }
         }
+        return true
     }
 
     func dismissSaveSummary() {
@@ -1692,6 +1717,7 @@ final class AppModel: ObservableObject {
                                        kind: AudioExportKind,
                                        collectionTitle: String? = nil,
                                        fromSaveSummary: Bool) {
+        guard targets.count == 1 || pro.require(.batchShare) else { return }
         exportPreparationTask?.cancel()
         exportFallback = nil
         let exportRevision = revision
@@ -1718,7 +1744,7 @@ final class AppModel: ObservableObject {
                 }
                 items.append(AudioExportItem(document: current, url: verified.url, fileSize: verified.fileSize, copies: verification.copies))
             }
-            guard !items.isEmpty else { return }
+            guard !items.isEmpty, items.count == 1 || pro.require(.batchShare) else { return }
             activeExportRequest = AudioExportRequest(
                 kind: kind,
                 items: items,
@@ -1751,6 +1777,8 @@ final class AppModel: ObservableObject {
                 notice = L10n.text("No files to share in the selected folder.", "所选文件夹中没有可分享的文件。")
                 return
             }
+            // A single selected directory may expand to multiple files.
+            guard verification.files.count == 1 || pro.require(.batchShare) else { return }
             let unsavedPaths = Set(documents.filter(\.hasChanges).map { $0.url.standardizedFileURL.path })
             if verification.files.contains(where: { unsavedPaths.contains($0.url.standardizedFileURL.path) }) {
                 return
@@ -1777,14 +1805,14 @@ final class AppModel: ObservableObject {
                 }
                 return AudioExportItem(localURL: verified.url, fileSize: verified.fileSize)
             }
-            guard items.count == verification.files.count else { return }
+            guard items.count == verification.files.count, items.count == 1 || pro.require(.batchShare) else { return }
             activeExportRequest = AudioExportRequest(kind: kind, items: items, collectionTitle: collectionTitle)
         }
     }
 
-    func restore(_ backup: BackupRecord) {
-        guard !isWorking else { return }
-        guard begin(.restoring, total: 1) else { return }
+    @discardableResult
+    func restore(_ backup: BackupRecord) -> Bool {
+        guard !isWorking, pro.require(.restore), begin(.restoring, total: 1) else { return false }
         currentFile = backup.originalURL.lastPathComponent
         activeTaskItems = [ActiveTaskItem(id: backup.id.uuidString, fileName: currentFile, phase: .restoring)]
         runOperation { [self] in
@@ -1812,6 +1840,7 @@ final class AppModel: ObservableObject {
                 await refreshBackups()
             } catch { notice = error.localizedDescription }
         }
+        return true
     }
 
     func saveAPIKey(_ key: String) throws {

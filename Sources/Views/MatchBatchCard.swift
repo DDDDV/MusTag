@@ -234,8 +234,7 @@ struct MatchIssuesView: View {
                             }
                             if issue == .failed && !batch.isRunning {
                                 Button(L10n.text("Retry failed (\(ids.count))", "仅重试失败的 \(ids.count) 首")) {
-                                    dismiss()
-                                    model.retryFailedMatches()
+                                    if model.retryFailedMatches() { dismiss() }
                                 }
                                 .disabled(model.isWorking)
                                 .accessibilityIdentifier("retryFailedMatches")

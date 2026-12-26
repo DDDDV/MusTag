@@ -1,8 +1,17 @@
-#if DEBUG
+import StoreKit
 import Adapty
 import XCTest
 @testable import MusTag
 
+extension ProStore {
+    static var unlockedForTests: ProStore {
+        let store = ProStore(client: nil)
+        store.purchaseFinished(.completed(hasAccess: true))
+        return store
+    }
+}
+
+#if DEBUG
 @MainActor
 final class ProStoreTests: XCTestCase {
     private enum Failure: Error { case offline }
@@ -32,9 +41,116 @@ final class ProStoreTests: XCTestCase {
         _ = await disabled.loadPaywall()
         XCTAssertFalse(disabled.isEnabled)
         XCTAssertFalse(disabled.canShowPaywall)
+        XCTAssertFalse(disabled.require(.batchEdit))
+        XCTAssertEqual(disabled.requestedFeature, .batchEdit)
     }
 
-    func testLifetimeRequiresActiveAccessAndMatchingSandboxNonConsumable() throws {
+    func testNativeOfferRequiresConfirmedAccessAndCannotBePurchasedTwice() async {
+        let pro = store()
+        var calls = 0
+        let offer = LifetimeOffer(price: "$1", shown: {}, purchase: {
+            calls += 1
+            return .completed(hasAccess: true)
+        })
+        await pro.purchase(offer)
+        XCTAssertEqual(calls, 0, "Unknown access must not start a purchase")
+        await pro.refresh()
+        let pending = LifetimeOffer(price: "$1", shown: {}, purchase: { .pending })
+        await pro.purchase(pending)
+        await pro.purchase(offer)
+        XCTAssertFalse(pro.require(.rename))
+        XCTAssertEqual(calls, 0)
+        let free = store()
+        await free.refresh()
+        await free.purchase(LifetimeOffer(price: "$1", shown: {}, purchase: { throw Failure.offline }))
+        XCTAssertEqual(free.notice, .purchaseFailed)
+        XCTAssertFalse(free.isPro)
+        await free.purchase(offer)
+        await free.purchase(offer)
+        XCTAssertTrue(free.require(.batchShare))
+        XCTAssertEqual(calls, 1)
+    }
+
+    func testDebugFreeUsesConfiguredPaywallAndKeepsConfirmedPurchase() async {
+        var purchases = 0
+        var restores = 0
+        let pro = store(read: { true }, paywall: {
+            .native(LifetimeOffer(price: "€6.99", shown: {}, purchase: {
+                purchases += 1
+                return .completed(hasAccess: true)
+            }))
+        }, restore: {
+            restores += 1
+            return true
+        })
+        await pro.refresh()
+        XCTAssertTrue(pro.isPro)
+        pro.debugMode = .free
+        XCTAssertFalse(pro.require(.batchEdit))
+        XCTAssertEqual(pro.requestedFeature, .batchEdit)
+        XCTAssertTrue(pro.canShowPaywall)
+        pro.preparePaywall()
+        await pro.refresh()
+        guard case let .native(offer) = await pro.loadPaywall() else {
+            return XCTFail("Forced free access must use the configured paywall")
+        }
+        XCTAssertEqual(offer.price, "€6.99")
+        await pro.purchase(offer)
+        XCTAssertEqual(purchases, 1)
+        XCTAssertFalse(pro.awaitingConfirmation)
+        XCTAssertTrue(pro.canShowPaywall)
+        await pro.restore()
+        XCTAssertEqual(restores, 1)
+        XCTAssertEqual(pro.notice, .restored)
+        XCTAssertFalse(pro.isPro)
+        pro.debugMode = .adapty
+        XCTAssertTrue(pro.isPro)
+        XCTAssertFalse(pro.canShowPaywall)
+    }
+
+    func testDebugModesFollowLatestProfileWhenOverrideEnds() async {
+        var notify: (@MainActor (Bool) -> Void)?
+        let pro = store(observe: { notify = $0 })
+        await pro.observe()
+        XCTAssertEqual(pro.debugMode, .adapty)
+        XCTAssertFalse(pro.canShowPaywall)
+        pro.debugMode = .pro
+        XCTAssertTrue(pro.require(.rename))
+        XCTAssertFalse(pro.canShowPaywall)
+        let paywall = await pro.loadPaywall()
+        XCTAssertNil(paywall)
+        notify?(true)
+        notify?(false)
+        XCTAssertTrue(pro.isPro)
+        pro.debugMode = .adapty
+        XCTAssertFalse(pro.isPro)
+        XCTAssertTrue(pro.canShowPaywall)
+        pro.debugMode = .free
+        notify?(true)
+        XCTAssertFalse(pro.isPro)
+        pro.debugMode = .adapty
+        XCTAssertTrue(pro.isPro)
+    }
+
+    func testDebugModePersistsOnlyInItsOwnPreferences() throws {
+        let suite = "DebugPro-" + UUID().uuidString
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let first = store()
+        first.loadDebugMode(from: preferences)
+        first.debugMode = .pro
+        let second = store()
+        XCTAssertFalse(second.isPro)
+        second.loadDebugMode(from: preferences)
+        XCTAssertTrue(second.isPro)
+        XCTAssertNil(second.access)
+        second.debugMode = .adapty
+        first.loadDebugMode(from: preferences)
+        XCTAssertEqual(first.debugMode, .adapty)
+        XCTAssertFalse(first.isPro)
+    }
+
+    func testLifetimeRequiresActiveAccessAndMatchingStoreEnvironment() throws {
         let id = "app.mustag.pro.lifetime"
         var level: [String: Any] = [
             "id": "pro", "is_active": true, "vendor_product_id": id, "store": "app_store",
@@ -45,15 +161,21 @@ final class ProStoreTests: XCTestCase {
         purchase["vendor_transaction_id"] = "1"
         purchase["vendor_original_transaction_id"] = "1"
         purchase["is_sandbox"] = true
-        func hasAccess(_ levelID: String = "pro") throws -> Bool {
+        func hasAccess(_ levelID: String = "pro", environment: AppStore.Environment = .sandbox) throws -> Bool {
             let data = try JSONSerialization.data(withJSONObject: [
                 "profile_id": "profile", "segment_hash": "test",
                 "paid_access_levels": ["pro": level], "subscriptions": [id: purchase]
             ])
-            return try JSONDecoder().decode(AdaptyProfile.self, from: data).hasLifetimeAccess(levelID)
+            return try JSONDecoder().decode(AdaptyProfile.self, from: data).hasLifetimeAccess(levelID, environment: environment)
         }
         XCTAssertTrue(try hasAccess())
         XCTAssertFalse(try hasAccess("other"))
+        XCTAssertFalse(try hasAccess(environment: .production))
+        XCTAssertFalse(try hasAccess(environment: .xcode))
+        purchase["is_sandbox"] = false
+        XCTAssertTrue(try hasAccess(environment: .production))
+        XCTAssertFalse(try hasAccess())
+        purchase["is_sandbox"] = true
         let invalidLevel: [String: Any] = [
             "is_active": false, "is_lifetime": false, "is_refund": true,
             "store": "adapty", "expires_at": 100, "vendor_product_id": "other"

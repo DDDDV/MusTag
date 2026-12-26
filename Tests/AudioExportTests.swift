@@ -126,8 +126,32 @@ final class AudioExportTests: XCTestCase {
     }
 
     @MainActor
-    func testSaveSummaryPrunesEditedAndRemovedTracksAndCoordinatesWithExportLifecycle() async throws {
+    func testFreeSharingCountsFilesAfterResolvingFoldersAndDuplicates() async throws {
         let model = await loadedModel()
+        let album = try directory("Album")
+        _ = try audio("First", in: album)
+        _ = try audio("Second", in: album)
+        model.importFiles([album])
+        try await waitUntilIdle(model)
+        let folder = try XCTUnwrap(model.folders.first)
+        model.requestShare(localURLs: [folder.url])
+        let deadline = Date().addingTimeInterval(3)
+        while model.pro.requestedFeature == nil && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(model.pro.requestedFeature, .batchShare)
+        XCTAssertNil(model.activeExportRequest)
+        model.pro.requestedFeature = nil
+        let id = try XCTUnwrap(model.documents.first?.id)
+        model.requestShare(documentIDs: [id, id])
+        let request = try await waitForExportRequest(model)
+        XCTAssertEqual(request.items.count, 1)
+        XCTAssertNil(model.pro.requestedFeature)
+    }
+
+    @MainActor
+    func testSaveSummaryPrunesEditedAndRemovedTracksAndCoordinatesWithExportLifecycle() async throws {
+        let model = await loadedModel(pro: .unlockedForTests)
         let first = try audio("First", in: root)
         let second = try audio("Second", in: root)
         model.importFiles([first, second])
@@ -357,6 +381,16 @@ final class AudioExportTests: XCTestCase {
         XCTAssertTrue(rejected.files.isEmpty)
         XCTAssertEqual(rejected.missing.count, 4)
 
+        let invalidPaths = [".Trash/deleted.m4a", "LinkedFolder/Escaped.m4a", "BigAlbum/linked.m4a",
+                            "../OutsideDir/Escaped.m4a", "BigAlbum/../.Trash/deleted.m4a", outsideTrack.path]
+        let invalidDocuments = invalidPaths.map { path in
+            AudioDocument(url: libraryDir.appendingPathComponent(path), original: .empty, draft: .empty,
+                          duration: 180, sourceHash: fixtureHash, libraryRelativePath: path)
+        }
+        let rejectedDocuments = await store.verifiedExportFiles(for: invalidDocuments)
+        XCTAssertTrue(rejectedDocuments.files.isEmpty)
+        XCTAssertEqual(rejectedDocuments.missing.count, invalidPaths.count)
+
         // Expanding libraryDirectory itself must never include .Trash or symlinked folders.
         let rootExpanded = await store.verifiedExportFiles(for: [libraryDir], expandDirectories: true)
         XCTAssertTrue(rootExpanded.missing.isEmpty)
@@ -448,9 +482,9 @@ final class AudioExportTests: XCTestCase {
     }
 
     @MainActor
-    private func loadedModel() async -> AppModel {
+    private func loadedModel(pro: ProStore? = nil) async -> AppModel {
         let store = AudioFileStore(codec: NativeMetadataCodec(), storageDirectory: root.appendingPathComponent("State"))
-        let model = AppModel(fileStore: store)
+        let model = AppModel(pro: pro, fileStore: store)
         await model.load()
         return model
     }

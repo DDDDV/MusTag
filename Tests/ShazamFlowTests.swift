@@ -338,7 +338,7 @@ final class ShazamFlowTests: XCTestCase {
             shazamCalls += 1
             return [ShazamRecognitionResult(id: url.lastPathComponent, title: "Re-matched", artist: "Artist", genres: ["Pop"])]
         })
-        let reopened = AppModel(fileStore: context.store, recognition: recognition, preferences: context.preferences)
+        let reopened = AppModel(pro: .unlockedForTests, fileStore: context.store, recognition: recognition, preferences: context.preferences)
         await reopened.load()
         let saved = try XCTUnwrap(reopened.document(documents[0].id))
         let draft = try XCTUnwrap(reopened.document(documents[1].id))
@@ -1282,7 +1282,7 @@ final class ShazamFlowTests: XCTestCase {
         }
         let suiteName = "MusTag.ShazamFlowTests.\(UUID().uuidString)"
         let preferences = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        let model = AppModel(fileStore: store, recognition: recognition, coverArt: CoverArtService(session: session),
+        let model = AppModel(pro: .unlockedForTests, fileStore: store, recognition: recognition, coverArt: CoverArtService(session: session),
                              recognitionProvider: provider, preferences: preferences)
         model.apiKey = ""
         await model.load()

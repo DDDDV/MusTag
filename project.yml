@@ -1,6 +1,6 @@
 name: MusTag
 fileGroups:
-  - Config/Adapty.debug.xcconfig
+  - Config/Adapty.xcconfig
 options:
   bundleIdPrefix: app.mustag
   deploymentTarget:
@@ -177,7 +177,8 @@ targets:
     type: application
     platform: iOS
     configFiles:
-      Debug: Config/Adapty.debug.xcconfig
+      Debug: Config/Adapty.xcconfig
+      Release: Config/Adapty.xcconfig
     sources:
       - path: Sources
         excludes: ["Resources"]

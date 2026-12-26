@@ -1,4 +1,4 @@
-// Override these settings per developer in the ignored file below.
+// Shared by Debug and Release. Override locally or in the build environment.
 ADAPTY_PUBLIC_SDK_KEY =
 ADAPTY_PLACEMENT_ID = default
 ADAPTY_ACCESS_LEVEL_ID = mustag_pro

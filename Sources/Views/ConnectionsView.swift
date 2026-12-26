@@ -131,6 +131,7 @@ struct ConnectionsView: View {
         .tint(.blue)
         .localDeletionConfirmation(isEnabled: isImportSheet)
         .libraryNotice(isEnabled: isImportSheet)
+        .proOffers(for: isImportSheet ? [.batchShare] : [])
         .audioExportFallbackAlert(isEnabled: isImportSheet)
     }
 
@@ -791,6 +792,7 @@ struct LocalMusicFilesView: View {
     @Environment(\.taskHidesBatchActions) private var taskHidesBatchActions
     @EnvironmentObject private var model: AppModel
     @Environment(\.scenePhase) private var scenePhase
+    @EnvironmentObject private var pro: ProStore
     var directory: URL? = nil
     @State private var entries: [LocalFileEntry] = []
     @State private var selected: Set<String> = []
@@ -923,6 +925,7 @@ struct LocalMusicFilesView: View {
                             }
                             .buttonStyle(.borderedProminent).controlSize(.large)
                             .disabled(!model.canExportLocalFiles)
+                            .proLock(selectedEntries.count > 1 && !pro.isPro)
                             .accessibilityIdentifier("localFilesBatchShareButton")
                         }
                     }

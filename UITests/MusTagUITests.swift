@@ -6,6 +6,7 @@ final class MusTagUITests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false
         app = XCUIApplication()
+        app.launchEnvironment["MUSTAG_UI_TEST_PRO"] = "1"
         app.launchArguments = ["--ui-testing", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
     }
@@ -175,6 +176,15 @@ final class MusTagUITests: XCTestCase {
         app.tabBars.buttons["Settings"].tap()
         XCTAssertTrue(app.segmentedControls["recognitionProviderPicker"].waitForExistence(timeout: 5))
         capture("settings-ax")
+        #if DEBUG
+        let modes = app.buttons["debugProModePicker"]
+        XCTAssertTrue(modes.isHittable)
+        modes.tap()
+        app.buttons["Force Free"].tap()
+        XCTAssertEqual(app.buttons["proSettingsButton"].value as? String, "Unlock")
+        modes.tap()
+        app.buttons["Follow Adapty"].tap()
+        #endif
         continueAfterFailure = true
         try app.performAccessibilityAudit(for: .textClipped)
         let rules = app.buttons["matchingRulesButton"]
@@ -1782,7 +1792,128 @@ final class MusTagUITests: XCTestCase {
         XCTAssertTrue(app.buttons["addAudioButton"].firstMatch.waitForExistence(timeout: 3))
     }
 
+    func testProBatchUnlockKeepsFolderAndWaitsForAnotherTap() {
+        app.launchEnvironment["MUSTAG_UI_TEST_PRO"] = "0"
+        app.launchArguments = ["--ui-testing", "--ui-testing-shazam", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        launchWithFolders()
+        let folder = app.buttons["folderRow_Music Folder"]
+        XCTAssertTrue(folder.waitForExistence(timeout: 10))
+        folder.tap()
+        let match = app.buttons["identifyButton"]
+        XCTAssertTrue(match.waitForExistence(timeout: 5))
+        capture("pro-library-zh")
+        app.buttons["fetchLyricsButton"].tap()
+        let close = app.buttons["closeProOffer"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+        match.tap()
+        let buy = app.buttons["proPurchase"]
+        XCTAssertTrue(buy.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["proFeatureTitle"].label, "一次整理多首歌曲")
+        capture("pro-unlock-zh")
+        buy.tap()
+        XCTAssertTrue(buy.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["audioRow_Nested Track.m4a"].exists)
+        XCTAssertFalse(app.buttons["reviewButton"].exists)
+        match.tap()
+        checkMatchCard(nil, dismiss: false)
+        XCTAssertTrue(app.buttons["matchBatchReview"].exists)
+    }
+
+    func testFreeSingleMatchAndFolderShareFromImportSheet() {
+        app.launchEnvironment["MUSTAG_UI_TEST_PRO"] = "0"
+        app.launchArguments.append("--ui-testing-shazam")
+        launchWithFolders()
+        let single = app.buttons["audioRow_UI Test.m4a"]
+        XCTAssertTrue(single.waitForExistence(timeout: 10))
+        single.tap()
+        app.buttons["trackIdentifyButton"].tap()
+        let review = app.buttons["trackReviewButton"]
+        XCTAssertTrue(review.wait(for: \.isEnabled, toEqual: true, timeout: 8))
+        XCTAssertFalse(app.buttons["proPurchase"].exists)
+        app.navigationBars["Edit tags"].buttons.element(boundBy: 0).tap()
+        app.buttons["addAudioButton"].firstMatch.tap()
+        app.buttons["connectionLocalFolderButton"].tap()
+        app.buttons["localFilesSelectButton"].tap()
+        app.buttons["localFileSelection_Music Folder"].tap()
+        let share = app.buttons["localFilesBatchShareButton"]
+        XCTAssertTrue(share.waitForExistence(timeout: 5))
+        share.tap()
+        let close = app.buttons["closeProOffer"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["proFeatureTitle"].label, "Share multiple files")
+        XCTAssertFalse(app.otherElements["ActivityListView"].exists)
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(share.isHittable)
+    }
+
+    func testProBatchSaveAndRenameKeepReviewSelectionIntact() {
+        app.launchEnvironment["MUSTAG_UI_TEST_PRO"] = "0"
+        launchWithFolders()
+        editTrack("UI Test.m4a", prefix: "First ")
+        app.buttons["folderRow_Music Folder"].tap()
+        editTrack("Folder Track.m4a", prefix: "Second ")
+        app.navigationBars["Music Folder"].buttons.element(boundBy: 0).tap()
+        app.buttons["reviewButton"].tap()
+        let save = app.buttons["confirmSaveButton"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        XCTAssertEqual(save.label, "Batch save · Pro")
+        save.tap()
+        let close = app.buttons["closeProOffer"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["proFeatureTitle"].label, "Save selected tracks")
+        capture("pro-unlock-en")
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'reviewSelect_'"))
+        XCTAssertEqual(rows.count, 2)
+        rows.firstMatch.tap()
+        XCTAssertEqual(save.label, "Save changes")
+        app.buttons["reviewMoreOptionsButton"].tap()
+        app.buttons["reviewFilenameMenu"].tap()
+        app.buttons["Title · Pro"].tap()
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["reviewSelectionSummary"].label.hasPrefix("1/2 selected"))
+        XCTAssertTrue(app.staticTexts["reviewBackupAccess"].exists)
+        save.tap()
+        XCTAssertTrue(save.waitForNonExistence(timeout: 10))
+        XCTAssertEqual(app.buttons["reviewButton"].label, "Review 1")
+    }
+
+    func testProRenameAndBackupRestoreRequireUnlockAndConfirmation() {
+        app.launchEnvironment["MUSTAG_UI_TEST_PRO"] = "0"
+        app.launchArguments.append("--ui-testing-backup-history")
+        launchWithAudio()
+        app.tabBars.buttons["Settings"].tap()
+        app.buttons["renameOnSaveButton"].tap()
+        app.buttons["filenamePolicy_artistTitle"].tap()
+        let close = app.buttons["closeProOffer"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["filenamePolicyExample"].label, "Track01.flac → Track01.flac")
+        app.navigationBars.firstMatch.buttons.element(boundBy: 0).tap()
+        app.buttons["backupHistoryButton"].tap()
+        app.buttons["Restore original"].firstMatch.tap()
+        let restore = app.buttons["confirmRestoreButton"]
+        XCTAssertTrue(restore.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        restore.tap()
+        let buy = app.buttons["proPurchase"]
+        XCTAssertTrue(buy.waitForExistence(timeout: 5))
+        buy.tap()
+        XCTAssertTrue(buy.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(restore.label, "Confirm restore")
+        restore.tap()
+        XCTAssertTrue(restore.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Restored 2"].waitForExistence(timeout: 8))
+    }
+
     func testSlowPaywallStaysInSettingsUntilReady() {
+        app.launchEnvironment["MUSTAG_UI_TEST_PRO"] = "0"
         app.launchArguments.append("--ui-testing-delay-paywall")
         app.launch()
         let settings = app.tabBars.buttons["Settings"]
@@ -1799,14 +1930,52 @@ final class MusTagUITests: XCTestCase {
         app.tabBars.buttons["Home"].tap()
         settings.tap()
         XCTAssertTrue(row.waitForExistence(timeout: 3))
-        XCTAssertEqual(row.value as? String, "Test purchase")
+        XCTAssertEqual(row.value as? String, "Unlock")
         row.tap()
         XCTAssertTrue(app.buttons["proPurchase"].waitForExistence(timeout: 10))
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(row.waitForExistence(timeout: 3))
     }
 
+    #if DEBUG
+    func testDebugProModeKeepsLibraryAndPaywallAcrossRelaunch() {
+        app.launchArguments = ["--ui-testing", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launchEnvironment["MUSTAG_UI_TEST_LIBRARY_ID"] = UUID().uuidString
+        launchWithAudio()
+        let track = app.buttons["audioRow_UI Test.m4a"]
+        let row = app.buttons["proSettingsButton"]
+        let picker = app.buttons["debugProModePicker"]
+        XCTAssertTrue(track.waitForExistence(timeout: 10))
+        app.tabBars.buttons["设置"].tap()
+        XCTAssertEqual(row.value as? String, "永久版")
+        picker.tap()
+        app.buttons["强制免费版"].tap()
+        XCTAssertEqual(row.value as? String, "解锁")
+        capture("debug-pro-free-zh")
+        row.tap()
+        XCTAssertTrue(app.buttons["proPurchase"].waitForExistence(timeout: 5))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.tabBars.buttons["首页"].tap()
+        XCTAssertTrue(track.exists)
+
+        app.terminate()
+        app.launchArguments.removeAll { $0 == "--ui-testing-with-audio" }
+        app.launch()
+        XCTAssertTrue(track.waitForExistence(timeout: 10))
+        app.tabBars.buttons["设置"].tap()
+        XCTAssertEqual(row.value as? String, "解锁")
+        picker.tap()
+        app.buttons["强制 Pro 版"].tap()
+        XCTAssertEqual(row.value as? String, "永久版")
+        picker.tap()
+        app.buttons["跟随 Adapty"].tap()
+        XCTAssertEqual(row.value as? String, "永久版")
+    }
+    #endif
+
     func testLifetimeProStatusAndRestore() {
+        app.launchEnvironment["MUSTAG_UI_TEST_PRO"] = "0"
+        app.launch()
         app.tabBars.buttons["Settings"].tap()
         let row = app.buttons["proSettingsButton"]
         XCTAssertTrue(row.waitForExistence(timeout: 5))
@@ -1825,7 +1994,7 @@ final class MusTagUITests: XCTestCase {
         restore.tap()
         XCTAssertEqual(notice.label, "Lifetime purchase restored.")
         app.navigationBars.buttons.element(boundBy: 0).tap()
-        XCTAssertEqual(row.value as? String, "Lifetime · Test")
+        XCTAssertEqual(row.value as? String, "Lifetime")
         app.tabBars.buttons["Home"].tap()
         XCTAssertTrue(app.buttons["addAudioButton"].firstMatch.waitForExistence(timeout: 3))
     }

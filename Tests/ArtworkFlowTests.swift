@@ -506,7 +506,7 @@ final class BatchMatchingFlowTests: XCTestCase {
         let recognition = MusicRecognitionService(session: session, minimumAcoustIDInterval: 0, fingerprintProvider: { url in
             (url.deletingPathExtension().lastPathComponent, 120)
         })
-        let model = AppModel(fileStore: store, recognition: recognition, coverArt: CoverArtService(session: session),
+        let model = AppModel(pro: .unlockedForTests, fileStore: store, recognition: recognition, coverArt: CoverArtService(session: session),
                              recognitionProvider: .acoustID)
         await model.load()
         model.apiKey = "fixture-key"
