@@ -227,7 +227,7 @@ targets:
         UISupportsDocumentBrowser: true
         LSSupportsOpeningDocumentsInPlace: true
         UIFileSharingEnabled: true
-        NSLocalNetworkUsageDescription: Discover nearby NAS and servers, download music, or receive files over Wi-Fi. 发现局域网中的 NAS 和服务器、下载音乐，或通过 Wi-Fi 接收文件。
+        NSLocalNetworkUsageDescription: MusTag uses the local network to find nearby NAS devices and servers or receive songs from your computer over Wi-Fi.
         UTImportedTypeDeclarations:
           - UTTypeIdentifier: org.xiph.ogg-vorbis
             UTTypeDescription: OGG audio
@@ -259,10 +259,10 @@ targets:
             UTTypeConformsTo: [public.audio, public.data]
             UTTypeTagSpecification:
               public.filename-extension: [flac]
-        NSBonjourServices: ["_smb._tcp", "_webdav._tcp", "_webdavs._tcp", "_ftp._tcp", "_http._tcp", "_https._tcp"]
+        NSBonjourServices: ["_mustag-check._tcp", "_smb._tcp", "_webdav._tcp", "_webdavs._tcp", "_ftp._tcp", "_http._tcp", "_https._tcp"]
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
-        NSAppleMusicUsageDescription: Use Apple Music to look up album, release date, track and disc details for songs recognized by Shazam. 使用 Apple Music 补全 Shazam 识别歌曲的专辑、发行日期、曲序和碟号。
+        NSAppleMusicUsageDescription: MusTag uses Apple Music to look up album, release date, track and disc details for songs recognized by Shazam.
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         "UISupportedInterfaceOrientations~ipad": [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
     dependencies:

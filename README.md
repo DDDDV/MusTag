@@ -127,7 +127,7 @@ ShazamKit 和 MusicKit 均使用系统框架，不新增第三方依赖。Shazam
 
 首次真实识别前，需要在 [Apple Developer → Certificates, Identifiers & Profiles](https://developer.apple.com/help/account/services/shazamkit/) 中为 `app.mustag` 启用 **App Services → ShazamKit**，并用对应开发团队签名。工程已链接系统 ShazamKit.framework，仍需在账号中确认服务已启用。
 
-Apple Music 补全还需要在同一 App ID 的 **App Services → MusicKit** 中启用服务，使 MusicKit 能自动生成开发者令牌。工程已链接 MusicKit.framework，并在 Info.plist 配置 `NSAppleMusicUsageDescription`。首次需要查询 Apple Music 时，系统会请求音乐访问授权；拒绝后仍可使用 Shazam 基础识别和手动编辑，可在系统设置中重新授权。此流程只查询目录元数据，不读取个人曲库、修改播放列表或发起播放。
+Apple Music 补全还需要在同一 App ID 的 **App Services → MusicKit** 中启用服务，使 MusicKit 能自动生成开发者令牌。工程已链接 MusicKit.framework，并在 Info.plist 配置 `NSAppleMusicUsageDescription`。首次引导第二页点“继续”时申请音乐访问权限。跳过后，首次需要查询 Apple Music 时仍可申请。拒绝后可继续使用 Shazam 基础识别和手动编辑，也可在系统设置中重新授权。此流程只查询目录元数据，不读取个人曲库、修改播放列表或发起播放。
 
 Apple Music 通过 Shazam 返回的歌曲标识查询对应目录条目。封面仅接受返回的 HTTPS `mzstatic.com` 及其子域链接；缺失、格式不支持、超限或下载失败时保留原封面。候选和已采用内容显示 Apple Music 链接（返回链接时）；最近采用的 Shazam 识别记录随草稿、保存和备份恢复持久化，重启后仍可查看。后续手工编辑或选择其他匹配可能只保留部分 Shazam 字段，因此这条记录不表示当前全部标签均来自 Shazam。
 

@@ -11,6 +11,22 @@ final class MusTagUITests: XCTestCase {
         app.launch()
     }
 
+    func testOnboardingLoadingCanBeSkippedOrTimeOutWithoutBlockingImport() {
+        app.launchArguments.append("--ui-testing-delay-onboarding")
+        for shouldSkip in [true, false] {
+            app.launchEnvironment["MUSTAG_UI_TEST_LIBRARY_ID"] = UUID().uuidString
+            app.launch()
+            let skip = app.buttons["skipLoadingOnboarding"]
+            XCTAssertTrue(skip.waitForExistence(timeout: 5))
+            if shouldSkip { skip.tap() }
+            XCTAssertTrue(app.buttons["addAudioButton"].waitForExistence(timeout: shouldSkip ? 3 : 10))
+            app.terminate()
+            app.launch()
+            XCTAssertTrue(app.buttons["addAudioButton"].waitForExistence(timeout: 5))
+            XCTAssertFalse(skip.exists)
+        }
+    }
+
     func testColdLaunchRestoresPersistedLibraryWithoutShowingWelcome() {
         app.launchEnvironment["MUSTAG_UI_TEST_LIBRARY_ID"] = UUID().uuidString
         launchWithFolders()

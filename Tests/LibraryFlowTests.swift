@@ -16,6 +16,35 @@ final class LibraryFlowTests: XCTestCase {
         if let root { try? FileManager.default.removeItem(at: root) }
     }
 
+    @MainActor
+    func testOnboardingOnlyOnFreshLibraryAndOnceAfterCompletion() async throws {
+        let suite = UUID().uuidString
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let store = AudioFileStore(codec: NativeMetadataCodec(), storageDirectory: root.appendingPathComponent("State"))
+        let pro = ProStore(client: ProClient(access: { false }, observe: { _ in },
+                                             paywall: { _ in throw URLError(.notConnectedToInternet) }, restore: { false },
+                                             onboarding: { _ in throw URLError(.notConnectedToInternet) }))
+        let first = AppModel(pro: pro, fileStore: store, preferences: preferences)
+        XCTAssertNil(first.onboarding)
+        await first.load()
+        XCTAssertNotNil(first.onboarding)
+        first.finishOnboarding()
+        XCTAssertNil(first.onboarding)
+        let relaunch = AppModel(pro: pro, fileStore: store, preferences: preferences)
+        await relaunch.load()
+        XCTAssertNil(relaunch.onboarding)
+
+        preferences.removePersistentDomain(forName: suite)
+        let unconfigured = AppModel(fileStore: store, preferences: preferences)
+        await unconfigured.load()
+        XCTAssertNil(unconfigured.onboarding)
+        try await store.persistLibrary(AudioLibrary(documents: [], folders: []))
+        let emptied = AppModel(pro: pro, fileStore: store, preferences: preferences)
+        await emptied.load()
+        XCTAssertNil(emptied.onboarding)
+    }
+
     func testLibrarySearchMatchesDraftTagsAndPathsAcrossFolders() async throws {
         let track = AudioDocument(url: root.appendingPathComponent("Live/Disc 2/01.flac"),
                                   original: AudioTags(title: "Old title"),

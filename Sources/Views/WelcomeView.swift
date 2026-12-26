@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// The empty library is also the first-run entry point. Importing music from
-/// any source naturally replaces this page with the library, without a setup gate.
+/// The empty library remains usable after the guide or if it couldn't load.
 struct WelcomeView: View {
     let isImporting: Bool
     let onImport: () -> Void

@@ -1,5 +1,7 @@
 import StoreKit
 import Adapty
+import AdaptyUI
+import MusicKit
 import XCTest
 @testable import MusTag
 
@@ -15,6 +17,61 @@ extension ProStore {
 @MainActor
 final class ProStoreTests: XCTestCase {
     private enum Failure: Error { case offline }
+
+    func testGuideOnlyRequestsTheSelectedPermissionAndConfirmsSuccessBeforeContinuing() async {
+        var calls: [String] = []
+        let handler = OnboardingPermissions(musicStatus: { .notDetermined }, requestMusic: {
+            calls.append("music")
+            return .authorized
+        }, checkNetwork: {
+            calls.append("network")
+            return true
+        })
+        var phases: [OnboardingPermissions.Phase] = []
+        let observation = handler.$phase.sink { phases.append($0) }
+        defer { observation.cancel() }
+        XCTAssertTrue(calls.isEmpty)
+        guard case .granted = await handler.handlePermission(.music, withCustomArgs: nil) else {
+            return XCTFail("Expected successful music authorization")
+        }
+        XCTAssertEqual(calls, ["music"])
+        XCTAssertEqual(phases, [.idle, .requesting, .granted, .idle])
+        phases.removeAll()
+        guard case .granted = await handler.handlePermission(.localNetwork, withCustomArgs: nil) else {
+            return XCTFail("Expected confirmed network access")
+        }
+        XCTAssertEqual(calls, ["music", "network"])
+        XCTAssertEqual(phases, [.requesting, .granted, .idle])
+    }
+
+    func testGuideNeverShowsSuccessForRefusalRestrictionOrUnconfirmedAccess() async {
+        var status = MusicAuthorization.Status.notDetermined
+        var musicRequests = 0
+        var networkChecks = 0
+        let handler = OnboardingPermissions(musicStatus: { status }, requestMusic: {
+            musicRequests += 1
+            return .denied
+        }, checkNetwork: {
+            networkChecks += 1
+            return false
+        })
+        let observation = handler.$phase.sink { XCTAssertNotEqual($0, .granted) }
+        defer { observation.cancel() }
+        for value in [MusicAuthorization.Status.notDetermined, .restricted, .denied] {
+            status = value
+            guard case .denied = await handler.handlePermission(.music, withCustomArgs: nil) else {
+                return XCTFail("Unexpected music authorization")
+            }
+        }
+        for permission in [AdaptyPermission.localNetwork, .microphone] {
+            guard case .denied = await handler.handlePermission(permission, withCustomArgs: nil) else {
+                return XCTFail("Unexpected permission grant")
+            }
+        }
+        XCTAssertEqual(musicRequests, 1)
+        XCTAssertEqual(networkChecks, 1)
+        XCTAssertEqual(handler.phase, .idle)
+    }
 
     private func store(
         read: @escaping () async throws -> Bool = { false },

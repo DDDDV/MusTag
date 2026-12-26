@@ -3,6 +3,8 @@ import Foundation
 import Adapty
 import StoreKit
 
+typealias OnboardingLoader = @MainActor (OnboardingPermissions) async throws -> AdaptyUI.FlowConfiguration
+
 enum ProPaywall {
     case builder(AdaptyUI.FlowConfiguration, accessLevelID: String, environment: AppStore.Environment)
 
@@ -49,6 +51,10 @@ extension ProClient {
             #endif
         }
         var ui: Task<Void, Error>?
+        @MainActor func activateUI() async throws {
+            if ui == nil { ui = Task { try await AdaptyUI.activate() } }
+            try await ui?.value
+        }
 
         return ProClient(
             access: {
@@ -81,8 +87,7 @@ extension ProClient {
                         && $0.accessLevelId == settings.accessLevelID && $0.adaptyProductType == "lifetime"
                         && !$0.localizedPrice.isEmpty
                 }) else { throw ProPaywallError.invalidProduct }
-                if ui == nil { ui = Task { try await AdaptyUI.activate() } }
-                try await ui?.value
+                try await activateUI()
                 let configuration = try await AdaptyUI.getFlowConfiguration(
                     forFlow: flow, preferredLocales: Locale.preferredLanguages, products: products,
                     startPayload: ["variables": ["entry": feature?.rawValue ?? "settings"]]
@@ -92,6 +97,19 @@ extension ProClient {
             restore: {
                 let environment = try await core.value
                 return try await Adapty.restorePurchases().hasLifetimeAccess(settings.accessLevelID, environment: environment)
+            },
+            onboarding: { permissions in
+                _ = try await core.value
+                try Task.checkCancellation()
+                let flow = try await Adapty.getFlow(placementId: "onboarding", loadTimeout: 5)
+                // A misrouted purchase flow must never become the app's first screen.
+                guard flow.hasViewConfiguration, flow.paywalls.isEmpty else { throw ProPaywallError.invalidFlow }
+                try Task.checkCancellation()
+                try await activateUI()
+                return try await AdaptyUI.getFlowConfiguration(
+                    forFlow: flow, preferredLocales: Locale.preferredLanguages, loadTimeout: 5, products: [],
+                    systemRequestsHandler: permissions
+                )
             }
         )
     }()
@@ -100,7 +118,7 @@ extension ProClient {
     // UI tests never activate the SDK or open StoreKit.
     private static var fixture: ProClient {
         var purchased = ProcessInfo.processInfo.environment["MUSTAG_UI_TEST_PRO"] == "1"
-        return ProClient(
+        var client = ProClient(
             access: { purchased }, observe: { _ in },
             paywall: { _ in
                 if ProcessInfo.processInfo.arguments.contains("--ui-testing-delay-paywall") {
@@ -110,6 +128,13 @@ extension ProClient {
             },
             restore: { purchased }
         )
+        if ProcessInfo.processInfo.arguments.contains("--ui-testing-delay-onboarding") {
+            client.onboarding = { _ in
+                try await Task.sleep(for: .seconds(30))
+                throw URLError(.timedOut)
+            }
+        }
+        return client
     }
     #endif
 }

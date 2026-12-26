@@ -1,0 +1,2 @@
+"NSAppleMusicUsageDescription" = "MusTag uses Apple Music to look up album, release date, track and disc details for songs recognized by Shazam.";
+"NSLocalNetworkUsageDescription" = "MusTag uses the local network to find nearby NAS devices and servers or receive songs from your computer over Wi-Fi.";

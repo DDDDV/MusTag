@@ -1,0 +1,2 @@
+"NSAppleMusicUsageDescription" = "MusTag 使用 Apple Music 为 Shazam 识别的歌曲补全专辑、发行日期、曲序和碟号。";
+"NSLocalNetworkUsageDescription" = "MusTag 使用本地网络查找附近的 NAS 和服务器，或通过 Wi-Fi 接收电脑传来的歌曲。";

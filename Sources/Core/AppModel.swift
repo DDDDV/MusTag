@@ -18,6 +18,15 @@ enum LibraryLoadState: Equatable {
 @MainActor
 final class AppModel: ObservableObject {
     let pro: ProStore
+    @Published private(set) var onboarding: OnboardingLoader?
+    private static let onboardingKey = "didFinishOnboarding"
+
+    func finishOnboarding() {
+        guard onboarding != nil else { return }
+        scopedPreferences?.set(true, forKey: Self.onboardingKey)
+        onboarding = nil
+    }
+
     // An unread library must never be presented as an empty library.
     @Published private(set) var libraryLoadState: LibraryLoadState = .loading
     @Published var documents: [AudioDocument] = [] {
@@ -473,6 +482,12 @@ final class AppModel: ObservableObject {
             startupDirectory = nil
             persistedRevision = revision
             canPersist = true
+            // Decide once, only after a successful read. A previously emptied library
+            // has an index too, and deleting the last song must not restart the guide.
+            if startup.directory == nil, documents.isEmpty, folders.isEmpty, maintenanceWarning == nil,
+               scopedPreferences?.bool(forKey: Self.onboardingKey) == false {
+                onboarding = pro.onboarding
+            }
             libraryLoadState = .ready
             if checked.changed {
                 localFilesRevision += 1

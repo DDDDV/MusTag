@@ -43,7 +43,11 @@ struct MainTabView: View {
                 }
                 .accessibilityIdentifier("libraryLoadErrorState")
             case .directory, .ready:
-                tabs
+                if let load = model.onboarding {
+                    OnboardingView(load: load, finish: model.finishOnboarding)
+                } else {
+                    tabs
+                }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .musTagLocalFilesAdded)) { notification in

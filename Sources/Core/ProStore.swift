@@ -24,6 +24,7 @@ struct ProClient {
     let observe: (@escaping @MainActor (Bool) -> Void) async -> Void
     let paywall: (ProFeature?) async throws -> ProPaywall
     let restore: () async throws -> Bool
+    var onboarding: OnboardingLoader? = nil
 }
 
 @MainActor
@@ -79,6 +80,7 @@ final class ProStore: ObservableObject {
     }
 
     var isEnabled: Bool { client != nil }
+    var onboarding: OnboardingLoader? { client?.onboarding }
     var isPro: Bool { effectiveAccess == true }
     var canShowPaywall: Bool { effectiveAccess == false && !awaitingConfirmation }
 

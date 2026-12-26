@@ -1,4 +1,4 @@
-# MusTag Pro 联调
+# MusTag 引导与 Pro 联调
 
 Debug 和 Release 使用同一个非消耗型商品。免费与付费功能见 [MusTag Pro](README.md#mustag-pro)。设置首页和受限操作共用一份权益状态。取消、等待批准、未确认的购买均不放行，收到退款或失效的 Profile 后再次限制 Pro 操作。自动备份不受影响。旧的重命名偏好保留，未解锁期间按原文件名保存。
 
@@ -15,6 +15,20 @@ ADAPTY_ACCESS_LEVEL_ID = mustag_pro
 ```
 
 只填入客户端公钥。私有 API Key、App Store Connect 凭据和 Apple 的 `.p8` 文件都保留在服务端。两种构建都会把这些公开配置写进应用的 Info.plist。修改后重新构建。缺少公钥、ID 为空或公钥格式无效时，设置页隐藏 Pro 入口，受限操作会显示当前版本暂不支持购买。归档前要核对配置。
+
+## 首次启动引导
+
+[MusTag Onboarding](https://app.adapty.io/flows/c94f4d28-ec8c-4c8c-83b4-e5a301327c75/builder) 使用独立的 [`onboarding` 展示位置](https://app.adapty.io/placements/flows/01532fa7-03b9-4dc4-9c46-f51109886f14)，不绑定商品。`default` 继续用于 Pro。只有资料库读取成功、此前没有索引、没有内容或维护警告且尚未完成引导时才加载。跳过、完成、加载失败或超过 7 秒时进入正常界面，记录本机完成状态。未配置 SDK 时直接进入资料库。
+
+| 页面 | 主按钮 | 跳过 |
+| --- | --- | --- |
+| 从一首歌开始 | 进入第二页 | 结束引导 |
+| 补全专辑信息 | 发出 `requestPermission`，类型为 `music`。未决定时请求 MusicKit 授权 | 进入第三页 |
+| 通过 Wi-Fi 传歌 | 发出 `requestPermission`，类型为 `local_network`。用 Bonjour 确认本地网络可用 | 结束引导 |
+
+授权事件只绑定在按钮点击上。两页都通过 `onResult.response` 继续。客户端在确认可用后显示绿色对号，再向 Adapty 返回结果。拒绝、受限或无法确认时直接继续。跳过后仍能在具体功能首次使用时申请。系统用途说明位于中英文 `InfoPlist.strings`。
+
+本地网络检查短暂发布并查找使用随机名称的 `_mustag-check._tcp` 服务，不接受连接，不传输音乐，检查结束即停止。没有发现服务时不显示成功，也不把结果保存为系统拒绝。修改 Builder 底部按钮尺寸时，请同步检查 [OnboardingView](Sources/Views/OnboardingView.swift) 的反馈位置。按 [Apple 本地网络隐私说明](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy) 在真机分别复测首次允许、拒绝和从系统设置重新开启。
 
 ## 后台配置
 
