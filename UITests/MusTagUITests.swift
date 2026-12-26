@@ -11,20 +11,27 @@ final class MusTagUITests: XCTestCase {
         app.launch()
     }
 
-    func testOnboardingLoadingCanBeSkippedOrTimeOutWithoutBlockingImport() {
+    func testOnboardingLoadingHasNoSkipButtonAndTimesOutWithoutBlockingImport() {
         app.launchArguments.append("--ui-testing-delay-onboarding")
-        for shouldSkip in [true, false] {
-            app.launchEnvironment["MUSTAG_UI_TEST_LIBRARY_ID"] = UUID().uuidString
-            app.launch()
-            let skip = app.buttons["skipLoadingOnboarding"]
-            XCTAssertTrue(skip.waitForExistence(timeout: 5))
-            if shouldSkip { skip.tap() }
-            XCTAssertTrue(app.buttons["addAudioButton"].waitForExistence(timeout: shouldSkip ? 3 : 10))
-            app.terminate()
-            app.launch()
-            XCTAssertTrue(app.buttons["addAudioButton"].waitForExistence(timeout: 5))
-            XCTAssertFalse(skip.exists)
-        }
+        app.launchEnvironment["MUSTAG_UI_TEST_LIBRARY_ID"] = UUID().uuidString
+        app.launch()
+        let heading = app.staticTexts["Start with one song"]
+        let skip = app.buttons.matching(NSPredicate(format: "label == %@", "Skip")).firstMatch
+        XCTAssertTrue(heading.waitForExistence(timeout: 5))
+        XCTAssertFalse(skip.exists)
+        XCTAssertFalse(app.staticTexts["Loading guide…"].exists)
+        XCTAssertFalse(app.buttons["addAudioButton"].exists)
+
+        let progress = app.descendants(matching: .any)["onboardingProgress"]
+        XCTAssertTrue(progress.waitForExistence(timeout: 3))
+        XCTAssertFalse(skip.exists)
+        capture("slow-onboarding")
+        XCTAssertTrue(app.buttons["addAudioButton"].waitForExistence(timeout: 10))
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.buttons["addAudioButton"].waitForExistence(timeout: 5))
+        XCTAssertFalse(heading.exists)
+        XCTAssertFalse(skip.exists)
     }
 
     func testColdLaunchRestoresPersistedLibraryWithoutShowingWelcome() {

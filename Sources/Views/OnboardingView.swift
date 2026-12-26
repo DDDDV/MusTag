@@ -12,36 +12,34 @@ struct OnboardingView: View {
     @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 17
 
     var body: some View {
-        Group {
-            if let configuration {
-                GeometryReader { proxy in
-                    let area = guideArea(in: proxy)
-                    // Reflow Builder's fixed-size labels before scaling. Keep room
-                    // for both the scrollable guide and its pinned action.
-                    let scale = max(1, min(bodySize / 17, area.width / 280, area.height / 360, 1.6))
+        GeometryReader { proxy in
+            let area = guideArea(in: proxy)
+            // Reflow Builder's fixed-size labels before scaling. Keep room
+            // for both the scrollable guide and its pinned action.
+            let scale = max(1, min(bodySize / 17, area.width / 280, area.height / 360, 1.6))
+            ZStack {
+                if let configuration {
                     flow(configuration)
                         .allowsHitTesting(permissions.phase == .idle)
                         .overlay(alignment: .bottom) { permissionFeedback }
-                        .frame(width: area.width / scale, height: area.height / scale)
-                        .scaleEffect(scale)
-                        .position(x: area.midX, y: area.midY)
-                }
-            } else {
-                loading
-                    .task {
-                        do {
-                            let result = try await load(permissions)
-                            if !Task.isCancelled { configuration = result }
-                        } catch {
-                            if !Task.isCancelled { finish() }
+                } else {
+                    loading(height: area.height / scale)
+                        // Fade only the cover. Animating Builder's insertion darkens its canvas.
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Color(.systemGroupedBackground).ignoresSafeArea())
+                        .zIndex(1)
+                        .transition(.opacity.animation(reduceMotion ? nil : .easeOut(duration: 0.16)))
+                        .task { await loadGuide() }
+                        .task {
+                            // Bound the entire wait, including SDK activation and layout.
+                            try? await Task.sleep(for: .seconds(7))
+                            if !Task.isCancelled, configuration == nil { finish() }
                         }
-                    }
-                    .task {
-                        // Bound the entire wait, including SDK activation and layout.
-                        try? await Task.sleep(for: .seconds(7))
-                        if !Task.isCancelled, configuration == nil { finish() }
-                    }
+                }
             }
+            .frame(width: area.width / scale, height: area.height / scale)
+            .scaleEffect(scale)
+            .position(x: area.midX, y: area.midY)
         }
         // Window controls overlap Builder's leading Back button on narrow iPad windows.
         .padding(.top, UIDevice.current.userInterfaceIdiom == .pad && horizontalSizeClass == .compact ? 32 : 0)
@@ -95,19 +93,54 @@ struct OnboardingView: View {
         .allowsHitTesting(false)
     }
 
-    private var loading: some View {
-        VStack(spacing: 20) {
-            WelcomeIllustration()
-            ProgressView(L10n.text("Loading guide…", "正在加载引导…"))
-                .foregroundStyle(.secondary)
+    private func loadGuide() async {
+        do {
+            let result = try await load(permissions)
+            if !Task.isCancelled { configuration = result }
+        } catch {
+            if !Task.isCancelled { finish() }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .overlay(alignment: .topTrailing) {
-            Button(L10n.text("Skip", "跳过"), action: finish)
-                .frame(minWidth: 44, minHeight: 44)
-                .padding(.horizontal, 16)
-                .accessibilityIdentifier("skipLoadingOnboarding")
+    }
+
+    // Show the first page's heading locally. Only Builder provides the steps and actions.
+    private func loading(height: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("MusTag").font(.system(size: 17, weight: .semibold))
+                Spacer()
+                StartupProgress(delay: .seconds(2)) {
+                    ProgressView()
+                        .accessibilityLabel(L10n.text("Loading guide", "正在加载引导"))
+                        .accessibilityIdentifier("onboardingProgress")
+                }
+            }
+            .frame(height: 44)
+            .padding(.top, 8)
+            .padding(.horizontal, 25)
+
+            ScrollView {
+                VStack(spacing: 20) {
+                    WelcomeIllustration()
+                        .scaleEffect(0.82)
+                        .frame(height: 134)
+                    VStack(spacing: 10) {
+                        Text(L10n.text("Start with one song", "从一首歌开始"))
+                            .font(.system(size: 29, weight: .bold))
+                            .accessibilityAddTraits(.isHeader)
+                        Text(L10n.text("Find the title, artist and cover art for free.", "免费识别歌名、艺术家和专辑封面。"))
+                            .font(.system(size: 17))
+                            .foregroundStyle(.primary.opacity(0.68))
+                    }
+                    .multilineTextAlignment(.center)
+                }
+                .padding(.horizontal, 21)
+                .padding(.vertical, 12)
+                // Leave room for Builder's navigation row and three-step card.
+                .frame(maxWidth: .infinity, minHeight: max(0, height - 52 - 300))
+            }
+            .scrollBounceBehavior(.basedOnSize)
         }
+        .frame(maxWidth: 504)
     }
 
     private func flow(_ configuration: AdaptyUI.FlowConfiguration) -> some View {

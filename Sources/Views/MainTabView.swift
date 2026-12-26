@@ -5,6 +5,23 @@ extension EnvironmentValues {
     @Entry var saveSummaryHidesLibraryBar = false
 }
 
+/// Delay only the indicator. The library and guide tasks start immediately.
+struct StartupProgress<Content: View>: View {
+    let delay: Duration
+    @ViewBuilder let content: () -> Content
+    @State private var isVisible = false
+
+    var body: some View {
+        ZStack {
+            if isVisible { content() }
+        }
+        .task {
+            do { try await Task.sleep(for: delay) } catch { return }
+            isVisible = true
+        }
+    }
+}
+
 struct MainTabView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -25,10 +42,12 @@ struct MainTabView: View {
         Group {
             switch model.libraryLoadState {
             case .loading:
-                ProgressView(L10n.text("Loading library…", "正在读取资料库…"))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color(.systemGroupedBackground))
-                    .accessibilityIdentifier("libraryLoadingState")
+                StartupProgress(delay: .milliseconds(200)) {
+                    ProgressView(L10n.text("Loading library…", "正在读取资料库…"))
+                        .accessibilityIdentifier("libraryLoadingState")
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(.systemGroupedBackground))
             case .failed(let message):
                 ContentUnavailableView {
                     Label(L10n.text("Couldn’t load library", "无法读取资料库"), systemImage: "exclamationmark.folder")

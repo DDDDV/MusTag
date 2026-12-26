@@ -33,16 +33,23 @@ extension ProClient {
     // All windows and foreground tasks share the same activation and store environment.
     private static let live: ProClient? = {
         guard let settings = ProSettings(info: Bundle.main.infoDictionary ?? [:]) else { return nil }
-        let core = Task { () -> AppStore.Environment in
+        let activation = Task {
             let builder = AdaptyConfiguration.builder(withAPIKey: settings.key)
                 .with(idfaCollectionDisabled: true)
                 .with(ipAddressCollectionDisabled: true)
                 .with(adaptyAttributionEnabled: false)
             #if DEBUG
             try await Adapty.activate(with: builder.with(logLevel: .verbose).build())
-            return .sandbox
             #else
             try await Adapty.activate(with: builder.build())
+            #endif
+        }
+        // Only purchase and entitlement checks need the StoreKit environment.
+        let storeEnvironment = Task { () -> AppStore.Environment in
+            try await activation.value
+            #if DEBUG
+            return .sandbox
+            #else
             // TestFlight and App Review can run a Release build in the sandbox.
             if case .verified(let app) = try? await AppTransaction.shared, app.environment == .sandbox {
                 return .sandbox
@@ -58,17 +65,17 @@ extension ProClient {
 
         return ProClient(
             access: {
-                let environment = try await core.value
+                let environment = try await storeEnvironment.value
                 return try await Adapty.getProfile().hasLifetimeAccess(settings.accessLevelID, environment: environment)
             },
             observe: { update in
-                guard let environment = try? await core.value else { return }
+                guard let environment = try? await storeEnvironment.value else { return }
                 for await profile in Adapty.profileUpdates {
                     update(profile.hasLifetimeAccess(settings.accessLevelID, environment: environment))
                 }
             },
             paywall: { feature in
-                let environment = try await core.value
+                let environment = try await storeEnvironment.value
                 let flow: AdaptyFlow
                 do {
                     flow = try await Adapty.getFlow(placementId: settings.placementID)
@@ -95,17 +102,21 @@ extension ProClient {
                 return .builder(configuration, accessLevelID: settings.accessLevelID, environment: environment)
             },
             restore: {
-                let environment = try await core.value
+                let environment = try await storeEnvironment.value
                 return try await Adapty.restorePurchases().hasLifetimeAccess(settings.accessLevelID, environment: environment)
             },
             onboarding: { permissions in
-                _ = try await core.value
+                try await activation.value
                 try Task.checkCancellation()
-                let flow = try await Adapty.getFlow(placementId: "onboarding", loadTimeout: 5)
+                // The guide has one audience. Avoid waiting for profile segmentation.
+                async let request = Adapty.getFlowForDefaultAudience(
+                    placementId: "onboarding", fetchPolicy: .returnCacheDataElseLoad
+                )
+                try await activateUI()
+                let flow = try await request
+                try Task.checkCancellation()
                 // A misrouted purchase flow must never become the app's first screen.
                 guard flow.hasViewConfiguration, flow.paywalls.isEmpty else { throw ProPaywallError.invalidFlow }
-                try Task.checkCancellation()
-                try await activateUI()
                 return try await AdaptyUI.getFlowConfiguration(
                     forFlow: flow, preferredLocales: Locale.preferredLanguages, loadTimeout: 5, products: [],
                     systemRequestsHandler: permissions

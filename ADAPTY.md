@@ -18,7 +18,11 @@ ADAPTY_ACCESS_LEVEL_ID = mustag_pro
 
 ## 首次启动引导
 
-[MusTag Onboarding](https://app.adapty.io/flows/c94f4d28-ec8c-4c8c-83b4-e5a301327c75/builder) 使用独立的 [`onboarding` 展示位置](https://app.adapty.io/placements/flows/01532fa7-03b9-4dc4-9c46-f51109886f14)，不绑定商品。`default` 继续用于 Pro。只有资料库读取成功、此前没有索引、没有内容或维护警告且尚未完成引导时才加载。仅加载期间可点“跳过”。完成引导、跳过加载、加载失败或加载超出 7 秒时进入资料库，记录本机完成状态。未配置 SDK 时直接进入资料库。
+[MusTag Onboarding](https://app.adapty.io/flows/c94f4d28-ec8c-4c8c-83b4-e5a301327c75/builder) 使用独立的 [`onboarding` 展示位置](https://app.adapty.io/placements/flows/01532fa7-03b9-4dc4-9c46-f51109886f14)，不绑定商品。`default` 继续用于 Pro。只有资料库读取成功、此前没有索引、没有内容或维护警告且尚未完成引导时才加载。本地过渡画面和所有 Builder 引导页均不显示“跳过”按钮。完成引导、加载失败或加载超出 7 秒时进入资料库，记录本机完成状态。未配置 SDK 时直接进入资料库。
+
+引导只使用默认受众。SDK 激活后，客户端在初始化 AdaptyUI 的同时调用 `getFlowForDefaultAudience` 获取引导，优先复用已有缓存，无需等待用户分群或 StoreKit 环境判断。若要按受众展示不同引导，需先调整 [AdaptyClient](Sources/Services/AdaptyClient.swift) 中的引导请求。
+
+加载时先显示本地插画、首屏标题和副标题，超过 2 秒才在右上角显示进度。配置就绪后立即展示 Builder 页面。修改首屏插画、文案或排版时，请同步核对 [OnboardingView](Sources/Views/OnboardingView.swift) 的中英文过渡画面。
 
 | 页面 | 继续 | 返回 |
 | --- | --- | --- |
