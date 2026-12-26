@@ -5,8 +5,95 @@ private enum SettingsDestination: Hashable {
     case license(String)
 }
 
+struct SettingsIcon: View {
+    enum Kind {
+        case scope, rules, lyrics, filename, undo, storage, version, licenses, help
+
+        var design: (symbol: String, top: Color, bottom: Color) {
+            switch self {
+            case .scope: ("scope", .cyan, .blue)
+            case .rules: ("slider.horizontal.3", Color(red: 0.60, green: 0.53, blue: 1), .indigo)
+            case .lyrics: ("text.quote", Color(red: 1, green: 0.48, blue: 0.43), .pink)
+            case .filename: ("character.cursor.ibeam", .yellow, .orange)
+            case .undo: ("clock.arrow.circlepath", .mint, Color(red: 0.01, green: 0.63, blue: 0.51))
+            case .storage: ("internaldrive.fill", Color(white: 0.68), Color(white: 0.37))
+            case .version: ("info.circle", .cyan, .blue)
+            case .licenses: ("doc.text.fill", Color(white: 0.68), Color(white: 0.37))
+            case .help: ("questionmark", .cyan, .blue)
+            }
+        }
+    }
+
+    @ScaledMetric(relativeTo: .body) private var iconSize: CGFloat = 30
+    let kind: Kind
+
+    init(_ kind: Kind) { self.kind = kind }
+
+    var body: some View {
+        let design = kind.design
+        let size = min(iconSize, 38)
+        let shape = RoundedRectangle(cornerRadius: size * 0.25, style: .continuous)
+        shape
+            .fill(LinearGradient(colors: [design.top, design.bottom], startPoint: .top, endPoint: .bottom))
+            .overlay { shape.strokeBorder(.white.opacity(0.18), lineWidth: 0.5) }
+            .overlay {
+                Image(systemName: design.symbol)
+                    .resizable().scaledToFit()
+                    .fontWeight(.semibold)
+                    .frame(width: size * 0.65, height: size * 0.62)
+                    .foregroundStyle(.white)
+            }
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct SettingsRow: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let icon: SettingsIcon.Kind
+    let title: String
+    var value: String? = nil
+
+    var body: some View {
+        Group {
+            if typeSize.isAccessibilitySize {
+                HStack(alignment: .top, spacing: 12) {
+                    SettingsIcon(icon)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(title)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if let value {
+                            Text(value).font(.subheadline).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            } else {
+                Label {
+                    HStack(spacing: 8) {
+                        Text(title)
+                        if let value {
+                            Spacer(minLength: 0)
+                            Text(value).foregroundStyle(.secondary)
+                        }
+                    }
+                } icon: {
+                    SettingsIcon(icon)
+                }
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(title)
+        .accessibilityValue(value ?? "")
+    }
+}
+
 struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var key = ""
     @State private var hasLoadedKey = false
     @State private var keyError: String?
@@ -14,7 +101,7 @@ struct SettingsView: View {
 
     var body: some View {
         NavigationStack(path: $model.settingsNavigationPath) {
-            Form {
+            List {
                 Section {
                     Picker(L10n.text("Recognition service", "识别服务"), selection: $model.recognitionProvider) {
                         ForEach(RecognitionProvider.allCases) { provider in
@@ -25,47 +112,50 @@ struct SettingsView: View {
                     .accessibilityIdentifier("recognitionProviderPicker")
                     .disabled(model.isWorking)
                     if model.recognitionProvider == .shazamKit {
-                        LabeledContent("ShazamKit", value: L10n.text("No API key needed", "无需 API Key"))
-                            .accessibilityElement(children: .ignore)
-                            .accessibilityLabel("ShazamKit")
-                            .accessibilityValue(L10n.text("No API key needed", "无需 API Key"))
-                            .accessibilityIdentifier("recognitionStatus")
+                        LabeledContent {
+                            Text(L10n.text("No API key needed", "无需 API Key"))
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        } label: {
+                            HStack(spacing: 12) {
+                                ConnectionArtwork(.recognition, height: 42)
+                                Text("ShazamKit").font(.headline)
+                            }
+                        }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("ShazamKit")
+                        .accessibilityValue(L10n.text("No API key needed", "无需 API Key"))
+                        .accessibilityIdentifier("recognitionStatus")
                     }
                 } header: {
-                    Text(L10n.text("Music recognition", "歌曲识别"))
+                    Text(L10n.text("Music recognition", "歌曲识别")).groupedPageHeading()
                 } footer: {
                     if model.recognitionProvider == .shazamKit {
-                        Text(L10n.text("ShazamKit identifies selected files without using the microphone. Audio signatures are sent to Apple; the original audio is not uploaded. Apple Music can complete album, release date, track and disc details after you grant music access. Review matched tags and covers before saving.", "ShazamKit 直接识别所选文件，无需使用麦克风。音频签名会发送至 Apple，原音频不会上传。授予音乐访问权限后，可通过 Apple Music 补全专辑、发行日期、曲序和碟号。匹配的标签和封面需预览确认后保存。"))
+                        Text(L10n.text("ShazamKit sends audio signatures to Apple without uploading audio or using the microphone. Allow music access to fill in album, date, track and disc details from Apple Music. Review tags and covers before saving.",
+                                       "仅向 Apple 发送音频签名，无需麦克风，不上传原音频。授权后可通过 Apple Music 补全专辑、发行日期、曲序和碟号。标签和封面需预览确认后保存。"))
                     }
                 }
 
                 Section {
                     NavigationLink(value: SettingsDestination.scrapeScope) {
-                        LabeledContent {
-                            Text(model.scrapeScope.shortLabel)
-                                .foregroundStyle(.secondary)
-                        } label: {
-                            Label(ScrapeScope.settingLabel, systemImage: "line.3.horizontal.decrease.circle")
-                        }
+                        SettingsRow(icon: .scope, title: ScrapeScope.settingLabel, value: model.scrapeScope.shortLabel)
                     }
                     .accessibilityValue(model.scrapeScope.label)
                     .accessibilityIdentifier("scrapeScopeButton")
                     NavigationLink(value: SettingsDestination.matchingRules) {
-                        Label(L10n.text("Match write rules", "匹配写入规则"), systemImage: "slider.horizontal.3")
+                        SettingsRow(icon: .rules, title: L10n.text("Match write rules", "匹配写入规则"))
                     }
                     .accessibilityIdentifier("matchingRulesButton")
                     NavigationLink(value: SettingsDestination.lyrics) {
-                        LabeledContent {
-                            Text(lyricsSettingsSummary)
-                                .foregroundStyle(.secondary)
-                        } label: {
-                            Label(L10n.text("Lyrics (LRCLIB)", "歌词（LRCLIB）"), systemImage: "text.quote")
+                        if typeSize.isAccessibilitySize {
+                            SettingsRow(icon: .lyrics, title: L10n.text("Lyrics", "歌词"), value: "LRCLIB · " + lyricsSettingsSummary)
+                        } else {
+                            SettingsRow(icon: .lyrics, title: L10n.text("Lyrics (LRCLIB)", "歌词（LRCLIB）"), value: lyricsSettingsSummary)
                         }
                     }
-                    .accessibilityValue(lyricsSettingsSummary)
+                    .accessibilityValue(typeSize.isAccessibilitySize ? "LRCLIB · " + lyricsSettingsSummary : lyricsSettingsSummary)
                     .accessibilityIdentifier("lyricsSettingsButton")
                     NavigationLink(value: SettingsDestination.filename) {
-                        Label(SaveFilenamePolicy.settingLabel, systemImage: "character.cursor.ibeam")
+                        SettingsRow(icon: .filename, title: SaveFilenamePolicy.settingLabel)
                     }
                     .accessibilityValue(model.saveFilenamePolicy.label)
                     .accessibilityIdentifier("renameOnSaveButton")
@@ -104,7 +194,7 @@ struct SettingsView: View {
                         .accessibilityIdentifier("recognitionStatus")
                         Link(L10n.text("Get an AcoustID application key", "获取 AcoustID 应用 Key"), destination: URL(string: "https://acoustid.org/new-application")!)
                     } header: {
-                        Text("AcoustID")
+                        ConnectionSectionTitle("AcoustID")
                     } footer: {
                         Text(L10n.text("Use an application key, not a user key. Recognition sends only the audio fingerprint and duration, and fills the available title and artist. Your key is stored securely on this device. ShazamKit and manual editing work without a key.", "请填写应用 Key，而非用户 Key。识别仅发送音频指纹和时长，填入可用的歌名与艺术家；Key 安全保存在此设备。未配置时仍可使用 ShazamKit 和手动编辑。"))
                     }
@@ -112,11 +202,11 @@ struct SettingsView: View {
 
                 Section {
                     NavigationLink(value: SettingsDestination.backups) {
-                        Label(L10n.text("Undo saved changes", "撤销已保存的修改"), systemImage: "clock.arrow.circlepath")
+                        SettingsRow(icon: .undo, title: L10n.text("Undo saved changes", "撤销已保存的修改"))
                     }
                     .accessibilityIdentifier("backupHistoryButton")
                     NavigationLink(value: SettingsDestination.storage) {
-                        Label(L10n.text("Storage", "存储空间"), systemImage: "internaldrive")
+                        SettingsRow(icon: .storage, title: L10n.text("Storage", "存储空间"))
                     }
                     .accessibilityIdentifier("storageSettingsButton")
                 } footer: {
@@ -124,16 +214,20 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    LabeledContent(L10n.text("Version", "版本"), value: "0.1.0")
-                    NavigationLink(L10n.text("Open-source licenses", "开源许可"), value: SettingsDestination.licenses)
-                        .accessibilityIdentifier("licensesButton")
+                    SettingsRow(icon: .version, title: L10n.text("Version", "版本"), value: "0.1.0")
+                    NavigationLink(value: SettingsDestination.licenses) {
+                        SettingsRow(icon: .licenses, title: L10n.text("Open-source licenses", "开源许可"))
+                    }
+                    .accessibilityIdentifier("licensesButton")
                 } footer: {
                     Text(L10n.text("Personal preview · \(AudioFormats.summary)", "个人预览版 · \(AudioFormats.summary)"))
                 }
             }
+            .listStyle(.insetGrouped)
+            .listSectionSpacing(20)
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle(L10n.text("Settings", "设置"))
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationBarTitleDisplayMode(.large)
             .toolbar {
                 if keyIsFocused {
                     ToolbarItemGroup(placement: .keyboard) {

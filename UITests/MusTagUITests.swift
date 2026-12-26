@@ -108,6 +108,85 @@ final class MusTagUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Other Folder"].waitForExistence(timeout: 5))
     }
 
+    func testHomeAndSettingsKeepSectionOrder() {
+        let appearance = XCUIDevice.shared.appearance
+        defer { XCUIDevice.shared.appearance = appearance }
+        XCUIDevice.shared.appearance = .light
+        app.launchArguments = ["--ui-testing", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        let add = app.buttons["addAudioButton"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 8))
+        XCTAssertLessThan(add.frame.midY, app.buttons["welcomeFAQButton"].frame.midY)
+        capture("welcome-zh")
+
+        app.tabBars.buttons["设置"].tap()
+        let picker = app.segmentedControls["recognitionProviderPicker"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons["scrapeScopeButton"].value as? String, "仅刮削缺失")
+        XCTAssertEqual(app.buttons["lyricsSettingsButton"].value as? String, "仅手动")
+        capture("settings-zh")
+        var previous = picker
+        for id in ["scrapeScopeButton", "matchingRulesButton", "lyricsSettingsButton", "renameOnSaveButton",
+                   "backupHistoryButton", "storageSettingsButton", "licensesButton"] {
+            let row = app.buttons[id]
+            if !row.isHittable { app.swipeUp() }
+            XCTAssertTrue(row.isHittable, id)
+            XCTAssertLessThan(previous.frame.midY, row.frame.midY, id)
+            previous = row
+        }
+        capture("settings-lower-zh")
+        XCUIDevice.shared.appearance = .dark
+        app.tabBars.buttons["首页"].tap()
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        capture("welcome-dark-zh")
+        app.tabBars.buttons["设置"].tap()
+        app.swipeDown()
+        XCTAssertTrue(picker.isHittable)
+        capture("settings-dark-zh")
+        selectRecognitionService("AcoustID")
+        XCTAssertTrue(app.secureTextFields["apiKeyField"].waitForExistence(timeout: 3))
+        capture("settings-key-zh")
+
+        launchWithFolders()
+        let folder = app.buttons["folderRow_Music Folder"]
+        XCTAssertTrue(folder.waitForExistence(timeout: 10))
+        let track = app.buttons["audioRow_UI Test.m4a"]
+        XCTAssertTrue(track.exists)
+        XCTAssertLessThan(folder.frame.midY, track.frame.midY)
+        capture("library-dark-zh")
+        XCUIDevice.shared.appearance = .light
+        app.tabBars.buttons["设置"].tap()
+        app.tabBars.buttons["首页"].tap()
+        XCTAssertTrue(app.buttons["identifyButton"].isHittable)
+        capture("library-zh")
+    }
+
+    func testWelcomeAndSettingsAtAccessibilitySize() throws {
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
+        app.launch()
+        let add = app.buttons["addAudioButton"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 8))
+        capture("welcome-ax")
+        let faq = app.buttons["welcomeFAQButton"]
+        for _ in 0..<3 where !faq.isHittable { app.swipeUp() }
+        XCTAssertTrue(faq.isHittable)
+        XCTAssertTrue(add.isHittable)
+        capture("welcome-actions-ax")
+        app.tabBars.buttons["Settings"].tap()
+        XCTAssertTrue(app.segmentedControls["recognitionProviderPicker"].waitForExistence(timeout: 5))
+        capture("settings-ax")
+        continueAfterFailure = true
+        try app.performAccessibilityAudit(for: .textClipped)
+        let rules = app.buttons["matchingRulesButton"]
+        for _ in 0..<3 where !rules.isHittable { app.swipeUp() }
+        XCTAssertTrue(rules.isHittable)
+        capture("settings-rules-ax")
+        try app.performAccessibilityAudit(for: .textClipped)
+        app.swipeUp()
+        capture("settings-storage-ax")
+        try app.performAccessibilityAudit(for: .textClipped)
+    }
+
     func testLibraryFAQOpensFromHomeAfterImport() {
         app.launchArguments = ["--ui-testing", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         launchWithFolders()

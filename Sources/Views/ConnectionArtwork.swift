@@ -1,8 +1,8 @@
 import SwiftUI
 
-/// Small, resolution-independent objects for the source shelf and transfer screens.
+/// Resolution-independent objects shared by the library, import screens and settings.
 struct ConnectionArtwork: View {
-    enum Kind { case file, folder, cloud, music, wifi, computer, server, nas, nearby }
+    enum Kind { case file, folder, cloud, music, wifi, recognition, computer, server, nas, nearby }
 
     let kind: Kind
     let height: CGFloat
@@ -20,7 +20,8 @@ struct ConnectionArtwork: View {
             case .cloud: cloud
             case .music: album
             case .computer: computer
-            case .wifi: signal
+            case .wifi: signal("wifi")
+            case .recognition: signal("waveform")
             case .server: server
             case .nas: nas
             case .nearby: nearby
@@ -114,7 +115,7 @@ struct ConnectionArtwork: View {
         .shadow(color: .black.opacity(0.13), radius: 2, y: 3)
     }
 
-    private var signal: some View {
+    private func signal(_ symbol: String) -> some View {
         ZStack {
             ForEach(0..<3) { i in
                 Circle().fill(.blue.opacity(0.065 + Double(i) * 0.04))
@@ -122,7 +123,7 @@ struct ConnectionArtwork: View {
             }
             Circle().fill(LinearGradient(colors: [.cyan, .blue], startPoint: .top, endPoint: .bottom))
                 .frame(width: 44).shadow(color: .blue.opacity(0.24), radius: 3, y: 2)
-            Image(systemName: "wifi").font(.system(size: 22, weight: .bold)).foregroundStyle(.white)
+            Image(systemName: symbol).font(.system(size: 22, weight: .bold)).foregroundStyle(.white)
         }
     }
 
@@ -245,12 +246,17 @@ struct ConnectionIntro: View {
 
 struct ConnectionPrimaryButton: View {
     let title: String
+    var systemImage: String? = nil
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            Text(title).font(.headline)
-                .frame(maxWidth: .infinity).padding(.vertical, 6)
+            Group {
+                if let systemImage { Label(title, systemImage: systemImage).labelStyle(.titleAndIcon) }
+                else { Text(title) }
+            }
+            .font(.headline)
+            .frame(maxWidth: .infinity).padding(.vertical, 6)
         }
         .buttonStyle(.borderedProminent)
         .buttonBorderShape(.capsule)
@@ -266,5 +272,14 @@ struct ConnectionSectionTitle: View {
     var body: some View {
         Text(text).font(.headline).foregroundStyle(Color(uiColor: .label))
             .textCase(nil).accessibilityAddTraits(.isHeader)
+    }
+}
+
+extension View {
+    func groupedPageHeading() -> some View {
+        font(.title3.bold())
+            .foregroundStyle(Color(uiColor: .label))
+            .textCase(nil)
+            .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 6, trailing: 4))
     }
 }

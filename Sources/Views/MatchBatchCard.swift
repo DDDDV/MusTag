@@ -40,7 +40,7 @@ struct MatchBatchCard: View {
                             .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: batch.matched)
                     } icon: {
                         Image(systemName: batch.matched > 0 ? "checkmark.circle.fill" : "waveform")
-                            .foregroundStyle(batch.matched > 0 ? Color.green : .indigo)
+                            .foregroundStyle(batch.matched > 0 ? Color.green : .blue)
                     }
                     .font(.title2.bold())
                     .accessibilityElement(children: .ignore)
@@ -58,7 +58,7 @@ struct MatchBatchCard: View {
             }
             if batch.isRunning {
                 ProgressView(value: Double(model.completedCount), total: Double(max(1, model.totalCount)))
-                    .tint(.indigo)
+                    .tint(.blue)
                     .accessibilityLabel(L10n.text("Matching progress", "匹配进度"))
                     .accessibilityIdentifier("matchBatchProgress")
             }
@@ -76,7 +76,7 @@ struct MatchBatchCard: View {
                                 Image(systemName: "chevron.right").font(.caption.weight(.semibold))
                             }
                             .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.indigo)
+                            .foregroundStyle(.blue)
                             .frame(minHeight: 44)
                             .contentShape(Rectangle())
                         }
@@ -104,7 +104,7 @@ struct MatchBatchCard: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .buttonBorderShape(.capsule)
-                    .tint(.indigo)
+                    .tint(.blue)
                     .disabled(model.isWorking)
                     .accessibilityIdentifier("matchBatchReview")
                 }
@@ -205,7 +205,7 @@ struct MatchBatchCard: View {
         else if track.addedLyrics { label = L10n.text("Lyrics added", "新增歌词") }
         else if track.changedTags { label = L10n.text("Tags updated", "更新标签") }
         else { label = L10n.text("Matched", "已匹配") }
-        return Text(label).font(.caption.weight(.medium)).foregroundStyle(.indigo)
+        return Text(label).font(.caption.weight(.medium)).foregroundStyle(.blue)
     }
 }
 

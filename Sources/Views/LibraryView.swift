@@ -199,7 +199,7 @@ private struct LibraryContentsView: View {
                                     folderRow(folder)
                                 }
                             } header: {
-                                Text(L10n.text("Folders", "文件夹"))
+                                Text(L10n.text("Folders", "文件夹")).groupedPageHeading()
                             } footer: {
                                 if showsRecognitionHint && !hasAudioSections {
                                     recognitionFooter
@@ -214,7 +214,7 @@ private struct LibraryContentsView: View {
                                 } header: {
                                     if folder == nil {
                                         let count = directory.standalone.files
-                                        Text(L10n.text("Individual files · \(count)", "独立文件 · \(count)"))
+                                        Text(L10n.text("Individual files · \(count)", "独立文件 · \(count)")).groupedPageHeading()
                                     }
                                 }
                             }
@@ -223,6 +223,7 @@ private struct LibraryContentsView: View {
                         }
                     }
                     .listStyle(.insetGrouped)
+                    .listSectionSpacing(20)
                     .onChange(of: matchBatch?.runID) { _, run in
                         if run != nil { proxy.scrollTo("matchBatchCard", anchor: .top) }
                     }
@@ -353,14 +354,13 @@ private struct LibraryContentsView: View {
                         } label: {
                             Label(pendingLabel + " \(pending.count)", systemImage: "arrow.down")
                                 .font(.footnote)
-                                .foregroundStyle(.indigo)
+                                .foregroundStyle(.blue)
                                 .frame(minHeight: 44)
                         }
                         .accessibilityIdentifier("showPendingTracks")
                     }
                 }
-                .font(.subheadline.weight(.semibold))
-                .textCase(nil)
+                .groupedPageHeading()
             } footer: {
                 if showsRecognitionHint && pending.isEmpty { recognitionFooter }
             }
@@ -390,8 +390,7 @@ private struct LibraryContentsView: View {
                         Text(title)
                     }
                 }
-                .font(.subheadline.weight(.semibold))
-                .textCase(nil)
+                .groupedPageHeading()
                 .accessibilityIdentifier("pendingScrapeSectionHeader")
             } footer: {
                 if showsRecognitionHint { recognitionFooter }
@@ -403,7 +402,6 @@ private struct LibraryContentsView: View {
     private var recognitionFooter: some View {
         Text(model.recognitionHint)
             .font(.footnote)
-            .foregroundStyle(.secondary)
             .padding(.top, 4)
     }
 
@@ -431,12 +429,12 @@ private struct LibraryContentsView: View {
         // Keep the wordmark visible when the navigation bar adapts toolbar labels.
         Label {
             Text("MusTag")
-                .font(.system(.title3, design: .rounded).weight(.bold))
+                .font(.title.bold())
                 .foregroundStyle(.primary)
         } icon: {
             Image(systemName: "tag.fill")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(.indigo)
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(.blue)
         }
         .labelStyle(.titleAndIcon)
         .fixedSize(horizontal: true, vertical: false)
@@ -450,11 +448,12 @@ private struct LibraryContentsView: View {
     @ViewBuilder
     private var emptyState: some View {
         if folder != nil {
-            ContentUnavailableView {
-                Label(L10n.text("No audio files", "暂无音频文件"), systemImage: "folder")
-            } description: {
-                Text(L10n.text("This folder has no imported \(AudioFormats.english) files. Choose it again from the home page to refresh its contents.", "此文件夹中暂无已导入的 \(AudioFormats.chinese) 文件。可在首页重新选择此文件夹以刷新内容。"))
+            List {
+                ConnectionIntro(artwork: .folder, title: L10n.text("No audio files", "暂无音频文件"),
+                                detail: L10n.text("This folder has no imported \(AudioFormats.english) files. Choose it again from the home page to refresh its contents.", "此文件夹中暂无已导入的 \(AudioFormats.chinese) 文件。可在首页重新选择此文件夹以刷新内容。"))
+                    .padding(.vertical, 16)
             }
+            .listStyle(.insetGrouped)
             .accessibilityIdentifier("folderEmptyState")
         } else {
             WelcomeView(isImporting: model.isWorking,
@@ -481,7 +480,7 @@ private struct LibraryContentsView: View {
                 } label: {
                     Image(systemName: folderSelected ? "checkmark.circle.fill" : selectedCount > 0 ? "minus.circle.fill" : "circle")
                         .font(.title3)
-                        .foregroundStyle(folderSelected || selectedCount > 0 ? Color.accentColor : .secondary)
+                        .foregroundStyle(folderSelected || selectedCount > 0 ? Color.blue : .secondary)
                         .frame(minWidth: 32, minHeight: 44)
                 }
                 .buttonStyle(.borderless)
@@ -493,12 +492,7 @@ private struct LibraryContentsView: View {
             }
             NavigationLink(value: folder) {
                 HStack(spacing: 12) {
-                    Image(systemName: "folder.fill")
-                        .font(.title2)
-                        .foregroundStyle(.indigo)
-                        .frame(width: 44, height: 44)
-                        .background(.indigo.opacity(0.1), in: RoundedRectangle(cornerRadius: 7))
-                        .accessibilityHidden(true)
+                    ConnectionArtwork(.folder, height: 46)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(folder.name)
                             .font(.body.weight(.medium))
@@ -517,7 +511,7 @@ private struct LibraryContentsView: View {
                         if changedCount > 0 {
                             Text(L10n.text("\(changedCount) changes to review", "\(changedCount) 个文件有待确认的修改"))
                                 .font(.caption)
-                                .foregroundStyle(.indigo)
+                                .foregroundStyle(.blue)
                         }
                     }
                 }
@@ -577,7 +571,7 @@ private struct LibraryContentsView: View {
                 HStack(spacing: 12) {
                     Image(systemName: selected.contains(document.id) ? "checkmark.circle.fill" : "circle")
                         .font(.title3)
-                        .foregroundStyle(selected.contains(document.id) ? Color.accentColor : .secondary)
+                        .foregroundStyle(selected.contains(document.id) ? Color.blue : .secondary)
                     row
                 }
                 .contentShape(Rectangle())
@@ -702,7 +696,7 @@ private struct LibraryContentsView: View {
         } label: {
             Image(systemName: "text.quote")
                 .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(enabled ? Color.indigo : Color.secondary.opacity(0.45))
+                .foregroundStyle(enabled ? Color.blue : Color.secondary.opacity(0.45))
                 .frame(width: 50, height: 50)
                 .floatingGlassCircle(colorScheme: colorScheme, interactive: enabled)
                 .contentShape(Circle())
@@ -718,7 +712,7 @@ private struct LibraryContentsView: View {
         let enabled = model.canExportLocalFiles
         let circleIcon = Image(systemName: "square.and.arrow.up")
             .font(.system(size: 18, weight: .semibold))
-            .foregroundStyle(enabled ? Color.indigo : Color.secondary.opacity(0.45))
+            .foregroundStyle(enabled ? Color.blue : Color.secondary.opacity(0.45))
             .frame(width: 50, height: 50)
             .floatingGlassCircle(colorScheme: colorScheme, interactive: enabled)
             .contentShape(Circle())
@@ -806,7 +800,7 @@ private struct LibraryContentsView: View {
             } label: {
                 Image(systemName: "waveform")
                     .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(enabled ? Color.indigo : Color.secondary.opacity(0.45))
+                    .foregroundStyle(enabled ? Color.blue : Color.secondary.opacity(0.45))
                     .frame(width: 50, height: 50)
                     .floatingGlassCircle(colorScheme: colorScheme, interactive: enabled)
                     .contentShape(Circle())
@@ -832,7 +826,7 @@ private struct LibraryContentsView: View {
                 .foregroundStyle(enabled ? Color.white : Color.secondary.opacity(0.6))
                 .frame(maxWidth: .infinity, minHeight: 50)
                 .padding(.horizontal, 16)
-                .floatingGlassCapsule(colorScheme: colorScheme, tint: enabled ? .indigo : nil, interactive: enabled)
+                .floatingGlassCapsule(colorScheme: colorScheme, tint: enabled ? .blue : nil, interactive: enabled)
                 .contentShape(Capsule())
             }
             .buttonStyle(FloatingGlassButtonStyle())
@@ -853,7 +847,7 @@ private struct LibraryContentsView: View {
                 .foregroundStyle(.white)
                 .frame(maxWidth: .infinity, minHeight: 50)
                 .padding(.horizontal, 16)
-                .floatingGlassCapsule(colorScheme: colorScheme, tint: .indigo, interactive: true)
+                .floatingGlassCapsule(colorScheme: colorScheme, tint: .blue, interactive: true)
                 .contentShape(Capsule())
         }
         .buttonStyle(FloatingGlassButtonStyle())
@@ -918,7 +912,7 @@ private struct LibraryContentsView: View {
         HStack(spacing: 8) {
             if hasChanges {
                 Circle()
-                    .fill(.indigo)
+                    .fill(.blue)
                     .frame(width: 8, height: 8)
                     .accessibilityHidden(true)
             }
@@ -978,7 +972,7 @@ private struct LibraryContentsView: View {
                 .frame(maxWidth: fullWidth ? .infinity : nil)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
-                .background(prominent ? Color.indigo : Color(uiColor: .secondarySystemFill), in: Capsule())
+                .background(prominent ? Color.blue : Color(uiColor: .secondarySystemFill), in: Capsule())
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
         }
@@ -1010,7 +1004,7 @@ private struct LibraryContentsView: View {
                 .frame(maxWidth: fullWidth ? .infinity : nil)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
-                .background(Color.indigo, in: Capsule())
+                .background(Color.blue, in: Capsule())
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
         }
@@ -1150,10 +1144,14 @@ private struct AudioRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            ArtworkImage(artwork: document.draftArtwork, maximumPixelSize: 144)
-                .frame(width: 44, height: 44)
-                .clipShape(RoundedRectangle(cornerRadius: 7))
-                .accessibilityHidden(true)
+            if document.isMissingArtwork {
+                ConnectionArtwork(.music, height: 46)
+            } else {
+                ArtworkImage(artwork: document.draftArtwork, maximumPixelSize: 156, plainPlaceholder: true)
+                    .frame(width: 50, height: 50)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
                     .font(.body.weight(.medium))
@@ -1187,11 +1185,11 @@ private struct AudioRow: View {
                 } else if document.hasChanges {
                     Text(L10n.text("Changes to review", "有待确认的修改"))
                         .font(.caption)
-                        .foregroundStyle(.indigo)
+                        .foregroundStyle(.blue)
                 } else if let candidateCount, candidateCount > 1 {
                     Text(L10n.text("\(candidateCount) matches · choose a release", "\(candidateCount) 个匹配 · 请选择版本"))
                         .font(.caption)
-                        .foregroundStyle(.indigo)
+                        .foregroundStyle(.blue)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1222,13 +1220,6 @@ private struct AudioRow: View {
 
 private struct MissingMetadataBadges: View {
     let labels: [String]
-    @Environment(\.colorScheme) private var colorScheme
-
-    private var tint: Color {
-        colorScheme == .dark
-            ? Color(red: 1, green: 0.77, blue: 0.38)
-            : Color(red: 0.48, green: 0.28, blue: 0.04)
-    }
 
     var body: some View {
         MetadataBadgeLayout(spacing: 5) {
@@ -1237,16 +1228,13 @@ private struct MissingMetadataBadges: View {
                 .padding(.vertical, 3)
             ForEach(labels, id: \.self) { label in
                 Text(label)
-                    .foregroundStyle(tint)
+                    .foregroundStyle(.secondary)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
-                    .background(tint.opacity(colorScheme == .dark ? 0.14 : 0.08), in: Capsule())
-                    .overlay {
-                        Capsule().strokeBorder(tint.opacity(0.18), lineWidth: 0.5)
-                    }
+                    .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
             }
         }
-        .font(.caption2.weight(.medium))
+        .font(.caption)
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(L10n.text("Missing metadata", "缺失元数据"))

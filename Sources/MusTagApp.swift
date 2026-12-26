@@ -9,7 +9,7 @@ struct MusTagApp: App {
         WindowGroup {
             MainTabView()
                 .environmentObject(model)
-                .tint(model.selectedTab == .connections ? .blue : .indigo)
+                .tint(model.selectedTab == .search ? .indigo : .blue)
                 .task { await model.load() }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active { model.checkForExternalRemovals() }

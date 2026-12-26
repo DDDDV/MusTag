@@ -6,111 +6,66 @@ struct WelcomeView: View {
     let isImporting: Bool
     let onImport: () -> Void
     let onShowFAQ: () -> Void
-    @Environment(\.colorScheme) private var colorScheme
-
-    private var accent: Color {
-        colorScheme == .dark
-            ? Color(red: 0.65, green: 0.66, blue: 1)
-            : Color(red: 0.32, green: 0.30, blue: 0.82)
-    }
+    @Environment(\.verticalSizeClass) private var heightClass
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        GeometryReader { geometry in
-            ScrollView {
-                VStack(spacing: 0) {
-                    Spacer(minLength: 8)
-
+        List {
+            Section {
+                VStack(spacing: 20) {
+                    let compact = heightClass == .compact || typeSize.isAccessibilitySize
                     WelcomeIllustration()
-                        .frame(width: illustrationWidth(in: geometry),
-                               height: illustrationWidth(in: geometry) * 0.84)
-                        .padding(.bottom, 22)
-
-                    VStack(spacing: 14) {
-                        Text(L10n.text(
-                            "Identify and complete song information with audio fingerprinting.",
-                            "通过音频指纹技术识别并补全歌曲信息"))
-                            .font(.system(.largeTitle, design: .rounded).weight(.bold))
-                            .tracking(-0.7)
-                            .foregroundStyle(.primary)
+                        .scaleEffect(compact ? 0.65 : 1)
+                        .frame(height: compact ? 108 : 164)
+                    VStack(spacing: 10) {
+                        Text(L10n.text("Identify and tag music", "识别歌曲，补全标签"))
+                            .font(.title2.bold())
                             .accessibilityAddTraits(.isHeader)
-
                         Text(L10n.text(
-                            "Batch-identify music in \(AudioFormats.summary) to fill in titles, artists, albums, release dates, genres and covers, or edit tags manually. All files are copied to this device. Review and confirm before saving to the MusTag folder in Files.",
-                            "支持 \(AudioFormats.summary)，批量识别并补全歌名、艺术家、专辑、发行日期、流派与封面，也可手动编辑标签。所有文件先复制到本机，预览确认后保存到 MusTag 文件夹。"))
-                            .font(.subheadline)
-                            .lineSpacing(5)
-                            .foregroundStyle(.secondary)
+                            "Use audio fingerprints to match titles, artists, albums and covers in batches, or edit tags by hand. Supports \(AudioFormats.summary).",
+                            "通过音频指纹批量匹配歌名、艺术家、专辑和封面，也可手动编辑。支持 \(AudioFormats.summary)。"))
+                            .font(.subheadline).foregroundStyle(.secondary)
+                            .lineSpacing(2).frame(maxWidth: 430)
                     }
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
 
-                    Spacer(minLength: 30)
-
-                    actions
+                    ConnectionPrimaryButton(title: L10n.text("Import music", "导入音乐"),
+                                            systemImage: "plus", action: onImport)
+                        .disabled(isImporting)
+                        .accessibilityIdentifier("addAudioButton")
                 }
-                .padding(.horizontal, 28)
-                .padding(.top, 8)
-                .padding(.bottom, 16)
-                .frame(maxWidth: 480)
-                .frame(minHeight: geometry.size.height)
+                .padding(.top, 16).padding(.bottom, 10)
                 .frame(maxWidth: .infinity)
             }
-            .scrollBounceBehavior(.basedOnSize)
+            Section {
+                Button(action: onShowFAQ) {
+                    HStack(spacing: 12) {
+                        SettingsIcon(.help)
+                        Text(FAQView.title).foregroundStyle(.primary)
+                        Spacer()
+                        Image(systemName: "chevron.forward")
+                            .font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                            .accessibilityHidden(true)
+                    }
+                    .padding(.vertical, 3)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("welcomeFAQButton")
+            } footer: {
+                Label {
+                    Text(L10n.text("Review before saving. Only local copies in MusTag are updated. Your previous tags and covers are kept on this device.",
+                                   "预览确认后，只会更新 MusTag 文件夹中的本机副本。每次保存前会自动保留原标签和封面。"))
+                } icon: {
+                    Image(systemName: "checkmark.shield").accessibilityHidden(true)
+                }
+                .padding(.top, 4)
+            }
         }
-        .background(Color(uiColor: .systemBackground))
+        .listStyle(.insetGrouped)
+        .listSectionSpacing(20)
         .accessibilityIdentifier("welcomeScreen")
-    }
-
-    private func illustrationWidth(in geometry: GeometryProxy) -> CGFloat {
-        min(max(geometry.size.width - 56, 0), min(geometry.size.height * 0.49, 400))
-    }
-
-    private var actions: some View {
-        VStack(spacing: 12) {
-            Button(action: onImport) {
-                Label(L10n.text("Import music", "导入音乐"), systemImage: "plus")
-                    .font(.headline)
-                    .frame(maxWidth: .infinity, minHeight: 24)
-                    .padding(.vertical, 17)
-                    .foregroundStyle(.white)
-                    .background {
-                        RoundedRectangle(cornerRadius: 17)
-                            .fill(LinearGradient(
-                                colors: [Color(red: 0.38, green: 0.36, blue: 0.94),
-                                         Color(red: 0.29, green: 0.29, blue: 0.82)],
-                                startPoint: .topLeading, endPoint: .bottomTrailing))
-                    }
-                    .contentShape(RoundedRectangle(cornerRadius: 17))
-            }
-            .buttonStyle(.plain)
-            .disabled(isImporting)
-            .opacity(isImporting ? 0.6 : 1)
-            .accessibilityIdentifier("addAudioButton")
-
-            Button(action: onShowFAQ) {
-                Text(FAQView.title)
-                    .font(.headline)
-                    .foregroundStyle(accent)
-                    .frame(maxWidth: .infinity, minHeight: 24)
-                    .padding(.vertical, 15)
-                    .background(accent.opacity(0.055), in: RoundedRectangle(cornerRadius: 17))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 17)
-                            .strokeBorder(accent.opacity(0.26), lineWidth: 1)
-                    }
-                    .contentShape(RoundedRectangle(cornerRadius: 17))
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("welcomeFAQButton")
-
-            Label(L10n.text("Original tags and covers are kept on this device before each save.", "每次保存前，本机会自动保留原标签和封面"),
-                  systemImage: "checkmark.shield")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 8)
-        }
     }
 }
 
