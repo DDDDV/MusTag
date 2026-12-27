@@ -1,6 +1,7 @@
 import Foundation
 import JavaScriptCore
 import Network
+import WebKit
 import XCTest
 @testable import MusTag
 
@@ -16,6 +17,96 @@ final class WiFiImportTests: XCTestCase {
 
     override func tearDownWithError() throws {
         if let root { try? FileManager.default.removeItem(at: root) }
+    }
+
+    @MainActor
+    func testBrowserPairsFromShortAddressAndUploadsWithoutExposingKeyInAddressBar() async throws {
+        let running = try await startServer()
+        defer { running.server.stop() }
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 960, height: 720), configuration: config)
+        let address = try XCTUnwrap(URL(string: "http://127.0.0.1:\(running.port)"))
+        web.load(URLRequest(url: address))
+        try await waitUntil("Pairing page did not load") { !web.isLoading && web.url != nil }
+        func capturePage(_ name: String) async throws {
+            let image = try await web.takeSnapshot(configuration: nil)
+            let attachment = XCTAttachment(image: image)
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        try await capturePage("wifi-browser-pair")
+        let code = running.server.pairingCode
+        XCTAssertEqual(code.count, 6)
+        let wrong = code == "123456" ? "000000" : "123456"
+        func submit(_ value: String) async throws -> String? {
+            try await web.callAsyncJavaScript("""
+                const input=document.getElementById('code');
+                input.value=value;
+                input.dispatchEvent(new Event('input'));
+                await document.getElementById('pair').onsubmit({preventDefault(){}});
+                return document.getElementById('transfer').hidden ? document.getElementById('error').textContent : 'paired';
+                """, arguments: ["value": value], in: nil, contentWorld: .page) as? String
+        }
+        let rejected = try await submit(wrong)
+        XCTAssertFalse(try XCTUnwrap(rejected).isEmpty)
+        XCTAssertNotEqual(rejected, "paired")
+        let paired = try await submit("\(code.prefix(3)) \(code.suffix(3))")
+        XCTAssertEqual(paired, "paired")
+        XCTAssertNil(web.url?.query)
+        let bytes = try Data(contentsOf: fixture())
+        _ = try await web.callAsyncJavaScript("""
+            const data=Uint8Array.from(atob(encoded),c=>c.charCodeAt(0));
+            await upload([new File([data],'Paired.mp3')]);
+            """, arguments: ["encoded": bytes.base64EncodedString()], in: nil, contentWorld: .page)
+        let saved = try XCTUnwrap(running.events.imported.first)
+        XCTAssertEqual(saved.lastPathComponent, "Paired.mp3")
+        XCTAssertEqual(try Data(contentsOf: saved), bytes)
+        try await capturePage("wifi-browser-upload")
+    }
+
+    func testPairingPageContainsNoCredentialsAndFailuresAreLimitedAcrossConnections() async throws {
+        let running = try await startServer()
+        defer { running.server.stop() }
+        let session = session()
+        defer { session.invalidateAndCancel() }
+        let address = try XCTUnwrap(URL(string: "http://127.0.0.1:\(running.port)/"))
+        let (page, response) = try await session.data(from: address)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        let html = String(decoding: page, as: UTF8.self)
+        XCTAssertFalse(html.contains(running.token))
+        XCTAssertFalse(html.contains("value=\"\(running.server.pairingCode)\""))
+        let wrong = running.server.pairingCode == "000000" ? "111111" : "000000"
+        for attempt in 1...6 {
+            var pair = URLRequest(url: address.appendingPathComponent("pair"))
+            pair.httpMethod = "POST"
+            pair.setValue(attempt == 6 ? running.server.pairingCode : wrong, forHTTPHeaderField: "X-MusTag-Code")
+            let (body, reply) = try await session.data(for: pair)
+            XCTAssertEqual((reply as? HTTPURLResponse)?.statusCode, attempt < 5 ? 403 : 429)
+            XCTAssertFalse(String(decoding: body, as: UTF8.self).contains(running.token))
+        }
+        let (_, direct) = try await session.data(for: request(running, path: nil))
+        XCTAssertEqual((direct as? HTTPURLResponse)?.statusCode, 200)
+        var denied = request(running, path: "Invalid.mp3", token: running.server.pairingCode)
+        denied.httpBody = try Data(contentsOf: fixture())
+        let (_, reply) = try await session.data(for: denied)
+        XCTAssertEqual((reply as? HTTPURLResponse)?.statusCode, 400)
+        XCTAssertTrue(audioFiles().isEmpty)
+    }
+
+    func testPairingCooldownAndInvalidRequests() throws {
+        var attempts = WiFiPairingAttempts()
+        let now = ContinuousClock.now
+        for _ in 0..<4 { XCTAssertEqual(attempts.check(matches: false, now: now), .rejected) }
+        XCTAssertEqual(attempts.check(matches: false, now: now), .limited)
+        XCTAssertEqual(attempts.check(matches: true, now: now + .seconds(59)), .limited)
+        XCTAssertEqual(attempts.check(matches: true, now: now + .seconds(60)), .accepted)
+        for header in ["GET /pair HTTP/1.1", "POST /pair?code=111111 HTTP/1.1", "POST /pair HTTP/1.1\r\nContent-Length: 1",
+                       "POST /pair HTTP/1.1\r\nX-MusTag-Code: 222222", "GET / HTTP/1.1\r\nTransfer-Encoding: chunked",
+                       "POST /upload?path=test.mp3 HTTP/1.1\r\nContent-Length: 123"] {
+            XCTAssertThrowsError(try WiFiUploadRequest.parse(Data((header + "\r\nX-MusTag-Code: 111111").utf8), token: "secret"))
+        }
     }
 
     func testHTTPAcceptsNewFormatsFromTheUploadPage() async throws {
@@ -250,7 +341,8 @@ final class WiFiImportTests: XCTestCase {
         let context = try XCTUnwrap(JSContext())
         context.exceptionHandler = { _, exception in XCTFail(exception?.toString() ?? "JavaScript exception") }
         context.evaluateScript("""
-        const elements={status:{textContent:''},summary:{textContent:''},progress:{value:0,max:1}};
+        const history={replaceState(){}};
+        const elements={pair:{},code:{},error:{},transfer:{hidden:true},status:{textContent:''},summary:{textContent:''},progress:{value:0,max:1}};
         const controls=[{disabled:false,value:'selection'},{disabled:false,value:''}];
         const document={getElementById:id=>elements[id],querySelectorAll:()=>controls};
         const location={search:'?key=test'};
@@ -269,6 +361,8 @@ final class WiFiImportTests: XCTestCase {
         """)
         context.evaluateScript(String(html[start.upperBound..<end.lowerBound]))
         context.evaluateScript("upload(testFiles);upload(testFiles)")
+        XCTAssertEqual(context.evaluateScript("elements.transfer.hidden")?.toBool(), false)
+        XCTAssertEqual(context.evaluateScript("elements.pair.hidden")?.toBool(), true)
         XCTAssertEqual(context.evaluateScript("requests.length")?.toInt32(), 3, "Duplicate submissions must not start another batch")
         XCTAssertEqual(context.evaluateScript("peak")?.toInt32(), 3)
         XCTAssertEqual(context.evaluateScript("controls.every(input=>input.disabled)")?.toBool(), true)
@@ -294,9 +388,9 @@ final class WiFiImportTests: XCTestCase {
         XCTAssertEqual(context.evaluateScript("active")?.toInt32(), 0)
         XCTAssertEqual(context.evaluateScript("elements.progress.value")?.toInt32(), 440)
         let summary = try XCTUnwrap(context.evaluateScript("elements.summary.textContent")?.toString())
-        XCTAssertTrue(summary.contains("Completed 5/5"))
-        XCTAssertTrue(summary.contains("Saved 4"))
-        XCTAssertTrue(summary.contains("Failed 1"))
+        XCTAssertTrue(summary.contains(L10n.text("Completed 5/5", "已完成 5/5")))
+        XCTAssertTrue(summary.contains(L10n.text("Saved 4", "成功 4")))
+        XCTAssertTrue(summary.contains(L10n.text("Failed 1", "失败 1")))
     }
 
     func testDisconnectedPartialHTTPUploadIsRemoved() async throws {
@@ -418,7 +512,8 @@ final class WiFiImportTests: XCTestCase {
         return Set(files.filter { $0.lastPathComponent.hasPrefix("MusTag-wifi-") })
     }
 
-    private func waitUntil(_ message: String, condition: () -> Bool) async throws {
+    private func waitUntil(_ message: String, isolation: isolated (any Actor)? = #isolation,
+                           condition: () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(5)
         while !condition() && Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
         XCTAssertTrue(condition(), message)
@@ -443,6 +538,7 @@ private final class WiFiTestEvents: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         switch event {
+        case .paired: return false
         case .ready(let port, let token): readyValue = (port, token)
         case .imported(let url): importedValues.append(url); return false
         case .failed(let error): failureValues.append(error)

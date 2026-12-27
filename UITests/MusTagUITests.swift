@@ -483,6 +483,70 @@ final class MusTagUITests: XCTestCase {
         capture("local-zh-dark")
     }
 
+    @MainActor
+    func testWiFiPairingFromComputer() async throws {
+        let device = XCUIDevice.shared
+        let appearance = device.appearance
+        let orientation = device.orientation
+        defer {
+            device.appearance = appearance
+            if orientation.isValidInterfaceOrientation { device.orientation = orientation }
+        }
+        device.appearance = .light
+        app.launchArguments = ["--ui-testing", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        // The system presents the tabs in a vertical toolbar on narrow, short windows.
+        app.buttons["连接"].firstMatch.tap()
+        let entry = app.buttons["connectionWiFiButton"]
+        for _ in 0..<4 where !entry.isHittable { app.swipeUp() }
+        entry.tap()
+        let start = app.buttons["startWiFiTransferButton"]
+        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        for _ in 0..<3 where !start.isHittable { app.swipeUp() }
+        start.tap()
+        allowLocalNetworkIfRequested()
+        let address = app.staticTexts["wifiTransferURL"]
+        XCTAssertTrue(address.waitForExistence(timeout: 6))
+        if !address.isHittable { app.swipeDown() }
+        let url = try XCTUnwrap(URL(string: address.label))
+        XCTAssertEqual(url.scheme, "http")
+        XCTAssertNil(url.query)
+        let digits = app.staticTexts["wifiPairingCode"]
+        let code = digits.label.filter(\.isNumber)
+        XCTAssertEqual(code.count, 6)
+        let status = app.staticTexts["wifiTransferStatus"]
+        XCTAssertEqual(status.label, "等待电脑连接")
+        capture("wifi-pairing-zh")
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            device.orientation = .landscapeLeft
+            XCTAssertEqual(digits.label.filter(\.isNumber), code)
+            capture("wifi-pairing-landscape")
+            device.orientation = .portrait
+        }
+        let copy = app.buttons["copyWiFiAddress"]
+        for _ in 0..<4 where !copy.isHittable { app.swipeUp() }
+        copy.tap()
+        XCTAssertEqual(copy.label, "已复制")
+        let port = try XCTUnwrap(url.port)
+        var request = URLRequest(url: try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/pair")))
+        request.httpMethod = "POST"
+        request.setValue(code, forHTTPHeaderField: "X-MusTag-Code")
+        request.timeoutInterval = 5
+        let (_, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        device.appearance = .dark
+        XCTAssertTrue(status.wait(for: \.label, toEqual: "已配对", timeout: 4))
+        XCTAssertTrue(copy.wait(for: \.label, toEqual: "复制链接", timeout: 4))
+        if !status.isHittable { app.swipeDown() }
+        capture("wifi-paired-dark")
+        let stop = app.buttons["stopWiFiTransferButton"]
+        for _ in 0..<4 where !stop.isHittable { app.swipeUp() }
+        if !status.isHittable { capture("wifi-actions-dark") }
+        stop.tap()
+        XCTAssertTrue(start.waitForExistence(timeout: 4))
+        XCTAssertFalse(digits.exists)
+    }
+
     func testWiFiTransferValidatesPortAndStops() {
         app.tabBars.buttons["Connections"].tap()
         app.buttons["connectionWiFiButton"].tap()
@@ -506,6 +570,7 @@ final class MusTagUITests: XCTestCase {
         if app.staticTexts["wifiTransferURL"].waitForExistence(timeout: 3) {
             XCTAssertTrue(app.buttons["copyWiFiAddress"].exists)
             XCTAssertTrue(app.buttons["Share address"].exists)
+            capture("wifi-pairing-en")
         } else {
             XCTAssertTrue(app.staticTexts["Check Wi-Fi"].exists)
         }

@@ -4,8 +4,13 @@ import Network
 
 @MainActor
 final class WiFiImportService: ObservableObject {
-    @Published private(set) var address: URL?
-    @Published private(set) var isRunning = false
+    struct Session {
+        let address: URL
+        let code: String
+        let directLink: URL
+    }
+    @Published private(set) var session: Session?
+    @Published private(set) var hasPaired = false
     @Published private(set) var isStarting = false
     @Published private(set) var imported: [String] = []
     @Published var error: String?
@@ -30,11 +35,14 @@ final class WiFiImportService: ObservableObject {
                     guard self.generation == generation else { return }
                     switch event {
                     case .ready(let port, let token):
-                        guard self.server != nil else { return }
+                        guard let server = self.server else { return }
                         var parts = URLComponents()
                         parts.scheme = "http"; parts.host = Self.localAddress(); parts.port = Int(port)
-                        parts.path = "/"; parts.queryItems = [URLQueryItem(name: "key", value: token)]
-                        self.address = parts.url; self.isRunning = true; self.isStarting = false
+                        guard let address = parts.url else { self.stop(); return }
+                        self.session = Session(address: address, code: server.pairingCode,
+                                               directLink: address.appending(queryItems: [URLQueryItem(name: "key", value: token)]))
+                        self.isStarting = false
+                    case .paired: self.hasPaired = true
                     case .imported: break
                     case .failed(let message): self.error = message; self.stop()
                     }
@@ -48,7 +56,7 @@ final class WiFiImportService: ObservableObject {
     func stop() {
         generation = UUID()
         server?.stop(); server = nil
-        isRunning = false; isStarting = false; address = nil
+        isStarting = false; session = nil; hasPaired = false
     }
 
     private static func localAddress() -> String {
@@ -77,6 +85,7 @@ final class WiFiImportService: ObservableObject {
 final class WiFiImportServer: @unchecked Sendable {
     enum Event: Sendable {
         case ready(UInt16, String)
+        case paired
         case imported(URL)
         case failed(String)
     }
@@ -85,6 +94,8 @@ final class WiFiImportServer: @unchecked Sendable {
     private let repository: LocalDownloadRepository
     private let spaceBudget: WiFiUploadSpaceBudget
     private let token = UUID().uuidString
+    let pairingCode = String(format: "%06d", Int.random(in: 0...999999))
+    private var attempts = WiFiPairingAttempts()
     private let event: @Sendable (Event) -> Void
     private var clients: [UUID: WiFiUploadConnection] = [:]
     private var stopped = false
@@ -109,6 +120,11 @@ final class WiFiImportServer: @unchecked Sendable {
             let id = UUID()
             let client = WiFiUploadConnection(connection: connection, queue: self.queue, token: self.token,
                 repository: self.repository, spaceBudget: self.spaceBudget,
+                pair: { [weak self] code in
+                    guard let self else { return .limited }
+                    return self.attempts.check(matches: code == self.pairingCode)
+                },
+                paired: { [event = self.event] in event(.paired) },
                 imported: { [event = self.event] url in event(.imported(url)) },
                 finished: { [weak self] in self?.clients.removeValue(forKey: id) })
             self.clients[id] = client
@@ -125,6 +141,26 @@ final class WiFiImportServer: @unchecked Sendable {
             clients.removeAll()
             active.forEach { $0.cancel() }
         }
+    }
+}
+
+/// All connections share this budget on the listener's serial queue.
+struct WiFiPairingAttempts {
+    enum Result { case accepted, rejected, limited }
+    private var failures = 0
+    private var retryAfter: ContinuousClock.Instant?
+
+    mutating func check(matches: Bool, now: ContinuousClock.Instant = .now) -> Result {
+        if let retryAfter, now < retryAfter { return .limited }
+        if matches {
+            failures = 0
+            return .accepted
+        }
+        failures += 1
+        guard failures == 5 else { return .rejected }
+        failures = 0
+        retryAfter = now + .seconds(60)
+        return .limited
     }
 }
 
@@ -155,8 +191,11 @@ private actor WiFiUploadSpaceBudget {
 }
 
 struct WiFiUploadRequest {
+    enum Route {
+        case pairingPage, pair(String), uploadPage, upload
+    }
     let method: String
-    let path: String
+    let route: Route
     let relativePath: String?
     let length: Int64
 
@@ -167,10 +206,6 @@ struct WiFiUploadRequest {
         guard first.count == 3, first[2] == "HTTP/1.1" || first[2] == "HTTP/1.0",
               first[1].hasPrefix("/"), !first[1].hasPrefix("//"),
               let parts = URLComponents(string: String(first[1])) else { throw invalid() }
-        let keys = (parts.queryItems ?? []).filter { $0.name == "key" }
-        guard keys.count == 1, keys[0].value == token else {
-            throw MusTagError.message(L10n.text("Open the full address displayed in MusTag.", "请打开 MusTag 显示的完整地址。"))
-        }
         var headers: [String: String] = [:]
         for line in lines.dropFirst() {
             guard let index = line.firstIndex(of: ":") else { throw invalid() }
@@ -180,15 +215,28 @@ struct WiFiUploadRequest {
         }
         guard headers["transfer-encoding"] == nil,
               let length = Int64(headers["content-length"] ?? "0"), length >= 0 else { throw invalid() }
+        let method = String(first[0])
+        if method == "GET", first[1] == "/", length == 0 {
+            return WiFiUploadRequest(method: method, route: .pairingPage, relativePath: nil, length: 0)
+        }
+        if method == "POST", first[1] == "/pair", length == 0,
+           let code = headers["x-mustag-code"], code.utf8.count == 6, code.utf8.allSatisfy({ (48...57).contains($0) }) {
+            return WiFiUploadRequest(method: method, route: .pair(code), relativePath: nil, length: 0)
+        }
+        let keys = (parts.queryItems ?? []).filter { $0.name == "key" }
+        guard keys.count == 1, keys[0].value == token else {
+            throw MusTagError.message(L10n.text("Open the current address in MusTag and pair again.", "请打开 MusTag 当前显示的地址，重新配对。"))
+        }
         let paths = (parts.queryItems ?? []).filter { $0.name == "path" }
         guard paths.count <= 1 else { throw invalid() }
-        let method = String(first[0])
         if method == "POST", parts.path == "/upload" {
             guard length > 0, let path = paths.first?.value,
                   let name = try ConnectionPaths.validateRelativePath(path).last,
                   AudioFormats.supports((name as NSString).pathExtension) else { throw invalid() }
-        } else if !(method == "GET" && parts.path == "/" && length == 0) { throw invalid() }
-        return WiFiUploadRequest(method: method, path: parts.path, relativePath: paths.first?.value, length: length)
+            return WiFiUploadRequest(method: method, route: .upload, relativePath: path, length: length)
+        }
+        guard method == "GET", parts.path == "/", length == 0 else { throw invalid() }
+        return WiFiUploadRequest(method: method, route: .uploadPage, relativePath: nil, length: 0)
     }
 
     private static func invalid() -> MusTagError {
@@ -203,6 +251,8 @@ private final class WiFiUploadConnection: @unchecked Sendable {
     private let repository: LocalDownloadRepository
     private let spaceBudget: WiFiUploadSpaceBudget
     private let reservationID = UUID()
+    private let pair: (String) -> WiFiPairingAttempts.Result
+    private let paired: () -> Void
     private let imported: @Sendable (URL) -> Void
     private let finished: () -> Void
     private var buffer = Data()
@@ -218,9 +268,11 @@ private final class WiFiUploadConnection: @unchecked Sendable {
 
     init(connection: NWConnection, queue: DispatchQueue, token: String, repository: LocalDownloadRepository,
          spaceBudget: WiFiUploadSpaceBudget,
+         pair: @escaping (String) -> WiFiPairingAttempts.Result, paired: @escaping () -> Void,
          imported: @escaping @Sendable (URL) -> Void, finished: @escaping () -> Void) {
         self.connection = connection; self.queue = queue; self.token = token; self.repository = repository
         self.spaceBudget = spaceBudget
+        self.pair = pair; self.paired = paired
         self.imported = imported; self.finished = finished
     }
     func start() {
@@ -277,7 +329,27 @@ private final class WiFiUploadConnection: @unchecked Sendable {
             let request = try WiFiUploadRequest.parse(Data(buffer[..<range.lowerBound]), token: token)
             self.request = request
             let body = Data(buffer[range.upperBound...]); buffer = Data()
-            if request.method == "GET" { respond(status: 200, text: Self.page, html: true); return }
+            switch request.route {
+            case .pairingPage:
+                respond(status: 200, text: Self.page, html: true)
+                return
+            case .pair(let code):
+                switch pair(code) {
+                case .accepted:
+                    paired()
+                    respond(status: 200, text: token)
+                case .rejected:
+                    respond(status: 403, text: L10n.text("Incorrect code. Check MusTag and try again.", "配对码有误，请核对后重试。"))
+                case .limited:
+                    respond(status: 429, text: L10n.text("Too many attempts. Try again in a minute.", "尝试次数过多，请等一分钟再试。"))
+                }
+                return
+            case .uploadPage:
+                paired()
+                respond(status: 200, text: Self.page, html: true)
+                return
+            case .upload: break
+            }
             guard let relative = request.relativePath else { throw MusTagError.message("Missing file path") }
             activityLease = try LocalLibraryAccess.shared.acquire(repository.libraryDirectory)
             processing = true
@@ -341,39 +413,118 @@ private final class WiFiUploadConnection: @unchecked Sendable {
         timeout = expiry
         queue.asyncAfter(deadline: .now() + 60, execute: expiry)
         let body = Data(text.utf8)
-        let header = "HTTP/1.1 \(status) \(status == 200 ? "OK" : "Bad Request")\r\nContent-Type: \(html ? "text/html" : "text/plain"); charset=utf-8\r\nContent-Length: \(body.count)\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\r\n"
+        let reason = [200: "OK", 403: "Forbidden", 429: "Too Many Requests"][status] ?? "Bad Request"
+        let header = "HTTP/1.1 \(status) \(reason)\r\nContent-Type: \(html ? "text/html" : "text/plain"); charset=utf-8\r\nContent-Length: \(body.count)\r\nConnection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\n\r\n"
         connection.send(content: Data(header.utf8) + body, completion: .contentProcessed { [weak self] _ in self?.cancel() })
     }
 
     private static let page = """
-    <!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-    <title>MusTag · WiFi</title><style>body{font:17px system-ui;max-width:640px;margin:60px auto;padding:24px;background:#f5f5fa;color:#202030}main{background:white;border-radius:22px;padding:28px}h1{color:#5147ba}label{display:block;margin:24px 0}input{display:block;margin-top:10px;max-width:100%}progress{width:100%}pre{white-space:pre-wrap;font:14px system-ui}small{color:#64647a}</style>
-    <main><h1>MusTag</h1><p>WiFi 传歌 / Transfer music</p><small>\(AudioFormats.names.joined(separator: " · "))<br>文件将保存在本机 MusTag/WiFi Transfer，可通过“文件”App 查看。<br>Files are saved in MusTag/WiFi Transfer. Existing files are kept.</small>
-    <label>选择文件 / Choose files<input id="files" type="file" multiple accept="\(AudioFormats.accept)"></label>
-    <label>选择文件夹 / Choose folder<input id="folder" type="file" webkitdirectory multiple></label>
-    <progress id="progress" value="0" max="1"></progress><p id="summary" aria-live="polite"></p><pre id="status"></pre></main>
+    <!doctype html><html lang="\(L10n.isChinese ? "zh-Hans" : "en")"><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>MusTag · \(L10n.text("Wi-Fi Transfer", "Wi-Fi 传歌"))</title>
+    <style>
+    :root{color-scheme:light dark;--bg:#f2f4f8;--card:white;--ink:#172036;--hint:#58657a;--blue:#006bd6;--tint:#eaf3ff}
+    @media(prefers-color-scheme:dark){
+      :root{--bg:#111216;--card:#202126;--ink:#f3f5fa;--hint:#b6bfcd;--blue:#75baff;--tint:#223750}
+    }
+    *{box-sizing:border-box}
+    body{font:16px/1.55 system-ui;margin:0;background:var(--bg);color:var(--ink);padding:clamp(24px,12vh,130px) 16px}
+    main{max-width:530px;margin:auto;background:var(--card);border-radius:24px;padding:clamp(20px,5vw,40px);text-align:center}
+    h1{margin:16px 0 6px;font-size:26px;line-height:1.3}
+    header{color:var(--blue);font-weight:650}
+    p,small{color:var(--hint);margin:0 0 22px}
+    form{max-width:340px;margin:auto}
+    #code{width:100%;border:1px solid var(--blue);border-radius:14px;color:inherit;background:var(--bg);padding:12px 0 12px .32em;
+      font:600 clamp(22px,6vw,32px) ui-monospace,monospace;letter-spacing:.32em;text-align:center}
+    button,section label{display:block;position:relative;width:100%;border:0;font:inherit;font-weight:600;padding:12px;border-radius:14px;
+      color:white;background:#006bd6;margin:14px 0;cursor:pointer}
+    label+label{color:var(--blue);background:var(--tint)}
+    button:disabled,label:has(:disabled){opacity:.6}
+    label:focus-within{outline:2px solid var(--blue);outline-offset:3px}
+    input[type=file]{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+    #error{color:light-dark(#b21d28,#ff8989);font-size:15px}
+    small{display:block;font-size:14px;margin:16px 0 0}
+    progress{width:100%;accent-color:var(--blue)}
+    pre{white-space:pre-wrap;overflow-wrap:anywhere;text-align:left;font:14px/1.6 system-ui}
+    #summary{white-space:pre-line;font-size:15px}
+    pre:empty,#summary:empty{display:none}
+    </style>
+    <main>
+    <header>MusTag · \(L10n.text("Wi-Fi Transfer", "Wi-Fi 传歌"))</header>
+    <form id="pair">
+      <h1><label for="code">\(L10n.text("Enter pairing code", "输入配对码"))</label></h1>
+      <p>\(L10n.text("Use the six digits shown in MusTag.", "请填写 MusTag 显示的 6 位数字。"))</p>
+      <input id="code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required autofocus>
+      <button>\(L10n.text("Connect", "连接"))</button>
+      <div id="error" role="alert"></div>
+    </form>
+    <section id="transfer" hidden>
+      <h1>\(L10n.text("Send music", "发送音乐"))</h1>
+      <p>\(L10n.text("Keep the Wi-Fi Transfer screen open in MusTag.", "请保持 MusTag 的「Wi-Fi 传歌」页面打开。"))</p>
+      <label>\(L10n.text("Choose files", "选择文件"))<input id="files" type="file" multiple accept="\(AudioFormats.accept)"></label>
+      <label>\(L10n.text("Choose folder", "选择文件夹"))<input id="folder" type="file" webkitdirectory multiple></label>
+      <progress id="progress" value="0" max="1" hidden></progress><p id="summary" aria-live="polite"></p><pre id="status"></pre>
+      <small>\(AudioFormats.names.joined(separator: " · "))<br>
+      \(L10n.text("Saved in MusTag/WiFi Transfer in Files. Existing files are kept.", "保存到「文件」中的 MusTag/WiFi Transfer，不会覆盖同名文件。"))</small>
+    </section>
+    </main>
     <script>
-    const key=new URLSearchParams(location.search).get('key');
+    let key=new URLSearchParams(location.search).get('key');
+    const form=document.getElementById('pair');
+    const code=document.getElementById('code');
+    const errorBox=document.getElementById('error');
+    function showTransfer(){
+      form.hidden=true;
+      code.value='';
+      document.getElementById('transfer').hidden=false;
+    }
+    if(key){
+      history.replaceState(null,'','/');
+      showTransfer();
+    }
+    code.oninput=()=>{
+      code.value=code.value.replace(/\\s/g,'');
+      errorBox.textContent='';
+    };
+    form.onsubmit=async event=>{
+      event.preventDefault();
+      if(code.disabled)return;
+      code.disabled=form.querySelector('button').disabled=true;
+      try{
+        const response=await fetch('/pair',{method:'POST',headers:{'X-MusTag-Code':code.value}});
+        const result=await response.text();
+        if(!response.ok){errorBox.textContent=result;return}
+        key=result;
+        showTransfer();
+      }catch{
+        errorBox.textContent='\(L10n.text("Connection lost. Check that Wi-Fi Transfer is still on.", "连接中断，请检查 Wi-Fi 传歌是否仍在开启。"))';
+      }finally{
+        code.disabled=form.querySelector('button').disabled=false;
+        if(!key){code.focus();code.select()}
+      }
+    };
     const status=document.getElementById('status');
     const progress=document.getElementById('progress');
     const summary=document.getElementById('summary');
-    const inputs=Array.from(document.querySelectorAll('input'));
+    const inputs=Array.from(document.querySelectorAll('input[type=file]'));
     let uploading=false;
     async function upload(list){
-      if(uploading)return;
+      if(!key||uploading)return;
       const files=list.filter(file=>/\\.(\(AudioFormats.extensionPattern))$/i.test(file.name));
-      if(!files.length){status.textContent='请选择 \(AudioFormats.chinese) 文件。 / Choose \(AudioFormats.english) files.';return}
+      if(!files.length){status.textContent='\(L10n.text("Choose \(AudioFormats.english) files.", "请选择 \(AudioFormats.chinese) 文件。"))';return}
       uploading=true;
+      progress.hidden=false;
       inputs.forEach(input=>input.disabled=true);
       status.textContent='';
       const loaded=files.map(()=>0);
       const totalBytes=files.reduce((sum,file)=>sum+file.size,0);
+      const unit=totalBytes<1048576?1024:1048576;
       let next=0,completed=0,succeeded=0,failed=0;
       function render(){
         const transferred=loaded.reduce((sum,bytes)=>sum+bytes,0);
         progress.max=Math.max(1,totalBytes);progress.value=transferred;
-        summary.textContent='已完成 / Completed '+completed+'/'+files.length+' · 成功 / Saved '+succeeded+' · 失败 / Failed '+failed+'\\n'
-          +(transferred/1048576).toFixed(1)+' / '+(totalBytes/1048576).toFixed(1)+' MiB';
+        summary.textContent='\(L10n.text("Completed", "已完成")) '+completed+'/'+files.length+' · \(L10n.text("Saved", "成功")) '+succeeded+' · \(L10n.text("Failed", "失败")) '+failed+'\\n'
+          +(transferred/unit).toFixed(1)+' / '+(totalBytes/unit).toFixed(1)+(unit===1024?' KiB':' MiB');
       }
       async function worker(){
         while(next<files.length){
@@ -389,8 +540,8 @@ private final class WiFiUploadConnection: @unchecked Sendable {
                 if(settled)return;
                 loaded[index]=Math.max(loaded[index],Math.min(file.size,event.loaded));render();
               };
-              request.onload=()=>finish(request.status===200?null:new Error(request.responseText||'上传失败 / Upload failed'));
-              request.onerror=request.onabort=request.ontimeout=()=>finish(new Error('连接中断 / Connection interrupted'));
+              request.onload=()=>finish(request.status===200?null:new Error(request.responseText||'\(L10n.text("Upload failed", "上传失败"))'));
+              request.onerror=request.onabort=request.ontimeout=()=>finish(new Error('\(L10n.text("Connection interrupted", "连接中断"))'));
               request.send(file);
             });
             loaded[index]=file.size;succeeded++;status.textContent+='✓ '+path+'\\n';

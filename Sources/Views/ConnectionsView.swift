@@ -469,8 +469,8 @@ struct ConnectionsView: View {
                             detail: L10n.text("Choose files or a folder, then select iCloud Drive in Browse. Stay online until downloads finish.",
                                               "选择文件或文件夹，再从“浏览”打开 iCloud 云盘。下载完成前请保持联网。"))
                     helpRow(.wifi, title: L10n.text("Wi-Fi Transfer", "Wi-Fi 传歌"),
-                            detail: L10n.text("Join the same Wi-Fi network on both devices. Start the transfer and open the link in a browser on your computer.",
-                                              "让电脑和本机连接同一 Wi-Fi。开启传歌后，在电脑浏览器中打开完整地址。"))
+                            detail: L10n.text("Join the same Wi-Fi network on both devices. Start the transfer, open the address on your computer and enter the six-digit code.",
+                                              "让电脑和本机连接同一 Wi-Fi。开启传歌后，在电脑浏览器中打开网址，输入 6 位配对码。"))
                     helpRow(.computer, title: L10n.text("USB Transfer", "USB 传歌"),
                             detail: L10n.text("Connect your device by cable and copy music to MusTag using Finder, Apple Devices or iTunes. Open USB Transfer to import it.",
                                               "用数据线连接电脑，通过访达、Apple 设备或 iTunes 将音频拷贝到 MusTag。再点“USB 传歌”导入。"))
