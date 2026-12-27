@@ -119,6 +119,7 @@ extension ProClient {
                 guard flow.hasViewConfiguration, flow.paywalls.isEmpty else { throw ProPaywallError.invalidFlow }
                 return try await AdaptyUI.getFlowConfiguration(
                     forFlow: flow, preferredLocales: Locale.preferredLanguages, loadTimeout: 5, products: [],
+                    customElementsResolver: OnboardingElements(),
                     systemRequestsHandler: permissions
                 )
             }

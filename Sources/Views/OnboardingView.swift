@@ -17,16 +17,25 @@ struct OnboardingView: View {
             // Reflow Builder's fixed-size labels before scaling. Keep room
             // for both the scrollable guide and its pinned action.
             let scale = max(1, min(bodySize / 17, area.width / 280, area.height / 360, 1.6))
+            let layout = GuideLayout(height: area.height / scale)
             ZStack {
                 if let configuration {
                     flow(configuration)
+                        .contentShape(Rectangle())
+                        .gesture(OnboardingSwipe { translation in
+                            guard permissions.phase == .idle else { return }
+                            // Builder handles forward swipes like Continue, including permission requests.
+                            let forward = configuration.isRightToLeft ? translation > 0 : translation < 0
+                            let variable = forward ? "swipeNext" : "swipeBack"
+                            configuration.sendAppMessage(["type": "set_variables", "values": [variable: true]])
+                        })
                         .allowsHitTesting(permissions.phase == .idle)
                         .overlay(alignment: .bottom) { permissionFeedback }
                 } else {
-                    loading(height: area.height / scale)
+                    loading(layout: layout)
                         // Fade only the cover. Animating Builder's insertion darkens its canvas.
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(Color(.systemGroupedBackground).ignoresSafeArea())
+                        .background(Color(.systemBackground).ignoresSafeArea())
                         .zIndex(1)
                         .transition(.opacity.animation(reduceMotion ? nil : .easeOut(duration: 0.16)))
                         .task { await loadGuide() }
@@ -37,13 +46,14 @@ struct OnboardingView: View {
                         }
                 }
             }
-            .frame(width: area.width / scale, height: area.height / scale)
+            .environment(\.guideLayout, layout)
+            .frame(width: area.width / scale, height: layout.height)
             .scaleEffect(scale)
             .position(x: area.midX, y: area.midY)
         }
         // Window controls overlap Builder's leading Back button on narrow iPad windows.
         .padding(.top, UIDevice.current.userInterfaceIdiom == .pad && horizontalSizeClass == .compact ? 32 : 0)
-        .background(Color(.systemGroupedBackground).ignoresSafeArea())
+        .background(Color(.systemBackground).ignoresSafeArea())
     }
 
     // Keep the same flow instance and its pinned button on one flat surface.
@@ -85,7 +95,7 @@ struct OnboardingView: View {
             }
         }
         .frame(width: 56, height: 56)
-        .frame(maxWidth: 460, alignment: .trailing)
+        .frame(maxWidth: 220, alignment: .trailing)
         .padding(.horizontal, 22)
         .padding(.bottom, 14)
         .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(duration: 0.42, bounce: 0.32),
@@ -102,41 +112,25 @@ struct OnboardingView: View {
         }
     }
 
-    // Show the first page's heading locally. Only Builder provides the steps and actions.
-    private func loading(height: CGFloat) -> some View {
+    // Reserve the Builder header, bottom spacing and pinned footer so the first page
+    // can replace this non-interactive cover without shifting the symbol or caption.
+    private func loading(layout: GuideLayout) -> some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("MusTag").font(.system(size: 17, weight: .semibold))
-                Spacer()
-                StartupProgress(delay: .seconds(2)) {
-                    ProgressView()
-                        .accessibilityLabel(L10n.text("Loading guide", "正在加载引导"))
-                        .accessibilityIdentifier("onboardingProgress")
-                }
-            }
-            .frame(height: 44)
-            .padding(.top, 8)
-            .padding(.horizontal, 25)
-
-            ScrollView {
-                VStack(spacing: 20) {
-                    WelcomeIllustration()
-                        .scaleEffect(0.82)
-                        .frame(height: 134)
-                    VStack(spacing: 10) {
-                        Text(L10n.text("Start with one song", "从一首歌开始"))
-                            .font(.system(size: 29, weight: .bold))
-                            .accessibilityAddTraits(.isHeader)
-                        Text(L10n.text("Find the title, artist and cover art for free.", "免费识别歌名、艺术家和专辑封面。"))
-                            .font(.system(size: 17))
-                            .foregroundStyle(.primary.opacity(0.68))
+            Color.clear
+                .frame(height: layout.header)
+                .overlay(alignment: .trailing) {
+                    StartupProgress(delay: .seconds(2)) {
+                        ProgressView()
+                            .accessibilityLabel(L10n.text("Loading guide", "正在加载引导"))
+                            .accessibilityIdentifier("onboardingProgress")
                     }
-                    .multilineTextAlignment(.center)
+                    .padding(.trailing, 24)
                 }
-                .padding(.horizontal, 21)
-                .padding(.vertical, 12)
-                // Leave room for Builder's navigation row and three-step card.
-                .frame(maxWidth: .infinity, minHeight: max(0, height - 52 - 300))
+            ScrollView {
+                OnboardingGuide(card: .first)
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 8)
+                    .frame(minHeight: max(0, layout.height - layout.header - layout.bottomGap))
             }
             .scrollBounceBehavior(.basedOnSize)
         }
@@ -156,5 +150,40 @@ struct OnboardingView: View {
             didReceiveError: { _ in finish() },
             didFailLoadingProducts: { _ in finish(); return false }
         )
+    }
+}
+
+// Claim horizontal drags before the underlying button can also register a tap.
+// Reject vertical movement early so Builder's content still scrolls.
+private struct OnboardingSwipe: UIGestureRecognizerRepresentable {
+    let onSwipe: (CGFloat) -> Void
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.maximumNumberOfTouches = 1
+        pan.delegate = context.coordinator
+        return pan
+    }
+
+    func handleUIGestureRecognizerAction(_ pan: UIPanGestureRecognizer, context: Context) {
+        guard pan.state == .ended else { return }
+        let drag = pan.translation(in: nil)
+        guard abs(drag.x) >= 44, abs(drag.x) > 1.5 * abs(drag.y) else { return }
+        onSwipe(drag.x)
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
+            let velocity = pan.velocity(in: nil)
+            return abs(velocity.x) > abs(velocity.y)
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+            other.view is UIScrollView && other is UIPanGestureRecognizer
+        }
     }
 }

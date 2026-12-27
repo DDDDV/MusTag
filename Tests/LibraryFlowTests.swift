@@ -17,6 +17,15 @@ final class LibraryFlowTests: XCTestCase {
     }
 
     @MainActor
+    func testOnboardingSymbolsAreAvailable() throws {
+        for step in GuideStep.allCases {
+            let image = try XCTUnwrap(UIImage(systemName: step.symbol), step.symbol)
+            XCTAssertGreaterThan(image.size.width, 0)
+            XCTAssertGreaterThan(image.size.height, 0)
+        }
+    }
+
+    @MainActor
     func testOnboardingOnlyOnFreshLibraryAndOnceAfterCompletion() async throws {
         let suite = UUID().uuidString
         let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))

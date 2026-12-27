@@ -21,8 +21,8 @@ struct WelcomeView: View {
                             .font(.title2.bold())
                             .accessibilityAddTraits(.isHeader)
                         Text(L10n.text(
-                            "Identify and edit one track for free or organize a whole album with Pro. Supports \(AudioFormats.summary).",
-                            "免费识别和编辑单曲，解锁 Pro 可批量整理整张专辑。支持 \(AudioFormats.summary)。"))
+                            "MusTag uses audio fingerprints\nto match titles, artists, and albums.",
+                            "通过音频指纹识别歌曲，\n自动匹配歌名、艺术家和专辑信息。"))
                             .font(.subheadline).foregroundStyle(.secondary)
                             .lineSpacing(2).frame(maxWidth: 430)
                     }

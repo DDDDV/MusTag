@@ -317,6 +317,7 @@
 		ACB16F3E69C846C892B954CB /* entropy_utils.c in Sources */ = {isa = PBXBuildFile; fileRef = 5BD985A17387DEA423BDE99E /* entropy_utils.c */; };
 		AD8D25044D59B0ABB1CF612E /* quant_bands.c in Sources */ = {isa = PBXBuildFile; fileRef = DCC0D2B8798AA189460060B5 /* quant_bands.c */; };
 		AE3633A98E1341DFF705BD62 /* LyricsModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57AE5E06E674468E59C4AF90 /* LyricsModels.swift */; };
+		D1495C5EDF1CBB398689447B /* OnboardingElements.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30AD62E3F2D93BAD00BD11D4 /* OnboardingElements.swift */; };
 		DC6958AD9D2643969CF65BE9 /* MatchBatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = BAC73313BED8429F912802F5 /* MatchBatch.swift */; };
 		AFE5701FB104E3BAE3AB5E45 /* base64.cpp in Sources */ = {isa = PBXBuildFile; fileRef = FCA46A43D708974A1FDBF696 /* base64.cpp */; };
 		B288CD5B0A887F7902F7BD98 /* info.c in Sources */ = {isa = PBXBuildFile; fileRef = B4F5B1463A2A93722EDFA30A /* info.c */; };
@@ -599,6 +600,7 @@
 		2D8B69D93AC9916F3215F328 /* unpack_utils.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = unpack_utils.c; sourceTree = "<group>"; };
 		2F2CB705542CDD2793666BCE /* TrackEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrackEditorView.swift; sourceTree = "<group>"; };
 		30A62C0C4C512A59391BF301 /* shortenfile.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = shortenfile.cpp; sourceTree = "<group>"; };
+		30AD62E3F2D93BAD00BD11D4 /* OnboardingElements.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingElements.swift; sourceTree = "<group>"; };
 		31EDFCF8FE1C1680D4B1EA7D /* flacfile.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = flacfile.cpp; sourceTree = "<group>"; };
 		3301807A9CF2E3C44437C2C0 /* WebDAVUITestServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebDAVUITestServer.swift; sourceTree = "<group>"; };
 		333E3A49183EDAB3CFA65776 /* tiostream.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = tiostream.cpp; sourceTree = "<group>"; };
@@ -1193,6 +1195,7 @@
 				9A18643371B6B25DA3C457A2 /* LocalDeletionView.swift */,
 				D951D436DA1959968D9DEEA2 /* LyricsViews.swift */,
 				5A844FEB51E7438CF5763812 /* MainTabView.swift */,
+				30AD62E3F2D93BAD00BD11D4 /* OnboardingElements.swift */,
 				86FD2CA041F056E4FECBEE97 /* OnboardingView.swift */,
 				FCAEC1C64DB047AABAC86F82 /* MatchBatchCard.swift */,
 				6DA605579E23237C32A20ED4 /* ProView.swift */,
@@ -2394,6 +2397,7 @@
 				730101575042145C23B5403F /* MusicServerHTTP.swift in Sources */,
 				0D2982D1AFB216C72D9C1A90 /* NativeAudio.swift in Sources */,
 				CECBDA0CAEC33860796FE2C7 /* NativeMetadataCodec.swift in Sources */,
+				D1495C5EDF1CBB398689447B /* OnboardingElements.swift in Sources */,
 				180C621D933EFE9FD4E89B3C /* OnboardingPermissions.swift in Sources */,
 				830F42E2C461E85A3D73D443 /* OnboardingView.swift in Sources */,
 				B53569832690418D1779B375 /* ProStore.swift in Sources */,
