@@ -91,9 +91,8 @@ enum DraftArtworkSource: String, Codable, Sendable {
 
     var label: String {
         switch self {
-        case .files: L10n.text("Cover from Files", "来自“文件”的封面")
-        case .shazam: L10n.text("Cover from Shazam", "来自 Shazam 的封面")
-        case .appleMusic: L10n.text("Cover from Apple Music", "来自 Apple Music 的封面")
+        case .files: L10n.text("Manually selected cover", "手动选择的封面")
+        case .shazam, .appleMusic: L10n.text("Matched cover", "匹配的封面")
         }
     }
 }
@@ -184,18 +183,6 @@ struct AudioFolder: Identifiable, Codable, Hashable, Sendable {
 struct AudioLibrary: Codable, Sendable {
     var documents: [AudioDocument]
     var folders: [AudioFolder]
-}
-
-enum RecognitionProvider: String, CaseIterable, Identifiable, Sendable {
-    case shazamKit
-    case acoustID
-
-    var id: String { rawValue }
-    var title: String { self == .shazamKit ? "ShazamKit" : "AcoustID" }
-}
-
-enum MetadataSource: Sendable {
-    case acoustID, shazamKit
 }
 
 enum ScrapeScope: String, CaseIterable, Codable, Identifiable, Sendable {
@@ -377,10 +364,8 @@ struct MetadataCandidate: Identifiable, Sendable {
     var id: String
     var tags: AudioTags
     var duration: Double?
-    var score: Double?
     var detail: String
     var hasIncompleteReleaseInfo = false
-    var source: MetadataSource = .acoustID
     var artworkURL: URL? = nil
     var appleMusicURL: URL? = nil
     var isrc: String? = nil

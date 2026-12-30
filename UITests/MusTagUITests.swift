@@ -165,12 +165,14 @@ final class MusTagUITests: XCTestCase {
         capture("welcome-zh")
 
         app.tabBars.buttons["设置"].tap()
-        let picker = app.segmentedControls["recognitionProviderPicker"]
-        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        let recognition = app.descendants(matching: .any)["recognitionStatus"].firstMatch
+        XCTAssertTrue(recognition.waitForExistence(timeout: 5))
+        XCTAssertEqual(recognition.label, "ShazamKit")
+        XCTAssertEqual(recognition.value as? String, "无需麦克风")
         XCTAssertEqual(app.buttons["scrapeScopeButton"].value as? String, "仅刮削缺失")
         XCTAssertEqual(app.buttons["lyricsSettingsButton"].value as? String, "仅手动")
         capture("settings-zh")
-        var previous = picker
+        var previous = recognition
         for id in ["scrapeScopeButton", "matchingRulesButton", "lyricsSettingsButton", "renameOnSaveButton",
                    "backupHistoryButton", "storageSettingsButton", "licensesButton"] {
             let row = app.buttons[id]
@@ -186,12 +188,8 @@ final class MusTagUITests: XCTestCase {
         capture("welcome-dark-zh")
         app.tabBars.buttons["设置"].tap()
         app.swipeDown()
-        XCTAssertTrue(picker.isHittable)
+        XCTAssertTrue(recognition.isHittable)
         capture("settings-dark-zh")
-        selectRecognitionService("AcoustID")
-        XCTAssertTrue(app.secureTextFields["apiKeyField"].waitForExistence(timeout: 3))
-        capture("settings-key-zh")
-
         launchWithFolders()
         let folder = app.buttons["folderRow_Music Folder"]
         XCTAssertTrue(folder.waitForExistence(timeout: 10))
@@ -218,7 +216,7 @@ final class MusTagUITests: XCTestCase {
         XCTAssertTrue(add.isHittable)
         capture("welcome-actions-ax")
         app.tabBars.buttons["Settings"].tap()
-        XCTAssertTrue(app.segmentedControls["recognitionProviderPicker"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["recognitionStatus"].firstMatch.waitForExistence(timeout: 5))
         capture("settings-ax")
         #if DEBUG
         let modes = app.buttons["debugProModePicker"]
@@ -517,6 +515,16 @@ final class MusTagUITests: XCTestCase {
 
     @MainActor
     func testWiFiPairingFromComputer() async throws {
+        try await checkWiFiPairing(ipv6: false)
+    }
+
+    @MainActor
+    func testWiFiPairingWithLongIPv6Address() async throws {
+        try await checkWiFiPairing(ipv6: true)
+    }
+
+    @MainActor
+    private func checkWiFiPairing(ipv6: Bool) async throws {
         let device = XCUIDevice.shared
         let appearance = device.appearance
         let orientation = device.orientation
@@ -526,6 +534,7 @@ final class MusTagUITests: XCTestCase {
         }
         device.appearance = .light
         app.launchArguments = ["--ui-testing", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        if ipv6 { app.launchArguments.append("--ui-testing-wifi-ipv6") }
         app.launch()
         // The system presents the tabs in a vertical toolbar on narrow, short windows.
         app.buttons["连接"].firstMatch.tap()
@@ -543,12 +552,15 @@ final class MusTagUITests: XCTestCase {
         let url = try XCTUnwrap(URL(string: address.label))
         XCTAssertEqual(url.scheme, "http")
         XCTAssertNil(url.query)
+        if ipv6 {
+            XCTAssertEqual(address.label, "http://[2001:db8:abcd:1234:5678:90ab:cdef:1234]:8080")
+        }
         let digits = app.staticTexts["wifiPairingCode"]
         let code = digits.label.filter(\.isNumber)
         XCTAssertEqual(code.count, 6)
         let status = app.staticTexts["wifiTransferStatus"]
         XCTAssertEqual(status.label, "等待电脑连接")
-        capture("wifi-pairing-zh")
+        capture(ipv6 ? "wifi-ipv6-pairing-zh" : "wifi-pairing-zh")
         if UIDevice.current.userInterfaceIdiom == .pad {
             device.orientation = .landscapeLeft
             XCTAssertEqual(digits.label.filter(\.isNumber), code)
@@ -560,7 +572,9 @@ final class MusTagUITests: XCTestCase {
         copy.tap()
         XCTAssertEqual(copy.label, "已复制")
         let port = try XCTUnwrap(url.port)
-        var request = URLRequest(url: try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/pair")))
+        // The display fixture uses a documentation prefix. Exercise the real listener on loopback.
+        let loopback = ipv6 ? "[::1]" : "127.0.0.1"
+        var request = URLRequest(url: try XCTUnwrap(URL(string: "http://\(loopback):\(port)/pair")))
         request.httpMethod = "POST"
         request.setValue(code, forHTTPHeaderField: "X-MusTag-Code")
         request.timeoutInterval = 5
@@ -570,7 +584,7 @@ final class MusTagUITests: XCTestCase {
         XCTAssertTrue(status.wait(for: \.label, toEqual: "已配对", timeout: 4))
         XCTAssertTrue(copy.wait(for: \.label, toEqual: "复制链接", timeout: 4))
         if !status.isHittable { app.swipeDown() }
-        capture("wifi-paired-dark")
+        capture(ipv6 ? "wifi-ipv6-paired-dark" : "wifi-paired-dark")
         let stop = app.buttons["stopWiFiTransferButton"]
         for _ in 0..<4 where !stop.isHittable { app.swipeUp() }
         if !status.isHittable { capture("wifi-actions-dark") }
@@ -1610,7 +1624,7 @@ final class MusTagUITests: XCTestCase {
         defer { XCUIDevice.shared.appearance = appearance }
         app.launchEnvironment["MUSTAG_UI_TEST_LIBRARY_ID"] = UUID().uuidString
         app.launchArguments = ["--ui-testing", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN",
-                               "--ui-testing-auto-match"]
+                               "--ui-testing-shazam"]
         launchWithFolders()
         XCTAssertTrue(app.buttons["folderRow_Music Folder"].waitForExistence(timeout: 15))
         XCTAssertTrue(app.tabBars.firstMatch.isHittable)
@@ -1906,33 +1920,6 @@ final class MusTagUITests: XCTestCase {
         let notice = app.alerts["Notice"]
         XCTAssertTrue(notice.waitForExistence(timeout: 8))
         notice.buttons["OK"].tap()
-    }
-
-    func testMissingKeyCanBeConfiguredWithoutNetwork() {
-        app.tabBars.buttons["Settings"].tap()
-        selectRecognitionService("AcoustID")
-        let status = app.descendants(matching: .any).matching(identifier: "recognitionStatus").firstMatch
-        XCTAssertTrue(status.waitForExistence(timeout: 5))
-        XCTAssertEqual(status.value as? String, "Key required")
-        let field = app.secureTextFields["apiKeyField"]
-        XCTAssertTrue(field.exists)
-        field.tap()
-        let keyDraft = "local-ui-test-key"
-        field.typeText(keyDraft)
-        dismissFormKeyboard()
-        app.tabBars.buttons["Home"].tap()
-        XCTAssertTrue(app.buttons["addAudioButton"].firstMatch.waitForExistence(timeout: 3))
-        app.tabBars.buttons["Settings"].tap()
-        XCTAssertTrue(field.waitForExistence(timeout: 3))
-        XCTAssertEqual((field.value as? String)?.count, keyDraft.count,
-                       "Switching tabs must keep the unsaved key input")
-        XCTAssertEqual(status.value as? String, "Key required")
-        XCTAssertTrue(app.buttons["saveKeyButton"].exists)
-        app.buttons["saveKeyButton"].tap()
-        expectation(for: NSPredicate(format: "value == %@", "Configured"), evaluatedWith: status)
-        waitForExpectations(timeout: 3)
-        app.tabBars.buttons["Home"].tap()
-        XCTAssertTrue(app.buttons["addAudioButton"].firstMatch.waitForExistence(timeout: 3))
     }
 
     func testProBatchUnlockKeepsFolderAndWaitsForAnotherTap() {
@@ -2544,12 +2531,12 @@ final class MusTagUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Original title"].waitForExistence(timeout: 5))
     }
 
-    func testIdentifyWithoutKeyOpensSettingsFromEditor() {
+    func testIdentifyFromEditorKeepsCurrentTabAndSettingsNavigation() {
+        app.launchArguments.append("--ui-testing-shazam")
         launchWithAudio()
         let audio = app.buttons["audioRow_UI Test.m4a"]
         XCTAssertTrue(audio.waitForExistence(timeout: 10))
         app.tabBars.buttons["Settings"].tap()
-        selectRecognitionService("AcoustID")
         let licenses = app.buttons["licensesButton"]
         if !licenses.isHittable { app.swipeUp() }
         licenses.tap()
@@ -2561,38 +2548,16 @@ final class MusTagUITests: XCTestCase {
         app.tabBars.buttons["Home"].tap()
         audio.tap()
         app.buttons["trackIdentifyButton"].tap()
-        let status = app.descendants(matching: .any).matching(identifier: "recognitionStatus").firstMatch
-        XCTAssertTrue(status.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.navigationBars["Settings"].exists,
-                      "Missing credentials must open the settings root, not its previous subpage")
-        XCTAssertEqual(status.value as? String, "Key required")
-        XCTAssertTrue(app.secureTextFields["apiKeyField"].exists)
-        XCTAssertTrue(app.tabBars.buttons["Settings"].isSelected)
-        app.tabBars.buttons["Home"].tap()
+        let notice = app.alerts["Notice"]
+        XCTAssertTrue(notice.waitForExistence(timeout: 10))
+        XCTAssertTrue(notice.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Added to drafts: 1")).firstMatch.exists)
+        notice.buttons["OK"].tap()
         XCTAssertTrue(app.navigationBars["Edit tags"].waitForExistence(timeout: 3))
         XCTAssertTrue(app.staticTexts["UI Test.m4a"].exists)
         XCTAssertTrue(app.tabBars.buttons["Home"].isSelected)
-    }
-
-    func testRecognitionServiceSwitchShowsOnlyTheRequiredCredentials() {
         app.tabBars.buttons["Settings"].tap()
-        let status = app.descendants(matching: .any).matching(identifier: "recognitionStatus").firstMatch
-        XCTAssertTrue(status.waitForExistence(timeout: 5))
-        XCTAssertEqual(status.value as? String, "No API key needed")
-        XCTAssertFalse(app.secureTextFields["apiKeyField"].exists)
-
-        selectRecognitionService("AcoustID")
-        XCTAssertEqual(status.value as? String, "Key required")
-        XCTAssertTrue(app.secureTextFields["apiKeyField"].exists)
-        app.tabBars.buttons["Home"].tap()
-        app.tabBars.buttons["Settings"].tap()
-        XCTAssertTrue(status.waitForExistence(timeout: 5))
-        XCTAssertEqual(status.value as? String, "Key required")
-
-        selectRecognitionService("ShazamKit")
-        XCTAssertEqual(status.value as? String, "No API key needed")
-        XCTAssertFalse(app.secureTextFields["apiKeyField"].exists)
-        app.tabBars.buttons["Home"].tap()
+        XCTAssertTrue(app.navigationBars["Acknowledgements"].waitForExistence(timeout: 3))
+        capture("acknowledgements")
     }
 
     func testTaskCapsuleFollowsTabsAndStopsConcurrentRecognitionFromDetails() {
@@ -2723,7 +2688,7 @@ final class MusTagUITests: XCTestCase {
         XCTAssertTrue(review.isEnabled)
     }
 
-    func testShazamChoicesKeepRecognitionAndLetUsersReviewTheCoverSource() {
+    func testShazamChoicesKeepRecognitionAndShowMatchedCoverInDraftAndReview() {
         app.terminate()
         app.launchArguments = ["--ui-testing", "--ui-testing-with-audio", "--ui-testing-shazam",
                                "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
@@ -2749,21 +2714,26 @@ final class MusTagUITests: XCTestCase {
         app.buttons["reviewButton"].tap()
         XCTAssertTrue(app.staticTexts["reviewContentRights"].waitForExistence(timeout: 5))
         let source = app.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH 'reviewCoverSource_'")).firstMatch
-        XCTAssertEqual(source.label, "来自 Shazam 的封面")
+        XCTAssertEqual(source.label, "匹配的封面")
         capture("shazam-review-zh")
         app.buttons["取消"].tap()
         audio.tap()
         let choose = app.buttons["chooseCoverFromFiles"]
         reveal(choose)
         XCTAssertTrue(choose.isHittable)
-        XCTAssertEqual(app.staticTexts["draftCoverSource"].label, "来自 Shazam 的封面")
+        XCTAssertEqual(app.staticTexts["draftCoverSource"].label, "匹配的封面")
         capture("shazam-cover-zh")
         app.buttons["resetArtworkButton"].tap()
         XCTAssertTrue(app.staticTexts["draftCoverSource"].waitForNonExistence(timeout: 3))
         XCTAssertTrue(app.buttons["trackReviewButton"].isEnabled)
+        let candidate = app.buttons["metadataCandidate_shazam:appleMusic:456"]
+        reveal(candidate)
+        XCTAssertTrue(candidate.label.contains("歌曲基础信息"))
+        XCTAssertFalse(candidate.label.contains("含专辑信息"))
+        capture("match-basic-zh")
     }
 
-    func testShazamRecognizesWithoutKeyAndKeepsResultsInDraftUntilSaved() {
+    func testShazamKeepsResultsInDraftUntilSaved() {
         app.terminate()
         app.launchArguments += ["--ui-testing-with-audio", "--ui-testing-shazam"]
         app.launch()
@@ -2772,8 +2742,12 @@ final class MusTagUITests: XCTestCase {
         app.tabBars.buttons["Settings"].tap()
         let status = app.descendants(matching: .any).matching(identifier: "recognitionStatus").firstMatch
         XCTAssertTrue(status.waitForExistence(timeout: 5))
-        XCTAssertEqual(status.value as? String, "No API key needed")
+        XCTAssertEqual(status.label, "ShazamKit")
+        XCTAssertEqual(status.value as? String, "No microphone needed")
+        XCTAssertFalse(app.segmentedControls["recognitionProviderPicker"].exists)
         XCTAssertFalse(app.secureTextFields["apiKeyField"].exists)
+        XCTAssertFalse(app.buttons["saveKeyButton"].exists)
+        capture("settings-en")
         app.tabBars.buttons["Home"].tap()
 
         app.buttons["identifyButton"].tap()
@@ -2785,7 +2759,8 @@ final class MusTagUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Original title"].exists)
         XCTAssertTrue(app.staticTexts["Shazam matched title"].exists)
         XCTAssertTrue(app.staticTexts["reviewContentRights"].exists)
-        XCTAssertTrue(app.staticTexts["Cover from Apple Music"].exists)
+        let coverLabel = app.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH 'reviewCoverSource_'")).firstMatch
+        XCTAssertEqual(coverLabel.label, "Matched cover")
         capture("apple-music-review-en")
         let reviewLink = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier BEGINSWITH %@", "reviewDraftAppleMusicLink_")).firstMatch
@@ -2797,6 +2772,8 @@ final class MusTagUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "draftAppleMusicLink").firstMatch.waitForExistence(timeout: 5))
         let details = app.buttons["shazamMetadataDetailsButton"]
         XCTAssertTrue(details.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Recognition record"].exists)
+        capture("recognition-record-en")
         details.tap()
         let detailsDone = app.buttons["shazamMetadataDetailsDoneButton"]
         XCTAssertTrue(detailsDone.waitForExistence(timeout: 5))
@@ -2824,11 +2801,12 @@ final class MusTagUITests: XCTestCase {
         XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "metadataCandidate_")).count, 1,
                        "The Shazam match and its Apple Music details must share one candidate")
         XCTAssertTrue(candidate.isSelected)
-        XCTAssertTrue(candidate.label.contains("Apple Music"))
+        XCTAssertTrue(candidate.label.contains("Includes album details"))
+        XCTAssertFalse(candidate.label.contains("Apple Music"))
         XCTAssertTrue(candidate.label.contains("Year 1998"))
         XCTAssertTrue(candidate.label.contains("Disc 2"))
         XCTAssertTrue(candidate.label.contains("Track 7"))
-        XCTAssertFalse(candidate.label.contains("%"), "Shazam must not be presented as an AcoustID similarity score")
+        XCTAssertFalse(candidate.label.contains("%"), "A song match must not display a percentage")
         let appleMusicLink = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier BEGINSWITH %@", "appleMusicLink_")).firstMatch
         XCTAssertTrue(appleMusicLink.exists)
@@ -2961,9 +2939,9 @@ final class MusTagUITests: XCTestCase {
         XCTAssertEqual(app.buttons["reviewButton"].label, "Review 2")
     }
 
-    func testAutomaticMatchingRanksCandidatesAndKeepsDraftUntilReviewSave() {
+    func testAutomaticMatchingGroupsUniqueSongAndKeepsDraftUntilReviewSave() {
         app.terminate()
-        app.launchArguments += ["--ui-testing-with-audio", "--ui-testing-auto-match"]
+        app.launchArguments += ["--ui-testing-with-audio", "--ui-testing-shazam"]
         app.launch()
         let audio = app.buttons["audioRow_UI Test.m4a"]
         XCTAssertTrue(audio.waitForExistence(timeout: 10))
@@ -2983,9 +2961,9 @@ final class MusTagUITests: XCTestCase {
         XCTAssertEqual(batchReview.label, "Review 1")
         batchReview.tap()
         XCTAssertTrue(app.buttons["confirmSaveButton"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["draftArtworkPreview"].exists, "AcoustID does not supply album artwork")
+        XCTAssertTrue(app.buttons["draftArtworkPreview"].exists)
         XCTAssertTrue(app.staticTexts["Original title"].exists)
-        XCTAssertTrue(app.staticTexts["Matched title"].exists)
+        XCTAssertTrue(app.staticTexts["Shazam matched title"].exists)
         capture("09-auto-match-review")
         app.buttons["Cancel"].tap()
         XCTAssertTrue(batchReview.waitForExistence(timeout: 3))
@@ -2998,19 +2976,12 @@ final class MusTagUITests: XCTestCase {
         XCTAssertTrue(notice.waitForExistence(timeout: 15))
         XCTAssertTrue(notice.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Added to drafts: 1")).firstMatch.exists)
         notice.buttons["OK"].tap()
-        let highID = "metadataCandidate_10000000-0000-0000-0000-000000000001"
-        let lowID = "metadataCandidate_10000000-0000-0000-0000-000000000002"
-        let high = app.buttons[highID]
-        let low = app.buttons[lowID]
-        for _ in 0..<6 where !low.isHittable { app.swipeUp() }
-        XCTAssertTrue(high.exists)
-        XCTAssertTrue(low.exists)
-        XCTAssertTrue(high.label.contains("97.00%"))
-        XCTAssertTrue(low.label.contains("89.00%"))
-        XCTAssertTrue(high.isSelected, "The highest similarity must be selected by default")
-        XCTAssertFalse(low.isSelected)
-        let rankedIDs = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "metadataCandidate_")).allElementsBoundByIndex.map(\.identifier)
-        XCTAssertEqual(rankedIDs, [highID, lowID])
+        let candidate = app.buttons["metadataCandidate_shazam:appleMusic:456"]
+        reveal(candidate)
+        XCTAssertTrue(candidate.isHittable)
+        XCTAssertTrue(candidate.isSelected)
+        XCTAssertTrue(candidate.label.contains("Shazam matched title"))
+        XCTAssertFalse(candidate.label.contains("%"))
         capture("10-auto-match-candidates")
 
         let review = app.buttons["trackReviewButton"]
@@ -3021,7 +2992,7 @@ final class MusTagUITests: XCTestCase {
         expectation(for: NSPredicate(format: "exists == true AND enabled == false"), evaluatedWith: review)
         waitForExpectations(timeout: 15)
         app.navigationBars["Edit tags"].buttons.element(boundBy: 0).tap()
-        XCTAssertTrue(app.staticTexts["Matched title"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Shazam matched title"].waitForExistence(timeout: 5))
         XCTAssertFalse(batchReview.exists)
         XCTAssertTrue(scrapedHeader.exists)
     }
@@ -3421,12 +3392,6 @@ final class MusTagUITests: XCTestCase {
         app.terminate()
         app.launchArguments.append("--ui-testing-with-audio")
         app.launch()
-    }
-
-    private func selectRecognitionService(_ name: String) {
-        let picker = app.segmentedControls["recognitionProviderPicker"]
-        XCTAssertTrue(picker.waitForExistence(timeout: 5))
-        picker.buttons[name].tap()
     }
 
     private func launchWithFolders() {

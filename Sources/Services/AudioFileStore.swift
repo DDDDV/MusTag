@@ -745,6 +745,10 @@ actor AudioFileStore {
         for index in library.documents.indices {
             guard let path = library.documents[index].libraryRelativePath else { throw localImportRequired() }
             library.documents[index].url = try lexicalURL(path)
+            if let message = library.documents[index].error, LegacyRecognitionCleanup.isObsoleteNotice(message) {
+                library.documents[index].error = nil
+                migrated = true
+            }
             guard library.documents[index].lyricsIndexed != true else { continue }
             do {
                 try indexOriginalLyrics(&library.documents[index])

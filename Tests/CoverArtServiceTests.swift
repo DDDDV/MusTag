@@ -246,7 +246,8 @@ final class CoverArtServiceTests: XCTestCase {
                 XCTFail("Expected rejected artwork URL: \(address)")
             } catch {
                 XCTAssertTrue(error is MusTagError)
-                XCTAssertTrue(error.localizedDescription.contains("Shazam"))
+                XCTAssertEqual(error.localizedDescription, L10n.text("The cover image or link is invalid or unsupported.",
+                                                                     "封面图片或链接无效或不受支持。"))
                 XCTAssertFalse(error.localizedDescription.contains("secret"))
             }
         }
@@ -266,14 +267,15 @@ final class CoverArtServiceTests: XCTestCase {
         }
     }
 
-    func testShazamHTTPErrorNamesCorrectProvider() async throws {
+    func testShazamHTTPErrorDescribesCoverFailureAndRetainsStatusCode() async throws {
         CoverArtURLProtocol.handler = { _ in .init(status: 503, data: Data()) }
         let url = try XCTUnwrap(URL(string: "https://is1-ssl.mzstatic.com/image.jpg"))
         do {
             _ = try await service().shazamCover(url: url)
             XCTFail("Server failures must not masquerade as missing covers")
         } catch {
-            XCTAssertTrue(error.localizedDescription.contains("Shazam"))
+            XCTAssertEqual(error.localizedDescription, L10n.text("The cover is unavailable (HTTP 503). Try again later.",
+                                                                 "暂时无法获取封面（HTTP 503），请稍后重试。"))
             XCTAssertTrue(error.localizedDescription.contains("503"))
             XCTAssertFalse(error.localizedDescription.contains("Cover Art Archive"))
         }

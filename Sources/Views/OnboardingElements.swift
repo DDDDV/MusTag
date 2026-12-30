@@ -26,12 +26,12 @@ struct GuideCard {
         switch step {
         case .identify:
             title = L10n.text("Start with one song", "从一首歌开始")
-            detail = L10n.text("Import a song and let MusTag find the title, artist and cover art for free.",
-                               "导入一首歌，MusTag 会免费识别歌名、艺术家和专辑封面。")
+            detail = L10n.text("Import a song to find its title, artist, and album art for free.",
+                               "导入一首歌，免费获取歌名、艺人和专辑封面。")
         case .album:
             title = L10n.text("Fill in album details", "补全专辑信息")
-            detail = L10n.text("Allow Apple Music access to add the album, year and track number. Song recognition works without it.",
-                               "允许访问 Apple Music，自动补全专辑、发行年份和曲序。不开启也能识别歌曲。")
+            detail = L10n.text("Allow music access to look up the album, release date, and track number. You can still identify songs without it.",
+                               "允许访问音乐后，还可获取专辑名称、发行日期和曲序。无需授权也能识别歌曲。")
         case .transfer:
             title = L10n.text("Transfer over Wi-Fi", "通过 Wi-Fi 传歌")
             detail = L10n.text("Allow local network access to find a NAS or receive songs from a computer on the same Wi-Fi.",

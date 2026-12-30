@@ -21,8 +21,8 @@ struct WelcomeView: View {
                             .font(.title2.bold())
                             .accessibilityAddTraits(.isHeader)
                         Text(L10n.text(
-                            "MusTag uses audio fingerprints\nto match titles, artists, and albums.",
-                            "通过音频指纹识别歌曲，\n自动匹配歌名、艺术家和专辑信息。"))
+                            "Use Auto-match to find album art, song titles, artist names, and other metadata.",
+                            "使用“自动匹配”获取专辑封面、歌名、艺人等元数据。"))
                             .font(.subheadline).foregroundStyle(.secondary)
                             .lineSpacing(2).frame(maxWidth: 430)
                     }
@@ -99,8 +99,8 @@ struct FAQView: View {
 
                     answer("waveform", question: L10n.text("How does recognition work?", "如何识别并补全标签？"),
                            text: L10n.text(
-                            "After importing, tap Auto-match for your library, a folder or selected files. ShazamKit identifies songs without an API key or microphone. Available titles, artists, covers and album details are added to drafts for you to review. You can also edit tags manually.",
-                            "导入后，点击“自动匹配”，即可处理全部音乐、当前文件夹或所选文件。默认通过 ShazamKit 识别，无需填写 API Key，也不使用麦克风。可用的歌名、艺术家、封面和专辑信息会填入草稿，等待你预览确认；也可以手动编辑标签。"))
+                            "After importing, tap Auto-match for your library, a folder, or selected files. MusTag identifies songs without using the microphone. You can review the album art, song titles, artist names, and other metadata in your drafts or edit tags manually.",
+                            "导入后，点按“自动匹配”，即可识别全部音乐、当前文件夹或所选文件中的歌曲，无需麦克风。你可以在草稿中核对专辑封面、歌名、艺人等元数据，也可以手动编辑标签。"))
 
                     answer("doc.on.doc", question: L10n.text("What if a match is wrong?", "匹配错了会影响原始文件吗？"),
                            text: L10n.text(

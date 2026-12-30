@@ -2,12 +2,88 @@ import Darwin
 import Foundation
 import Network
 
+enum WiFiTransferHost: Equatable {
+    case address(String)
+    case bonjour
+
+    static func current() -> Self? {
+        #if DEBUG
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("--ui-testing"), arguments.contains("--ui-testing-wifi-ipv6") {
+            return select(from: [("en0", "2001:db8:abcd:1234:5678:90ab:cdef:1234")])
+        }
+        #endif
+        return select(from: interfaceAddresses())
+    }
+
+    private static func interfaceAddresses() -> [(name: String, host: String)] {
+        var interfaces: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&interfaces) == 0 else { return [] }
+        defer { freeifaddrs(interfaces) }
+        var candidates: [(name: String, host: String)] = []
+        var current = interfaces
+        while let item = current {
+            defer { current = item.pointee.ifa_next }
+            let flags = Int32(bitPattern: item.pointee.ifa_flags)
+            guard flags & IFF_UP != 0, flags & IFF_RUNNING != 0, flags & IFF_LOOPBACK == 0,
+                  let address = item.pointee.ifa_addr,
+                  address.pointee.sa_family == AF_INET || address.pointee.sa_family == AF_INET6 else { continue }
+            var buffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            guard getnameinfo(address, socklen_t(address.pointee.sa_len), &buffer, socklen_t(buffer.count),
+                              nil, 0, NI_NUMERICHOST) == 0 else { continue }
+            candidates.append((String(cString: item.pointee.ifa_name), String(cString: buffer)))
+        }
+        return candidates
+    }
+
+    static func select(from candidates: [(name: String, host: String)]) -> Self? {
+        // Prefer Wi-Fi over a secondary adapter, then the shorter IPv4 URL on dual-stack networks.
+        var best: (priority: (Int, Int), host: String)?
+        var fallback: Self?
+        for (name, host) in candidates {
+            guard name.hasPrefix("en") || name.hasPrefix("bridge") else { continue }
+            let addressPriority: Int
+            if let ip = IPv4Address(host) {
+                // Exclude 192.0.0.0/24, including translation addresses on IPv6-only networks.
+                guard ip != .any, ip != .broadcast, !ip.isLoopback, !ip.isMulticast,
+                      !ip.rawValue.starts(with: [192, 0, 0]) else { continue }
+                if ip.isLinkLocal {
+                    fallback = .address(host)
+                    continue
+                }
+                addressPriority = 0
+            } else if let ip = IPv6Address(String(host.prefix { $0 != "%" })) {
+                guard !ip.isAny, !ip.isLoopback, !ip.isMulticast, ip.asIPv4 == nil else { continue }
+                if ip.isLinkLocal {
+                    // A browser on another computer cannot use the phone's interface scope.
+                    if fallback == nil { fallback = .bonjour }
+                    continue
+                }
+                guard !host.contains("%") else { continue }
+                addressPriority = ip.isUniqueLocal ? 1 : 2
+            } else { continue }
+            let interfacePriority = name == "en0" ? 0 : (name.hasPrefix("en") ? 1 : 2)
+            let priority = (interfacePriority, addressPriority)
+            if let best, best.priority <= priority { continue }
+            best = (priority, host)
+        }
+        return best.map { .address($0.host) } ?? fallback
+    }
+}
+
 @MainActor
-final class WiFiImportService: ObservableObject {
+final class WiFiImportService: NSObject, ObservableObject, @MainActor NetServiceDelegate {
     struct Session {
         let address: URL
         let code: String
         let directLink: URL
+
+        init?(host: String, port: UInt16, code: String, token: String) {
+            guard let url = try? ConnectionAddress(host: host).url(scheme: "http", port: Int(port), path: "") else { return nil }
+            self.address = url
+            self.code = code
+            self.directLink = url.appending(queryItems: [URLQueryItem(name: "key", value: token)])
+        }
     }
     @Published private(set) var session: Session?
     @Published private(set) var hasPaired = false
@@ -16,6 +92,14 @@ final class WiFiImportService: ObservableObject {
     @Published var error: String?
     private var server: WiFiImportServer?
     private var generation = UUID()
+    private var registration: NetService?
+    private var pendingBonjour: (port: UInt16, token: String)?
+    private let localHost: () -> WiFiTransferHost?
+    var isRunning: Bool { server != nil }
+
+    init(localHost: @escaping () -> WiFiTransferHost? = WiFiTransferHost.current) {
+        self.localHost = localHost
+    }
 
     func start(port: UInt16) {
         guard server == nil else { return }
@@ -35,13 +119,11 @@ final class WiFiImportService: ObservableObject {
                     guard self.generation == generation else { return }
                     switch event {
                     case .ready(let port, let token):
-                        guard let server = self.server else { return }
-                        var parts = URLComponents()
-                        parts.scheme = "http"; parts.host = Self.localAddress(); parts.port = Int(port)
-                        guard let address = parts.url else { self.stop(); return }
-                        self.session = Session(address: address, code: server.pairingCode,
-                                               directLink: address.appending(queryItems: [URLQueryItem(name: "key", value: token)]))
-                        self.isStarting = false
+                        self.listenerReady(port: port, token: token)
+                    case .registered(let name, let type, let domain):
+                        self.registration?.stop()
+                        self.registration = NetService(domain: domain, type: type, name: name)
+                        self.resolveIfNeeded()
                     case .paired: self.hasPaired = true
                     case .imported: break
                     case .failed(let message): self.error = message; self.stop()
@@ -55,29 +137,49 @@ final class WiFiImportService: ObservableObject {
 
     func stop() {
         generation = UUID()
+        registration?.stop()
+        registration = nil
+        pendingBonjour = nil
         server?.stop(); server = nil
         isStarting = false; session = nil; hasPaired = false
     }
 
-    private static func localAddress() -> String {
-        var interfaces: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&interfaces) == 0 else { return "127.0.0.1" }
-        defer { freeifaddrs(interfaces) }
-        var current = interfaces
-        var fallback = "127.0.0.1"
-        while let item = current {
-            defer { current = item.pointee.ifa_next }
-            guard let address = item.pointee.ifa_addr, address.pointee.sa_family == UInt8(AF_INET) else { continue }
-            let name = String(cString: item.pointee.ifa_name)
-            guard name == "en0" || name.hasPrefix("en") || name.hasPrefix("bridge") else { continue }
-            var buffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-            if getnameinfo(address, socklen_t(address.pointee.sa_len), &buffer, socklen_t(buffer.count), nil, 0, NI_NUMERICHOST) == 0 {
-                let ip = String(cString: buffer)
-                if name == "en0" { return ip }
-                fallback = ip
+    private func listenerReady(port: UInt16, token: String) {
+        guard let server else { return }
+        switch localHost() {
+        case .address(let host):
+            session = Session(host: host, port: port, code: server.pairingCode, token: token)
+        case .bonjour:
+            pendingBonjour = (port, token)
+            resolveIfNeeded()
+            // Registration itself may never arrive if local network access was denied.
+            Task { [weak self, generation] in
+                try? await Task.sleep(for: .seconds(5))
+                guard let self, self.generation == generation, self.pendingBonjour != nil else { return }
+                self.isStarting = false
             }
+            return
+        case nil: break
         }
-        return fallback
+        isStarting = false
+    }
+
+    // Listener readiness and Bonjour registration can arrive in either order.
+    private func resolveIfNeeded() {
+        guard pendingBonjour != nil, let registration else { return }
+        registration.delegate = self
+        registration.resolve(withTimeout: 5)
+    }
+
+    func netServiceDidResolveAddress(_ sender: NetService) {
+        guard sender === registration, let pending = pendingBonjour, let server,
+              sender.port == Int(pending.port), let name = sender.hostName else { return }
+        let host = name.hasSuffix(".") ? String(name.dropLast()) : name
+        guard host.lowercased().hasSuffix(".local") else { return }
+        session = Session(host: host, port: pending.port, code: server.pairingCode, token: pending.token)
+        pendingBonjour = nil
+        isStarting = false
+        sender.stop()
     }
 }
 
@@ -85,6 +187,7 @@ final class WiFiImportService: ObservableObject {
 final class WiFiImportServer: @unchecked Sendable {
     enum Event: Sendable {
         case ready(UInt16, String)
+        case registered(String, String, String)
         case paired
         case imported(URL)
         case failed(String)
@@ -107,6 +210,10 @@ final class WiFiImportServer: @unchecked Sendable {
         listener.service = NWListener.Service(name: "MusTag", type: "_http._tcp")
     }
     func start() {
+        listener.serviceRegistrationUpdateHandler = { [weak self] change in
+            guard let self, !self.stopped, case .add(.service(let name, let type, let domain, _)) = change else { return }
+            self.event(.registered(name, type, domain))
+        }
         listener.stateUpdateHandler = { [weak self] state in
             guard let self, !self.stopped else { return }
             switch state {

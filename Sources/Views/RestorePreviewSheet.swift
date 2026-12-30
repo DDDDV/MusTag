@@ -139,7 +139,7 @@ struct RestorePreviewSheet: View {
                              "八项标签、主封面和歌词均相同。恢复会将其他标签帧、附加图片、填充等底层元数据精确还原到保存前的原始字节。"), blocked: false)
         }
         if preview.state.canRestore, document?.originalShazamAttribution != backup.originalShazamAttribution {
-            comparisonHeading(L10n.text("Shazam recognition record", "Shazam 识别记录"))
+            comparisonHeading(L10n.text("Recognition record", "识别记录"))
             attribution(document?.originalShazamAttribution, label: beforeLabel, id: "restoreCurrentShazam")
             attribution(backup.originalShazamAttribution, label: afterLabel, id: "restoreOriginalShazam")
         }

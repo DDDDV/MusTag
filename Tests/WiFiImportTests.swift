@@ -19,15 +19,102 @@ final class WiFiImportTests: XCTestCase {
         if let root { try? FileManager.default.removeItem(at: root) }
     }
 
+    func testWiFiHostPrefersUsableWiFiAddressesRegardlessOfEnumerationOrder() {
+        let ipv6 = "2001:db8:abcd:1:1234:5678:9abc:def0"
+        var addresses = [("bridge0", "172.16.1.1"), ("en1", "10.0.1.7"), ("en0", "fe80::1%en0"),
+                         ("en0", "192.0.0.2"), ("en0", "169.254.1.3"), ("en0", ipv6)]
+        XCTAssertEqual(WiFiTransferHost.select(from: addresses), .address(ipv6))
+        XCTAssertEqual(WiFiTransferHost.select(from: addresses.reversed()), .address(ipv6))
+        addresses.append(("en0", "fd12:3456::42"))
+        XCTAssertEqual(WiFiTransferHost.select(from: addresses), .address("fd12:3456::42"))
+        addresses.append(("en0", "192.168.1.42"))
+        XCTAssertEqual(WiFiTransferHost.select(from: addresses), .address("192.168.1.42"))
+        XCTAssertEqual(WiFiTransferHost.select(from: addresses.reversed()), .address("192.168.1.42"))
+    }
+
+    func testWiFiHostDoesNotAdvertiseLoopbackOrAPhoneSpecificScope() {
+        XCTAssertNil(WiFiTransferHost.select(from: []))
+        let invalid = ["::1", "::", "ff02::1", "::ffff:192.168.0.1", "127.0.0.1", "0.0.0.0",
+                       "255.255.255.255", "224.0.0.1", "192.0.0.2"]
+        XCTAssertNil(WiFiTransferHost.select(from: invalid.map { ("en0", $0) }))
+        XCTAssertNil(WiFiTransferHost.select(from: [("utun0", "fd01::1"), ("pdp_ip0", "2001:db8::1"),
+                                                    ("awdl0", "fe80::1"), ("lo0", "127.0.0.1")]))
+        XCTAssertEqual(WiFiTransferHost.select(from: [("en0", "fe80::a%en0")]), .bonjour)
+        XCTAssertEqual(WiFiTransferHost.select(from: [("en1", "fd12::7")]), .address("fd12::7"))
+        XCTAssertEqual(WiFiTransferHost.select(from: [("bridge0", "169.254.10.2")]), .address("169.254.10.2"))
+    }
+
+    @MainActor
+    func testIPv6OnlySessionShowsBrowserURLAndRotatesDirectLinkAfterRestart() async throws {
+        let host = "2001:db8:abcd:1:1234:5678:9abc:def0"
+        var network: [(String, String)] = []
+        let service = WiFiImportService { WiFiTransferHost.select(from: network) }
+        defer { service.stop() }
+        service.start(port: 0)
+        try await waitUntil("Listener did not start") { !service.isStarting }
+        XCTAssertTrue(service.isRunning)
+        XCTAssertNil(service.session)
+        service.stop()
+        network = [("en0", "fe80::a%en0"), ("en0", host)]
+        service.start(port: 0)
+        try await waitUntil("IPv6-only network did not publish the pairing URL") { service.session != nil }
+        let first = try XCTUnwrap(service.session)
+        let port = try XCTUnwrap(first.address.port)
+        XCTAssertEqual(first.address.absoluteString, "http://[\(host)]:\(port)")
+        XCTAssertEqual(first.code.count, 6)
+        XCTAssertTrue(first.directLink.absoluteString.hasPrefix(first.address.absoluteString + "?key="))
+        let oldKey = try XCTUnwrap(first.directLink.query)
+        service.stop()
+        XCTAssertNil(service.session)
+        XCTAssertFalse(service.isRunning)
+        network = [("en0", "192.168.1.10")]
+        service.start(port: 0)
+        try await waitUntil("IPv4 listener did not restart") { service.session != nil }
+        let second = try XCTUnwrap(service.session)
+        XCTAssertEqual(second.address.host, "192.168.1.10")
+        XCTAssertNotEqual(second.directLink.query, oldKey)
+    }
+
+    @MainActor
+    func testWiFiLinkLocalUsesRegisteredBonjourHost() async throws {
+        let service = WiFiImportService { .bonjour }
+        service.start(port: 0)
+        defer { service.stop() }
+        try await waitUntil("Bonjour registration did not resolve") { service.session != nil }
+        let links = try XCTUnwrap(service.session)
+        XCTAssertTrue(links.address.host?.hasSuffix(".local") == true)
+        XCTAssertNil(links.address.query)
+        let client = session()
+        defer { client.invalidateAndCancel() }
+        var pair = URLRequest(url: links.address.appendingPathComponent("pair"))
+        pair.httpMethod = "POST"
+        pair.setValue(links.code, forHTTPHeaderField: "X-MusTag-Code")
+        let (key, response) = try await client.data(for: pair)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        XCTAssertTrue(links.directLink.query == "key=" + String(decoding: key, as: UTF8.self))
+        try await waitUntil("Bonjour pairing not reflected in service") { service.hasPaired }
+    }
+
     @MainActor
     func testBrowserPairsFromShortAddressAndUploadsWithoutExposingKeyInAddressBar() async throws {
+        try await checkBrowserTransfer(host: "127.0.0.1")
+    }
+
+    @MainActor
+    func testIPv6BrowserPairsAndUploadsOverLoopback() async throws {
+        try await checkBrowserTransfer(host: "::1")
+    }
+
+    @MainActor
+    private func checkBrowserTransfer(host: String) async throws {
         let running = try await startServer()
         defer { running.server.stop() }
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 960, height: 720), configuration: config)
-        let address = try XCTUnwrap(URL(string: "http://127.0.0.1:\(running.port)"))
-        web.load(URLRequest(url: address))
+        let links = try XCTUnwrap(WiFiImportService.Session(host: host, port: running.port,
+                                                           code: running.server.pairingCode, token: running.token))
+        web.load(URLRequest(url: links.address))
         try await waitUntil("Pairing page did not load") { !web.isLoading && web.url != nil }
         func capturePage(_ name: String) async throws {
             let image = try await web.takeSnapshot(configuration: nil)
@@ -64,6 +151,10 @@ final class WiFiImportTests: XCTestCase {
         XCTAssertEqual(saved.lastPathComponent, "Paired.mp3")
         XCTAssertEqual(try Data(contentsOf: saved), bytes)
         try await capturePage("wifi-browser-upload")
+        let client = session()
+        defer { client.invalidateAndCancel() }
+        let (_, direct) = try await client.data(from: links.directLink)
+        XCTAssertEqual((direct as? HTTPURLResponse)?.statusCode, 200)
     }
 
     func testPairingPageContainsNoCredentialsAndFailuresAreLimitedAcrossConnections() async throws {
@@ -538,6 +629,7 @@ private final class WiFiTestEvents: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         switch event {
+        case .registered: return false
         case .paired: return false
         case .ready(let port, let token): readyValue = (port, token)
         case .imported(let url): importedValues.append(url); return false

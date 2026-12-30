@@ -1,6 +1,6 @@
 Choose a topic for step-by-step help. Export important music to a separate location before deleting files, clearing backups or uninstalling the app.
 <p>Email support at {{support_email}}</p>
-<nav class="topics" aria-label="Topics"><a href="#import">Import</a><a href="#wifi">Wi-Fi</a><a href="#server">NAS</a><a href="#match">Matching and lyrics</a><a href="#save">Saving and undo</a><a href="#pro">Purchases</a></nav>
+<nav class="topics" aria-label="Topics"><a href="#import">Import</a><a href="#wifi">Wi-Fi</a><a href="#server">NAS</a><a href="#match">Matching, covers, and lyrics</a><a href="#save">Saving and undo</a><a href="#pro">Purchases</a></nav>
 <h2 id="import">I cannot find an imported track</h2>
 <ol>
   <li>In Files, check that the audio has downloaded to your device. Check the <a href="/en/faq">supported formats</a>.</li>
@@ -15,10 +15,11 @@ Choose a topic for step-by-step help. Export important music to a separate locat
 </ol>
 <h2 id="server">My NAS or music server is unreachable</h2>
 <p>Check the host, port, protocol, path and read permissions on the same network. Enter the address manually in Connections if discovery fails. Prefer HTTPS. If a certificate fingerprint changes, check with the server administrator first.</p>
-<h2 id="match">Missing matches or lyrics</h2>
-<p>Go online and retry one track. ShazamKit works without a key. If you only see a title and artist, check Look up Apple Music details in Settings → Match write rules, then check music access in system settings. Shazam may also have returned no matching song ID. For AcoustID, check your Application API Key.</p>
-<p>To correct a cover, revert it in the track editor or choose a JPEG or PNG you have the right to use from Files. Further matches keep that selection until you save or revert it. To keep the original image on future matches, turn off Download matched covers in Match write rules.</p>
-<p>Verify the title and artist, then search again. To allow plain text, turn off Synced lyrics only in Settings → Lyrics (LRCLIB). Some recordings have no matching lyrics. You can edit them manually.</p>
+<h2 id="match">Incomplete matches or incorrect album art</h2>
+<p><strong>No match or missing album details.</strong> Go online and retry one track. If only the title and artist appear, turn on “Look up album details” in Settings → Match write rules and allow MusTag to access music in system settings. Some tracks have only basic song details.</p>
+<p><strong>No cover appears.</strong> Check “Download album art” in Settings → Match write rules. Turn it on and match the track again. Some editions have no cover available.</p>
+<p><strong>The cover is wrong.</strong> Revert the cover change in the track editor or choose a JPEG or PNG you have permission to use in Files. Matching keeps your manually selected cover until you save or revert it. To keep the original cover on future matches, turn off “Download album art”.</p>
+<p><strong>Lyrics are incomplete.</strong> Check the title and artist, then search again. To allow plain text, turn off “Synced lyrics only” in Settings → Lyrics (LRCLIB). Some recordings have no matching lyrics. You can edit them manually.</p>
 <h2 id="save">Check a save or undo a change</h2>
 <p>Look in Files → On My iPhone or On My iPad → MusTag. Complete the review and save, then share that local copy from MusTag.</p>
 <p>In Settings → Undo saved changes, review the backup first. Restoration requires Pro, the local file and its backup. Keep the app and its history intact. If another app changed the file, preserve the current version separately first.</p>

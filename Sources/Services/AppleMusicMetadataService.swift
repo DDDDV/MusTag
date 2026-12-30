@@ -73,8 +73,8 @@ enum AppleMusicMetadataService {
         try Task.checkCancellation()
         guard status == .authorized else {
             throw MusTagError.message(L10n.text(
-                "Allow Music access in Settings to complete album, release date, track and disc information. Shazam recognition remains available.",
-                "请在系统设置中允许访问音乐，以补全专辑、发行日期、曲序和碟号。Shazam 识别仍然可用。"))
+                "Allow music access in Settings to look up the album, release date, track number, and disc number. You can still identify songs without it.",
+                "在系统设置中允许访问音乐后，可获取专辑名称、发行日期、曲序和碟号。无需授权也能识别歌曲。"))
         }
 
         do {

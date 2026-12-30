@@ -72,8 +72,8 @@ actor CoverArtService {
             if http.statusCode == 404 { return nil }
             guard http.statusCode == 200 else {
                 throw MusTagError.message(L10n.text(
-                    "\(provider.name) could not provide this cover (HTTP \(http.statusCode)). Try again later.",
-                    "\(provider.name) 暂时无法提供此封面（HTTP \(http.statusCode)），请稍后重试。"))
+                    "The cover is unavailable (HTTP \(http.statusCode)). Try again later.",
+                    "暂时无法获取封面（HTTP \(http.statusCode)），请稍后重试。"))
             }
             guard response.expectedContentLength <= Int64(Self.maximumBytes) else { throw Self.tooLarge() }
             var data = Data()
@@ -98,8 +98,8 @@ actor CoverArtService {
         } catch {
             if Task.isCancelled { throw CancellationError() }
             throw MusTagError.message(L10n.text(
-                "Unable to download the cover from \(provider.name). Check your connection and retry.",
-                "无法从 \(provider.name) 下载封面，请检查网络后重试。"))
+                "Unable to download the cover. Check your connection and retry.",
+                "无法下载封面，请检查网络后重试。"))
         }
     }
 
@@ -176,12 +176,12 @@ actor CoverArtService {
     }
 
     private static func invalidResponse(provider: CoverArtProvider?) -> MusTagError {
-        guard let provider else {
+        guard provider != nil else {
             return .message(L10n.text("Choose a valid JPEG or PNG image up to 40 megapixels.",
                                       "请选择有效的 JPEG 或 PNG 图片，最多 4000 万像素。"))
         }
-        return .message(L10n.text("\(provider.name) returned an invalid or unsupported cover image or URL.",
-                           "\(provider.name) 返回的封面图片或链接无效或不受支持。"))
+        return .message(L10n.text("The cover image or link is invalid or unsupported.",
+                                  "封面图片或链接无效或不受支持。"))
     }
 
     private static func tooLarge() -> MusTagError {
@@ -192,7 +192,6 @@ actor CoverArtService {
 enum CoverArtProvider: Sendable {
     case shazam
 
-    var name: String { "Shazam / Apple Music" }
     var fallbackHost: String { "mzstatic.com" }
 }
 

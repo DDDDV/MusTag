@@ -10,6 +10,16 @@ final class ShazamFlowTests: XCTestCase {
         super.tearDown()
     }
 
+    func testCoverLabelsDistinguishManualSelectionFromMatchesWithoutMergingStoredSources() throws {
+        XCTAssertEqual(DraftArtworkSource.files.label, L10n.text("Manually selected cover", "手动选择的封面"))
+        let sources: [DraftArtworkSource] = [.shazam, .appleMusic]
+        for source in sources {
+            XCTAssertEqual(source.label, L10n.text("Matched cover", "匹配的封面"))
+        }
+        let data = try JSONEncoder().encode(sources)
+        XCTAssertEqual(try JSONDecoder().decode([String].self, from: data), ["shazam", "appleMusic"])
+    }
+
     @MainActor
     func testShazamBatchRunsThreeFilesAndReplenishesInCompletionOrder() async throws {
         let gate = ShazamBatchGate()
@@ -315,7 +325,7 @@ final class ShazamFlowTests: XCTestCase {
     }
 
     @MainActor
-    func testAllCompleteAfterRestartReportsSkippedWithoutRecognitionOrAPIKeyAndAllowsSingleOrAllScope() async throws {
+    func testAllCompleteAfterRestartSkipsRecognitionUnlessMatchingOneTrackOrAllTracks() async throws {
         let gate = ShazamBatchGate()
         let missingGenre = AudioTags(title: "Original title", artist: "Original artist", album: "Original album",
                                      albumArtist: "Original album artist", year: "2001", trackNumber: "3",
@@ -330,14 +340,9 @@ final class ShazamFlowTests: XCTestCase {
         context.model.save([documents[0].id])
         try await waitUntilIdle(context.model)
 
-        var shazamCalls = 0
-        let recognition = MusicRecognitionService(session: context.session, fingerprintProvider: { _ in
-            XCTFail("A complete track under missing-only scope must not be fingerprinted")
-            throw URLError(.unsupportedURL)
-        }, shazamProvider: { url in
-            shazamCalls += 1
-            return [ShazamRecognitionResult(id: url.lastPathComponent, title: "Re-matched", artist: "Artist", genres: ["Pop"])]
-        })
+        let retry = ShazamBatchGate()
+        defer { retry.cancelAll() }
+        let recognition = MusicRecognitionService(shazamProvider: { try await retry.match($0) })
         let reopened = AppModel(pro: .unlockedForTests, fileStore: context.store, recognition: recognition, preferences: context.preferences)
         await reopened.load()
         let saved = try XCTUnwrap(reopened.document(documents[0].id))
@@ -350,34 +355,31 @@ final class ShazamFlowTests: XCTestCase {
         XCTAssertTrue(draft.hasChanges)
         XCTAssertEqual(reopened.scrapeScope, .missingOnly)
 
-        for (provider, key) in [(RecognitionProvider.shazamKit, ""), (.acoustID, "test-key"), (.acoustID, "")] {
-            reopened.recognitionProvider = provider
-            reopened.apiKey = key
-            reopened.notice = nil
-            reopened.identify(ids, automaticallyApply: true, respectScrapeScope: true)
-            XCTAssertNil(reopened.operation)
-            XCTAssertEqual(reopened.selectedTab, .home)
-            XCTAssertEqual(reopened.totalCount, 0)
-            XCTAssertEqual(reopened.completedCount, 0)
-            XCTAssertEqual(shazamCalls, 0)
-            let notice = try XCTUnwrap(reopened.notice)
-            XCTAssertTrue(notice.contains(L10n.text("Skipped (complete tags): 2", "已跳过（标签已完整）：2")))
-            XCTAssertTrue(notice.contains(L10n.text("Settings", "设置")))
-        }
+        reopened.identify(ids, automaticallyApply: true, respectScrapeScope: true)
+        XCTAssertNil(reopened.operation)
+        XCTAssertEqual(reopened.selectedTab, .home)
+        XCTAssertEqual(reopened.totalCount, 0)
+        XCTAssertEqual(reopened.completedCount, 0)
+        XCTAssertTrue(retry.started.isEmpty)
+        let notice = try XCTUnwrap(reopened.notice)
+        XCTAssertTrue(notice.contains(L10n.text("Skipped (complete tags): 2", "已跳过（标签已完整）：2")))
+        XCTAssertTrue(notice.contains(L10n.text("Settings", "设置")))
 
         // Single-track detail matching always bypasses scrapeScope even under .missingOnly.
-        reopened.recognitionProvider = .shazamKit
         reopened.identify([saved.id], automaticallyApply: true)
+        try await waitForBatch { retry.isPending(saved.fileName) }
+        retry.succeed(saved.fileName, title: "Re-matched", genres: ["Pop"])
         try await waitUntilIdle(reopened)
-        XCTAssertEqual(shazamCalls, 1)
+        XCTAssertEqual(retry.started, [saved.fileName])
         XCTAssertEqual(reopened.document(saved.id)?.draft.title, "Re-matched")
 
-        // Under .all, missing AcoustID key routes to Settings because complete tracks are not skipped.
         reopened.scrapeScope = .all
-        reopened.recognitionProvider = .acoustID
-        reopened.apiKey = ""
         reopened.identify(ids, automaticallyApply: true, respectScrapeScope: true)
-        XCTAssertEqual(reopened.selectedTab, .settings)
+        try await waitForBatch { retry.activeCount == 2 }
+        for document in documents { retry.succeed(document.fileName) }
+        try await waitUntilIdle(reopened)
+        XCTAssertEqual(reopened.selectedTab, .home)
+        XCTAssertEqual(reopened.matchBatch?.matched, 2)
     }
 
     @MainActor
@@ -462,12 +464,10 @@ final class ShazamFlowTests: XCTestCase {
     }
 
     @MainActor
-    func testDefaultShazamNeedsNoKeyAndKeepsFieldsMissingFromRecognition() async throws {
+    func testShazamKeepsFieldsMissingFromRecognition() async throws {
         let match = ShazamRecognitionResult(id: "101", title: "Recognized title", artist: "")
         let context = try await context(matches: [match])
         defer { context.cleanUp() }
-        XCTAssertEqual(context.model.recognitionProvider, .shazamKit)
-        XCTAssertFalse(context.model.hasAPIKey)
 
         context.model.identify([context.document.id], automaticallyApply: true)
         try await waitUntilIdle(context.model)
@@ -483,8 +483,6 @@ final class ShazamFlowTests: XCTestCase {
         XCTAssertEqual(document.draft.genre, context.document.original.genre)
         XCTAssertEqual(document.draftArtwork, context.document.originalArtwork)
         let candidate = try XCTUnwrap(context.model.candidates[document.id]?.first)
-        XCTAssertTrue(candidate.source == .shazamKit)
-        XCTAssertNil(candidate.score, "Shazam results must not fabricate an AcoustID similarity score")
         XCTAssertEqual(context.model.appliedCandidates[document.id]?.id, candidate.id)
         XCTAssertEqual(context.model.selectedTab, .home)
         try await assertOriginalUntouched(context)
@@ -607,7 +605,7 @@ final class ShazamFlowTests: XCTestCase {
         let match = ShazamRecognitionResult(id: "102", title: "Identified song", artist: "Matched artist",
                                            genres: ["Pop"], isrc: "USAAA2600001", artworkURL: artworkURL,
                                            appleMusicURL: appleMusicURL)
-        let context = try await context(matches: [match], provider: .shazamKit)
+        let context = try await context(matches: [match])
         defer { context.cleanUp() }
         let downloaded = try artwork(color: .blue)
         let expectedURL = artworkURL
@@ -628,7 +626,6 @@ final class ShazamFlowTests: XCTestCase {
         let candidate = try XCTUnwrap(context.model.candidates[document.id]?.first)
         XCTAssertEqual(candidate.appleMusicURL, appleMusicURL)
         XCTAssertEqual(candidate.isrc, match.isrc)
-        XCTAssertNil(candidate.score)
         let attribution = ShazamAttribution(title: match.title, artist: match.artist,
                                            appleMusicURL: appleMusicURL, metadata: match)
         XCTAssertEqual(document.draftShazamAttribution, attribution)
@@ -720,7 +717,6 @@ final class ShazamFlowTests: XCTestCase {
         XCTAssertEqual(context.model.document(context.document.id)?.draft.title, "Second song")
         XCTAssertEqual(context.model.document(context.document.id)?.isScraped, true)
         XCTAssertEqual(context.model.appliedCandidates[context.document.id]?.id, chosen.id)
-        XCTAssertNil(chosen.score)
         try await assertOriginalUntouched(context)
     }
 
@@ -822,19 +818,28 @@ final class ShazamFlowTests: XCTestCase {
     }
 
     @MainActor
-    func testProviderChoicePersistsAndExplicitChoiceOverridesSavedPreference() async throws {
+    func testUpgradeKeepsOldDraftAndMatchStatusWithoutAttributingItToShazam() async throws {
         let context = try await context(matches: [])
         defer { context.cleanUp() }
-        XCTAssertEqual(context.model.recognitionProvider, .shazamKit)
-        context.model.recognitionProvider = .acoustID
-        let restored = AppModel(fileStore: context.store, preferences: context.preferences)
-        XCTAssertEqual(restored.recognitionProvider, .acoustID)
-        let explicit = AppModel(fileStore: context.store, recognitionProvider: .shazamKit,
-                                preferences: context.preferences)
-        XCTAssertEqual(explicit.recognitionProvider, .shazamKit)
-        context.preferences.set("unknown-future-provider", forKey: "recognitionProvider")
-        let recovered = AppModel(fileStore: context.store, preferences: context.preferences)
-        XCTAssertEqual(recovered.recognitionProvider, .shazamKit)
+        var old = context.document
+        old.draft.title = "Previously matched song"
+        old.draftScrapeStatus = .matched
+        old.error = "AcoustID rejected the request (HTTP 400). Check the request parameters and try again."
+        try await context.store.persistDocuments([old])
+        let reopened = AppModel(fileStore: context.store, preferences: context.preferences)
+        await reopened.load()
+        let restored = try XCTUnwrap(reopened.document(old.id))
+        XCTAssertNil(restored.error)
+        XCTAssertEqual(restored.draft, old.draft)
+        XCTAssertTrue(restored.isScraped)
+        XCTAssertNil(restored.draftShazamAttribution)
+        let persisted = try await context.store.loadLibrary()
+        XCTAssertNil(persisted.documents.first?.error)
+        old.error = "Cannot write file"
+        try await context.store.persistDocuments([old])
+        let untouched = try await context.store.loadLibrary()
+        XCTAssertEqual(untouched.documents.first?.error, old.error)
+        try await assertOriginalUntouched(context)
     }
 
     @MainActor
@@ -1320,7 +1325,7 @@ final class ShazamFlowTests: XCTestCase {
         defer { context.cleanUp() }
         let model = context.model
         let id = context.document.id
-        let match = MetadataCandidate(id: "fingerprint", tags: AudioTags(title: "Matched", album: " \n"), detail: "")
+        let match = MetadataCandidate(id: "shazam:basic", tags: AudioTags(title: "Matched", album: " \n"), detail: "")
         var previous = context.document.original
         previous.year = "Previous match"
         previous.album = "Edited album"
@@ -1358,7 +1363,7 @@ final class ShazamFlowTests: XCTestCase {
     }
 
     @MainActor
-    private func context(matches: [ShazamRecognitionResult], provider: RecognitionProvider? = nil,
+    private func context(matches: [ShazamRecognitionResult],
                          shazamProvider: MusicRecognitionService.ShazamProvider? = nil,
                          appleMusicProvider: @escaping @Sendable (String) async throws -> AppleMusicSongMetadata? = { _ in nil },
                          originalAttribution: ShazamAttribution? = nil,
@@ -1384,10 +1389,7 @@ final class ShazamFlowTests: XCTestCase {
         configuration.protocolClasses = [ShazamFlowURLProtocol.self]
         let session = URLSession(configuration: configuration)
         let recognize: MusicRecognitionService.ShazamProvider = shazamProvider ?? { _ in matches }
-        let recognition = MusicRecognitionService(session: session, minimumAcoustIDInterval: 0, fingerprintProvider: { _ in
-                XCTFail("Selecting Shazam must not run AcoustID fingerprinting")
-                throw URLError(.unsupportedURL)
-            }, shazamProvider: recognize, appleMusicProvider: appleMusicProvider)
+        let recognition = MusicRecognitionService(shazamProvider: recognize, appleMusicProvider: appleMusicProvider)
         ShazamFlowURLProtocol.handler = { request in
             XCTFail("Unexpected network request: \(request.url?.host ?? "nil")")
             throw URLError(.unsupportedURL)
@@ -1395,8 +1397,7 @@ final class ShazamFlowTests: XCTestCase {
         let suiteName = "MusTag.ShazamFlowTests.\(UUID().uuidString)"
         let preferences = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         let model = AppModel(pro: .unlockedForTests, fileStore: store, recognition: recognition, coverArt: CoverArtService(session: session),
-                             recognitionProvider: provider, preferences: preferences)
-        model.apiKey = ""
+                             preferences: preferences)
         await model.load()
         return Context(root: root, source: source, originalBytes: try Data(contentsOf: source), document: document,
                        store: store, session: session, preferences: preferences, suiteName: suiteName, model: model)

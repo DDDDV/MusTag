@@ -148,11 +148,6 @@ struct SettingsView: View {
     @State private var paywall: LifetimeOffer?
     @State private var openingPro = false
     @State private var showProProgress = false
-    @State private var key = ""
-    @State private var hasLoadedKey = false
-    @State private var keyError: String?
-    @FocusState private var keyIsFocused: Bool
-
     var body: some View {
         NavigationStack(path: $model.settingsNavigationPath) {
             List {
@@ -166,36 +161,24 @@ struct SettingsView: View {
                 if pro.isEnabled { Section { proButton } }
                 #endif
                 Section {
-                    Picker(L10n.text("Recognition service", "识别服务"), selection: $model.recognitionProvider) {
-                        ForEach(RecognitionProvider.allCases) { provider in
-                            Text(provider.title).tag(provider)
+                    LabeledContent {
+                        Text(L10n.text("No microphone needed", "无需麦克风"))
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    } label: {
+                        HStack(spacing: 12) {
+                            ConnectionArtwork(.recognition, height: 42)
+                            Text("ShazamKit").font(.headline)
                         }
                     }
-                    .pickerStyle(.segmented)
-                    .accessibilityIdentifier("recognitionProviderPicker")
-                    .disabled(model.isWorking)
-                    if model.recognitionProvider == .shazamKit {
-                        LabeledContent {
-                            Text(L10n.text("No API key needed", "无需 API Key"))
-                                .font(.subheadline).foregroundStyle(.secondary)
-                        } label: {
-                            HStack(spacing: 12) {
-                                ConnectionArtwork(.recognition, height: 42)
-                                Text("ShazamKit").font(.headline)
-                            }
-                        }
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("ShazamKit")
-                        .accessibilityValue(L10n.text("No API key needed", "无需 API Key"))
-                        .accessibilityIdentifier("recognitionStatus")
-                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("ShazamKit")
+                    .accessibilityValue(L10n.text("No microphone needed", "无需麦克风"))
+                    .accessibilityIdentifier("recognitionStatus")
                 } header: {
                     Text(L10n.text("Music recognition", "歌曲识别")).groupedPageHeading()
                 } footer: {
-                    if model.recognitionProvider == .shazamKit {
-                        Text(L10n.text("ShazamKit sends Apple an audio signature, without uploading the recording or using the microphone. Music access is optional. Choose whether to look up Apple Music details or download covers in Match write rules.",
-                                       "ShazamKit 向 Apple 发送音频签名，无需麦克风，也不上传原音频。音乐访问权限可选。在“匹配写入规则”中可分别设置 Apple Music 补全和封面下载。"))
-                    }
+                    Text(L10n.text("ShazamKit sends an audio signature to Apple. Your audio stays on your device. Music access is optional. Manage album lookup and cover downloads in Match write rules.",
+                                   "ShazamKit 向 Apple 发送音频签名，原音频留在设备上。音乐访问权限可选。你可以在“匹配写入规则”中分别设置专辑信息查询和封面下载。"))
                 }
 
                 Section {
@@ -224,45 +207,6 @@ struct SettingsView: View {
                     .accessibilityIdentifier("renameOnSaveButton")
                 }
 
-                if model.recognitionProvider == .acoustID {
-                    Section {
-                        SecureField(L10n.text("Application API key", "Application API Key"), text: $key)
-                            .textContentType(.password)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .focused($keyIsFocused)
-                            .accessibilityIdentifier("apiKeyField")
-                        if key != model.apiKey {
-                            Button(L10n.text("Save key", "保存 Key")) {
-                                do {
-                                    try model.saveAPIKey(key)
-                                    key = model.apiKey
-                                    keyError = nil
-                                    keyIsFocused = false
-                                }
-                                catch { keyError = error.localizedDescription }
-                            }
-                            .accessibilityIdentifier("saveKeyButton")
-                        }
-                        if let keyError {
-                            Text(keyError).font(.footnote).foregroundStyle(.red)
-                        }
-                        LabeledContent(L10n.text("Fingerprint recognition", "指纹识别")) {
-                            Text(model.hasAPIKey ? L10n.text("Configured", "已配置") : L10n.text("Key required", "需要配置 Key"))
-                                .foregroundStyle(.secondary)
-                        }
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(L10n.text("Fingerprint recognition", "指纹识别"))
-                        .accessibilityValue(model.hasAPIKey ? L10n.text("Configured", "已配置") : L10n.text("Key required", "需要配置 Key"))
-                        .accessibilityIdentifier("recognitionStatus")
-                        Link(L10n.text("Get an AcoustID application key", "获取 AcoustID 应用 Key"), destination: URL(string: "https://acoustid.org/new-application")!)
-                    } header: {
-                        ConnectionSectionTitle("AcoustID")
-                    } footer: {
-                        Text(L10n.text("Use an application key, not a user key. Recognition sends only the audio fingerprint and duration, and fills the available title and artist. Your key is stored securely on this device. ShazamKit and manual editing work without a key.", "请填写应用 Key，而非用户 Key。识别仅发送音频指纹和时长，填入可用的歌名与艺术家；Key 安全保存在此设备。未配置时仍可使用 ShazamKit 和手动编辑。"))
-                    }
-                }
-
                 Section {
                     NavigationLink(value: SettingsDestination.backups) {
                         SettingsRow(icon: .undo, title: L10n.text("Undo saved changes", "撤销已保存的修改"),
@@ -288,7 +232,7 @@ struct SettingsView: View {
                     }
                     .accessibilityIdentifier("licensesButton")
                 } footer: {
-                    Text(L10n.text("Personal preview · \(AudioFormats.summary)", "个人预览版 · \(AudioFormats.summary)"))
+                    Text(AudioFormats.summary)
                 }
 
                 Section {
@@ -300,28 +244,15 @@ struct SettingsView: View {
             }
             .listStyle(.insetGrouped)
             .listSectionSpacing(20)
-            .scrollDismissesKeyboard(.interactively)
             .navigationTitle(L10n.text("Settings", "设置"))
             .navigationBarTitleDisplayMode(.large)
+            #if DEBUG
             .toolbar {
-                #if DEBUG
                 if typeSize.isAccessibilitySize {
                     ToolbarItem(placement: .topBarTrailing) { debugProMenu }
                 }
-                #endif
-                if keyIsFocused {
-                    ToolbarItemGroup(placement: .keyboard) {
-                        Spacer()
-                        Button(L10n.text("Done", "完成")) { keyIsFocused = false }
-                            .accessibilityIdentifier("dismissKeyboardButton")
-                    }
-                }
             }
-            .onAppear {
-                guard !hasLoadedKey else { return }
-                key = model.apiKey
-                hasLoadedKey = true
-            }
+            #endif
             .task(id: pro.canShowPaywall && scenePhase == .active) {
                 if scenePhase == .active { pro.preparePaywall() }
                 else { pro.discardPreparedPaywall() }
@@ -507,7 +438,7 @@ private struct LyricsSettingsView: View {
                 Text("LRCLIB")
             } footer: {
                 Text(L10n.text(
-                    "LRCLIB is free and requires no API key. MusTag sends only the track's title, artist, album and duration—never your audio. When \"Synced lyrics only\" is off, plain lyrics are used if no synced LRC version is available. Tracks marked as instrumental are skipped.\n\nYou can also fetch lyrics independently from the library bar, multi-select bar, or track details without running ShazamKit or AcoustID.",
+                    "LRCLIB is free and requires no API key. MusTag sends only the track's title, artist, album and duration—never your audio. When \"Synced lyrics only\" is off, plain lyrics are used if no synced LRC version is available. Tracks marked as instrumental are skipped.\n\nYou can also fetch lyrics independently from the library bar, multi-select bar, or track details without running song recognition.",
                     "LRCLIB 免费且无需 API Key。MusTag 仅发送歌名、艺术家、专辑与时长，绝不上传音频。关闭「仅获取同步歌词」时，无同步版本会自动回退到纯文本歌词；纯音乐曲目将自动跳过。\n\n你也可以随时在首页、文件夹、多选底栏或单曲详情页独立触发「仅刮削歌词」，无需重新识别音频。"
                 ))
             }
@@ -731,17 +662,17 @@ private struct MatchingRulesView: View {
                 }
             }
             Section {
-                Toggle(L10n.text("Look up Apple Music details", "查询 Apple Music 发行信息"),
+                Toggle(L10n.text("Look up album details", "查询专辑信息"),
                        isOn: $model.metadataApplicationPolicy.lookUpAppleMusic)
                     .accessibilityIdentifier("lookUpAppleMusic")
-                Toggle(L10n.text("Download matched covers", "下载匹配封面"),
+                Toggle(L10n.text("Download album art", "下载专辑封面"),
                        isOn: $model.metadataApplicationPolicy.downloadMatchedCovers)
                     .accessibilityIdentifier("downloadMatchedCovers")
             } header: {
-                Text(L10n.text("Shazam matches", "Shazam 匹配"))
+                Text(L10n.text("Match options", "匹配选项"))
             } footer: {
-                Text(L10n.text("With music access, MusTag can look up the album, release date, track and disc by song ID. Covers can come from Apple Music or Shazam. Turn off both to use just the Shazam tags. Existing drafts stay as they are.",
-                               "允许访问音乐后，可按歌曲标识查询专辑、日期、曲序和碟号。封面来自 Apple Music 或 Shazam。两项均关闭时只采用 Shazam 的基础标签，不影响现有草稿。"))
+                Text(L10n.text("Music access lets MusTag look up the album, release date, track number, and disc number. With both options off, MusTag matches only basic tags like song titles and artist names. Existing drafts stay unchanged.",
+                               "允许访问音乐后，可获取专辑名称、发行日期、曲序和碟号。两项都关闭时，只匹配歌名、艺人等基础标签。已有草稿不受影响。"))
             }
         }
         .disabled(model.isWorking)
@@ -757,7 +688,6 @@ private struct LicenseView: View {
                 NavigationLink("TagLib · MPL 1.1", value: SettingsDestination.license("TagLib-MPL-1.1"))
                     .accessibilityIdentifier("taglibLicenseButton")
                 NavigationLink("TagLib · LGPL", value: SettingsDestination.license("TagLib-LGPL"))
-                NavigationLink("Chromaprint · LGPL 2.1", value: SettingsDestination.license("Chromaprint"))
                 NavigationLink("utf8cpp · Boost Software License", value: SettingsDestination.license("utf8cpp"))
                 ForEach(["Ogg", "Vorbis", "Opus", "OpusFile", "WavPack", "MonkeysAudio"], id: \.self) { name in
                     NavigationLink("\(name == "MonkeysAudio" ? "Monkey’s Audio" : name) · \(name == "Opus" ? "BSD-3-Clause / BSD-2-Clause" : "BSD-3-Clause")", value: SettingsDestination.license(name))
@@ -767,7 +697,6 @@ private struct LicenseView: View {
             }
             Section {
                 Link("ShazamKit", destination: URL(string: "https://developer.apple.com/shazamkit/")!)
-                Link("AcoustID", destination: URL(string: "https://acoustid.org/")!)
                 Link("MusicKit", destination: URL(string: "https://developer.apple.com/musickit/")!)
                 Link("LRCLIB", destination: URL(string: "https://lrclib.net/")!)
             } header: { Text(L10n.text("Metadata services", "元数据服务")) }

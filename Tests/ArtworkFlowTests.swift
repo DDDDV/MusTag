@@ -178,15 +178,14 @@ final class ArtworkFlowTests: XCTestCase {
     }
 
     @MainActor
-    func testUnchangedAcoustIDMatchSurvivesDiscardAndRestartWithoutWritingAudio() async throws {
+    func testUnchangedMatchSurvivesDiscardAndRestartWithoutWritingAudio() async throws {
         let context = try await context(originalCover: artwork(color: .red))
         defer { context.cleanUp() }
         let store = AudioFileStore(codec: NativeMetadataCodec(), storageDirectory: context.root.appendingPathComponent("State"))
         try await store.persistLibrary(AudioLibrary(documents: [context.document], folders: []))
         await context.model.load()
         let id = context.document.id
-        let match = MetadataCandidate(id: releaseA, tags: context.document.original,
-                                      score: 0.98, detail: "AcoustID", source: .acoustID)
+        let match = MetadataCandidate(id: releaseA, tags: context.document.original, detail: "Shazam")
 
         context.model.useCandidate(match, for: id)
         try await waitUntilIdle(context.model)
@@ -220,7 +219,7 @@ final class ArtworkFlowTests: XCTestCase {
         MetadataCandidate(id: id,
             tags: AudioTags(title: id == releaseA ? "Selected A" : "Selected B",
                             artist: "Matched artist", album: id == releaseA ? "Album A" : "Album B"),
-            detail: "Apple Music", source: .shazamKit,
+            detail: "Apple Music",
             artworkURL: URL(string: "https://is1-ssl.mzstatic.com/\(id).png"))
     }
 
@@ -247,9 +246,7 @@ final class ArtworkFlowTests: XCTestCase {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [ArtworkFlowURLProtocol.self]
         let session = URLSession(configuration: configuration)
-        let recognition = MusicRecognitionService(session: session, minimumAcoustIDInterval: 0)
-        let model = AppModel(fileStore: store, recognition: recognition, coverArt: CoverArtService(session: session),
-                             recognitionProvider: .acoustID)
+        let model = AppModel(fileStore: store, coverArt: CoverArtService(session: session))
         try await store.persistLibrary(AudioLibrary(documents: [document], folders: []))
         await model.load()
         return Context(root: root, source: source, originalBytes: try Data(contentsOf: source), document: document,
@@ -297,75 +294,70 @@ final class ArtworkFlowTests: XCTestCase {
 }
 
 final class BatchMatchingFlowTests: XCTestCase {
-    override func tearDown() {
-        ArtworkFlowURLProtocol.handler = nil
-        super.tearDown()
-    }
-
     @MainActor
-    func testBatchAppliesNinetyPercentToDraftAndLeavesLowNoMatchAndUnselectedFilesAlone() async throws {
+    func testBatchAppliesUniqueMatchAndPreservesAmbiguousUnmatchedAndUnselectedDrafts() async throws {
         let context = try await context([
-            Fixture(name: "boundary", score: 0.9),
-            Fixture(name: "low", score: 0.8999),
-            Fixture(name: "missing", score: nil),
+            Fixture(name: "unique"),
+            Fixture(name: "multiple", recordingCount: 2),
+            Fixture(name: "missing", recordingCount: 0),
             Fixture(name: "unselected")
         ])
         defer { context.cleanUp() }
-        let boundary = try context.document("boundary")
-        let low = try context.document("low")
+        let unique = try context.document("unique")
+        let multiple = try context.document("multiple")
         let missing = try context.document("missing")
         let unselected = try context.document("unselected")
-        var previousDraft = low.draft
+        var previousDraft = multiple.draft
         previousDraft.title = "My unsaved edit"
-        context.model.updateDraft(previousDraft, for: low.id)
+        context.model.updateDraft(previousDraft, for: multiple.id)
 
-        context.model.identify([boundary.id, low.id, missing.id], automaticallyApply: true, respectScrapeScope: true)
+        context.model.identify([unique.id, multiple.id, missing.id], automaticallyApply: true, respectScrapeScope: true)
         try await waitUntilIdle(context.model)
 
-        let matched = try XCTUnwrap(context.model.document(boundary.id))
-        XCTAssertEqual(matched.draft.title, "Matched boundary")
-        XCTAssertEqual(matched.draft.album, boundary.original.album)
-        XCTAssertEqual(matched.draft.genre, boundary.original.genre, "Empty provider fields keep the previous value")
-        XCTAssertEqual(matched.draftArtwork, boundary.originalArtwork)
-        XCTAssertEqual(matched.original, boundary.original)
+        let matched = try XCTUnwrap(context.model.document(unique.id))
+        XCTAssertEqual(matched.draft.title, "Matched unique")
+        XCTAssertEqual(matched.draft.album, unique.original.album)
+        XCTAssertEqual(matched.draft.genre, unique.original.genre, "Empty provider fields keep the previous value")
+        XCTAssertEqual(matched.draftArtwork, unique.originalArtwork)
+        XCTAssertEqual(matched.original, unique.original)
         XCTAssertTrue(matched.isScraped)
-        XCTAssertNotNil(context.model.appliedCandidates[boundary.id])
-        XCTAssertEqual(context.model.document(low.id)?.draft, previousDraft)
-        XCTAssertNotNil(context.model.document(low.id)?.error)
+        XCTAssertNotNil(context.model.appliedCandidates[unique.id])
+        XCTAssertEqual(context.model.document(multiple.id)?.draft, previousDraft)
+        XCTAssertNotNil(context.model.document(multiple.id)?.error)
         XCTAssertEqual(context.model.document(missing.id)?.draft, missing.draft)
         XCTAssertNotNil(context.model.document(missing.id)?.error)
         XCTAssertEqual(context.model.document(unselected.id)?.draft, unselected.draft)
         XCTAssertNil(context.model.candidates[unselected.id])
-        XCTAssertNil(context.model.appliedCandidates[low.id])
-        XCTAssertEqual(context.model.document(low.id)?.effectiveScrapeStatus, .pending)
+        XCTAssertNil(context.model.appliedCandidates[multiple.id])
+        XCTAssertEqual(context.model.document(multiple.id)?.effectiveScrapeStatus, .pending)
         XCTAssertEqual(context.model.document(missing.id)?.effectiveScrapeStatus, .failed)
         XCTAssertEqual(context.model.document(unselected.id)?.effectiveScrapeStatus, .pending)
         XCTAssertEqual(context.model.completedCount, 3)
         XCTAssertNil(context.model.notice)
         let batch = try XCTUnwrap(context.model.matchBatch)
         XCTAssertEqual(batch.matched, 1)
-        XCTAssertEqual(batch.issues[.chooseVersion], [low.id])
+        XCTAssertEqual(batch.issues[.chooseVersion], [multiple.id])
         XCTAssertEqual(batch.issues[.noMatch], [missing.id])
-        XCTAssertEqual(batch.changedIDs, [boundary.id], "Unrelated manual drafts must stay out of the batch preview")
+        XCTAssertEqual(batch.changedIDs, [unique.id], "Unrelated manual drafts must stay out of the batch preview")
         let persisted = try await context.store.loadLibrary()
-        XCTAssertEqual(persisted.documents.first { $0.id == boundary.id }?.draft, matched.draft)
+        XCTAssertEqual(persisted.documents.first { $0.id == unique.id }?.draft, matched.draft)
         let reopened = AppModel(fileStore: context.store)
         await reopened.load()
-        XCTAssertEqual(reopened.document(boundary.id)?.isScraped, true,
-                       "AcoustID matches must stay grouped after restart without a Shazam attribution")
-        XCTAssertEqual(reopened.document(low.id)?.isScraped, false)
+        XCTAssertEqual(reopened.document(unique.id)?.isScraped, true)
+        XCTAssertEqual(reopened.document(unique.id)?.draftShazamAttribution?.title, matched.draft.title)
+        XCTAssertEqual(reopened.document(multiple.id)?.isScraped, false)
         XCTAssertEqual(reopened.document(missing.id)?.effectiveScrapeStatus, .failed)
-        let chosen = try XCTUnwrap(context.model.candidates[low.id]?.first)
-        context.model.useCandidate(chosen, for: low.id)
+        let chosen = try XCTUnwrap(context.model.candidates[multiple.id]?.first)
+        context.model.useCandidate(chosen, for: multiple.id)
         try await waitUntilIdle(context.model)
         XCTAssertEqual(batch.pending, 1)
         XCTAssertEqual(batch.matched, 2)
-        XCTAssertEqual(batch.changedIDs, [boundary.id, low.id])
+        XCTAssertEqual(batch.changedIDs, [unique.id, multiple.id])
         try await assertSourcesUnchanged(context)
     }
 
     @MainActor
-    func testTiedRecordingsKeepExistingDraft() async throws {
+    func testMultipleRecordingsKeepExistingDraft() async throws {
         let context = try await context([Fixture(name: "ambiguous", recordingCount: 2)])
         defer { context.cleanUp() }
         let document = try context.document("ambiguous")
@@ -412,11 +404,12 @@ final class BatchMatchingFlowTests: XCTestCase {
 
     @MainActor
     func testCancellingLaterFileRetainsCompletedDraftAndPersistsIt() async throws {
-        let stalled = expectation(description: "Second file reached lookup")
+        let stalled = expectation(description: "Both unfinished requests reached lookup")
+        stalled.expectedFulfillmentCount = 2
         let context = try await context([
             Fixture(name: "completed"),
             Fixture(name: "cancelled", stallsLookup: true),
-            Fixture(name: "pending")
+            Fixture(name: "pending", stallsLookup: true)
         ], onStalledLookup: { stalled.fulfill() })
         defer { context.cleanUp() }
         let completed = try context.document("completed")
@@ -425,6 +418,11 @@ final class BatchMatchingFlowTests: XCTestCase {
 
         context.model.identify(Set(context.model.documents.map(\.id)), automaticallyApply: true)
         await fulfillment(of: [stalled], timeout: 5)
+        let deadline = Date().addingTimeInterval(5)
+        while context.model.completedCount == 0, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(context.model.completedCount, 1)
         context.model.cancelOperation()
         try await waitUntilIdle(context.model)
 
@@ -469,9 +467,8 @@ final class BatchMatchingFlowTests: XCTestCase {
         try await assertSourcesUnchanged(context)
     }
 
-    private struct Fixture {
+    private struct Fixture: Sendable {
         let name: String
-        var score: Double? = 0.96
         var originalAlbum = "Original album"
         var recordingCount = 1
         var lookupFails = false
@@ -479,7 +476,7 @@ final class BatchMatchingFlowTests: XCTestCase {
     }
 
     @MainActor
-    private func context(_ fixtures: [Fixture], onStalledLookup: (() -> Void)? = nil) async throws -> Context {
+    private func context(_ fixtures: [Fixture], onStalledLookup: (@Sendable () -> Void)? = nil) async throws -> Context {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let sample = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "sample", withExtension: "m4a", subdirectory: "Fixtures"))
@@ -500,58 +497,21 @@ final class BatchMatchingFlowTests: XCTestCase {
         let imported = try await store.importFiles(from: sources)
         XCTAssertTrue(imported.failures.isEmpty, imported.failures.joined(separator: "; "))
         try await store.persistLibrary(AudioLibrary(documents: imported.documents, folders: []))
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [ArtworkFlowURLProtocol.self]
-        let session = URLSession(configuration: configuration)
-        let recognition = MusicRecognitionService(session: session, minimumAcoustIDInterval: 0, fingerprintProvider: { url in
-            (url.deletingPathExtension().lastPathComponent, 120)
-        })
-        let model = AppModel(pro: .unlockedForTests, fileStore: store, recognition: recognition, coverArt: CoverArtService(session: session),
-                             recognitionProvider: .acoustID)
-        await model.load()
-        model.apiKey = "fixture-key"
-        installResponses(fixtures, onStalledLookup: onStalledLookup)
-        return Context(root: root, store: store, originalBytes: originalBytes,
-                       session: session, model: model)
-    }
-
-    private func installResponses(_ fixtures: [Fixture], onStalledLookup: (() -> Void)?) {
-        ArtworkFlowURLProtocol.handler = { request in
-            XCTAssertEqual(request.url?.host, "api.acoustid.org", "AcoustID must not query another metadata service")
-            let body = try XCTUnwrap(Self.requestBody(request))
-            let fingerprint = URLComponents(string: "?" + body)?.queryItems?.first { $0.name == "fingerprint" }?.value
-            let index = try XCTUnwrap(fixtures.firstIndex { $0.name == fingerprint })
-            let fixture = fixtures[index]
-            if fixture.lookupFails { return .init(status: 500, data: Data()) }
+        let recognition = MusicRecognitionService(shazamProvider: { url in
+            let name = url.deletingPathExtension().lastPathComponent
+            let fixture = try XCTUnwrap(fixtures.first { $0.name == name })
+            if fixture.lookupFails { throw URLError(.timedOut) }
             if fixture.stallsLookup {
                 onStalledLookup?()
-                return .init(status: 200, data: Data(), stalls: true)
+                try await Task.sleep(for: .seconds(30))
             }
-            let results: [[String: Any]] = fixture.score.map { score in
-                let recordings = (0..<fixture.recordingCount).map { item in
-                    ["id": String(format: "10000000-0000-0000-0000-%012d", index * 10 + item + 1),
-                     "title": "Matched \(fixture.name)"]
-                }
-                return [["score": score, "recordings": recordings]]
-            } ?? []
-            let data = try JSONSerialization.data(withJSONObject: ["status": "ok", "results": results])
-            return .init(status: 200, data: data)
-        }
-    }
-
-    private static func requestBody(_ request: URLRequest) -> String? {
-        if let data = request.httpBody { return String(data: data, encoding: .utf8) }
-        guard let stream = request.httpBodyStream else { return nil }
-        stream.open()
-        defer { stream.close() }
-        var data = Data()
-        var bytes = [UInt8](repeating: 0, count: 1024)
-        while stream.hasBytesAvailable {
-            let count = stream.read(&bytes, maxLength: bytes.count)
-            guard count > 0 else { break }
-            data.append(contentsOf: bytes.prefix(count))
-        }
-        return String(data: data, encoding: .utf8)
+            return (0..<fixture.recordingCount).map { item in
+                ShazamRecognitionResult(id: "\(name)-\(item)", title: "Matched \(name)", artist: "")
+            }
+        })
+        let model = AppModel(pro: .unlockedForTests, fileStore: store, recognition: recognition)
+        await model.load()
+        return Context(root: root, store: store, originalBytes: originalBytes, model: model)
     }
 
     @MainActor
@@ -594,7 +554,6 @@ final class BatchMatchingFlowTests: XCTestCase {
         let root: URL
         let store: AudioFileStore
         let originalBytes: [URL: Data]
-        let session: URLSession
         let model: AppModel
 
         func document(_ name: String) throws -> AudioDocument {
@@ -603,7 +562,6 @@ final class BatchMatchingFlowTests: XCTestCase {
 
         func cleanUp() {
             model.cancelOperation()
-            session.invalidateAndCancel()
             try? FileManager.default.removeItem(at: root)
         }
     }

@@ -832,11 +832,11 @@ private struct ReviewTrackRows: View {
                 }
             }
             if let record = item.draftShazamAttribution {
-                ShazamAttributionView(attribution: record, context: L10n.text("Draft · Shazam recognition record", "草稿 · Shazam 识别记录"),
+                ShazamAttributionView(attribution: record, context: L10n.text("Draft · Recognition record", "草稿 · 识别记录"),
                                       linkIdentifier: "reviewDraftAppleMusicLink_\(item.id)")
             }
             if let record = item.originalShazamAttribution, record != item.draftShazamAttribution {
-                ShazamAttributionView(attribution: record, context: L10n.text("Original · Shazam recognition record", "原始内容 · Shazam 识别记录"),
+                ShazamAttributionView(attribution: record, context: L10n.text("Original · Recognition record", "原始内容 · 识别记录"),
                                       linkIdentifier: "reviewOriginalAppleMusicLink_\(item.id)")
             }
         }

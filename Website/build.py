@@ -45,9 +45,8 @@ def page(name, en):
     if name != 'index':
         date = ''
         if name in ('terms', 'privacy'):
-            day = 30 if name == 'privacy' else 29
-            label = f'Effective December {day}, 2026' if en else f'生效日期　2026 年 12 月 {day} 日'
-            date = f'<time datetime="2026-12-{day}">{label}</time>'
+            label = 'Effective December 30, 2026' if en else '生效日期　2026 年 12 月 30 日'
+            date = f'<time datetime="2026-12-30">{label}</time>'
         body = f'''<article class="reader">
           <header><h1>{title}</h1>{date}<p>{escape(description)}</p></header>
           {body}
@@ -115,18 +114,27 @@ class Audit(HTMLParser):
                 if attr == 'for' or value.startswith('#'):
                     fragments.add(value.lstrip('#'))
                 elif not value.startswith('https://'):
-                    assert value in routes or value.lstrip('/') in files, (filename, value)
+                    target, _, anchor = value.partition('#')
+                    assert target in routes or target.lstrip('/') in files, (filename, value)
+                    if anchor:
+                        assert target in routes, (filename, value)
+                        page_anchors.append((filename, routes[target], anchor))
 
 
+page_anchors = []
+ids_by_file = {}
 for filename in [*routes.values(), '404.html']:
     ids, fragments = set(), set()
     html = files[filename].decode()
     Audit().feed(html)
+    ids_by_file[filename] = ids
     assert fragments <= ids, (filename, fragments - ids)
     assert html.count('<h1>') == 1, filename
     expected_links = 1 if Path(filename).stem in ('support', 'privacy') else 0
     assert html.count(SUPPORT_LINK) == expected_links, filename
     assert '@' not in html.replace(SUPPORT_LINK, ''), filename
+for source, target, anchor in page_anchors:
+    assert anchor in ids_by_file[target], (source, target, anchor)
 OUTPUT.parent.mkdir(exist_ok=True)
 with ZipFile(OUTPUT, 'w', ZIP_DEFLATED) as archive:
     for filename, data in files.items():

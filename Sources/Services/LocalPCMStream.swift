@@ -10,7 +10,7 @@ final class LocalPCMStream {
     let length: AVAudioFramePosition
     private(set) var framePosition: AVAudioFramePosition = 0
 
-    init(url: URL, nativeFormat: AVAudioCommonFormat) throws {
+    init(url: URL) throws {
         guard url.isFileURL, let format = AudioFormats.format(forExtension: url.pathExtension) else { throw Self.invalid() }
         do {
             try Task.checkCancellation()
@@ -18,7 +18,7 @@ final class LocalPCMStream {
             let frames: Int64
             let exactDuration: Double
             if format.usesAVFoundation {
-                let file = try AVAudioFile(forReading: url, commonFormat: nativeFormat, interleaved: nativeFormat == .pcmFormatInt16)
+                let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
                 system = file
                 decoder = nil
                 processingFormat = file.processingFormat

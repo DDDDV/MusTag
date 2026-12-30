@@ -469,7 +469,6 @@ final class LRCLIBLyricsTests: XCTestCase {
             pro: .unlockedForTests, fileStore: store,
             recognition: recognition,
             lyricsService: makeLRCLIBService(),
-            recognitionProvider: .shazamKit,
             preferences: preferences
         )
         await model.load()
@@ -542,7 +541,6 @@ final class LRCLIBLyricsTests: XCTestCase {
                 appleMusicProvider: { _ in nil }
             ),
             lyricsService: makeLRCLIBService(),
-            recognitionProvider: .shazamKit,
             preferences: preferences
         )
         await model.load()

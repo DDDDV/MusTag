@@ -3,9 +3,6 @@ import UIKit
 
 /// Fixed responses are enabled only by the isolated UI-test launch arguments.
 enum CoverArtUITestSupport {
-    static let recordingID = "10000000-0000-0000-0000-000000000001"
-    static let lowerRecordingID = "10000000-0000-0000-0000-000000000002"
-
     static func writeCompleteMetadata(to url: URL, title: String) throws {
         let codec = NativeMetadataCodec()
         try codec.write(AudioTags(title: title, artist: "Test artist", album: "Test album",
@@ -55,7 +52,7 @@ enum CoverArtUITestSupport {
         match.title = tags.title
         match.artist = tags.artist
         return MetadataCandidate(id: "ui-cover-release", tags: tags, detail: "Cover preview test match",
-                                 source: .shazamKit, artworkURL: match.artworkURL,
+                                 artworkURL: match.artworkURL,
                                  appleMusicURL: match.appleMusicURL, shazamMetadata: match)
     }
 
@@ -86,15 +83,7 @@ private final class CoverArtUITestProtocol: URLProtocol {
     override func startLoading() {
         guard let url = request.url else { return }
         let data: Data
-        if url.host == "api.acoustid.org", url.path == "/v2/lookup" {
-            // Deliberately return the lower score first to exercise the user-visible ranking.
-            data = Data("""
-            {"status":"ok","results":[
-              {"score":0.89,"recordings":[{"id":"\(CoverArtUITestSupport.lowerRecordingID)","title":"Similar title","duration":120,"artists":[{"name":"Other artist"}]}]},
-              {"score":0.97,"recordings":[{"id":"\(CoverArtUITestSupport.recordingID)","title":"Matched title","duration":120,"artists":[{"name":"Matched artist"}]}]}
-            ]}
-            """.utf8)
-        } else if url.host == "is1-ssl.mzstatic.com", url.path == "/ui-shazam-cover.png" {
+        if url.host == "is1-ssl.mzstatic.com", url.path == "/ui-shazam-cover.png" {
             let format = UIGraphicsImageRendererFormat()
             format.scale = 1
             data = UIGraphicsImageRenderer(size: CGSize(width: 300, height: 300), format: format).pngData { context in

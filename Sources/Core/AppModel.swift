@@ -66,14 +66,6 @@ final class AppModel: ObservableObject {
     @Published private(set) var isPreparingDeletion = false
     @Published private(set) var isImportingLocalFiles = false
     @Published private(set) var localFilesRevision = 0
-    @Published var apiKey = APIKeyStore.load()
-    @Published var recognitionProvider: RecognitionProvider {
-        didSet {
-            if !Self.isUITesting {
-                preferences.set(recognitionProvider.rawValue, forKey: "recognitionProvider")
-            }
-        }
-    }
     private let scopedPreferences: UserDefaults?
     @Published private var preferredFilenamePolicy: SaveFilenamePolicy {
         didSet { scopedPreferences?.set(preferredFilenamePolicy.rawValue, forKey: "saveFilenamePolicy") }
@@ -187,7 +179,6 @@ final class AppModel: ObservableObject {
          recognition: MusicRecognitionService = MusicRecognitionService(),
          coverArt: CoverArtService = CoverArtService(),
          lyricsService: LRCLIBService? = nil,
-         recognitionProvider: RecognitionProvider? = nil,
          preferences: UserDefaults = .standard) {
         self.pro = pro ?? ProStore(client: nil)
         self.preferences = preferences
@@ -209,6 +200,9 @@ final class AppModel: ObservableObject {
             metadataApplicationPolicy = MetadataApplicationPolicy()
         }
         let isRunningUnitTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        if !Self.isUITesting && !isRunningUnitTests {
+            Task.detached(priority: .utility) { LegacyRecognitionCleanup.run() }
+        }
         #if DEBUG
         if !isRunningUnitTests, let scopedPreferences {
             self.pro.loadDebugMode(from: scopedPreferences)
@@ -233,9 +227,6 @@ final class AppModel: ObservableObject {
         } else {
             lyricsSettings = LyricsFetchSettings()
         }
-        self.recognitionProvider = recognitionProvider
-            ?? (Self.isUITesting ? nil : preferences.string(forKey: "recognitionProvider").flatMap(RecognitionProvider.init(rawValue:)))
-            ?? .shazamKit
         #if DEBUG
         if Self.isUITesting && ProcessInfo.processInfo.arguments.contains("--ui-testing-lrclib") {
             self.lyricsService = LRCLIBService(session: CoverArtUITestSupport.session(), minimumRequestInterval: 0)
@@ -245,7 +236,7 @@ final class AppModel: ObservableObject {
         if Self.isUITesting && ProcessInfo.processInfo.arguments.contains("--ui-testing-shazam") {
             let session = CoverArtUITestSupport.session()
             let hasAlbumConflict = ProcessInfo.processInfo.arguments.contains("--ui-testing-shazam-album-conflict")
-            self.recognition = MusicRecognitionService(session: session,
+            self.recognition = MusicRecognitionService(
                 shazamProvider: { url in
                     if ProcessInfo.processInfo.arguments.contains("--ui-testing-live-match"),
                        url.lastPathComponent == "Nested Track.m4a" {
@@ -263,15 +254,9 @@ final class AppModel: ObservableObject {
                     return song
                 })
             self.coverArt = CoverArtService(session: session)
-            self.recognitionProvider = .shazamKit
-        } else if Self.isUITesting && ProcessInfo.processInfo.arguments.contains("--ui-testing-auto-match") {
-            let session = CoverArtUITestSupport.session()
-            self.recognition = MusicRecognitionService(session: session, minimumAcoustIDInterval: 0, fingerprintProvider: { _ in ("ui-test-fingerprint", 120) })
-            self.coverArt = CoverArtService(session: session)
-            self.recognitionProvider = .acoustID
         } else if Self.isUITesting && ProcessInfo.processInfo.arguments.contains("--ui-testing-with-cover") {
             let session = CoverArtUITestSupport.session()
-            self.recognition = MusicRecognitionService(session: session)
+            self.recognition = recognition
             self.coverArt = CoverArtService(session: session)
         } else {
             self.recognition = recognition
@@ -299,10 +284,6 @@ final class AppModel: ObservableObject {
             let directory = temporary.appendingPathComponent("MusTagUITests-\(libraryID.uuidString)", isDirectory: true)
             self.fileStore = AudioFileStore(codec: NativeMetadataCodec(), storageDirectory: directory)
             uiTestDirectory = directory
-            apiKey = ""
-            #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("--ui-testing-auto-match") { apiKey = "ui-test-key" }
-            #endif
         } else {
             self.fileStore = AudioFileStore(codec: NativeMetadataCodec())
             uiTestDirectory = nil
@@ -347,13 +328,10 @@ final class AppModel: ObservableObject {
         next.urls = Array(Set(next.urls))
         importFiles(next)
     }
-    var hasAPIKey: Bool { !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
     var recognitionHint: String {
-        recognitionProvider == .shazamKit
-            ? L10n.text("ShazamKit · a unique match fills the draft; review before saving",
-                        "ShazamKit · 唯一匹配填入草稿，预览后保存")
-            : L10n.text("AcoustID · fixed 90% threshold; review drafts before saving",
-                        "AcoustID · 固定 90% 门槛，草稿预览后保存")
+        L10n.text("A single match fills the draft automatically. Review it before saving.",
+                  "只有一个匹配结果时，会自动填入草稿。保存前请核对。")
     }
     var changedDocuments: [AudioDocument] { documents.filter(\.hasChanges) }
     var standaloneDocuments: [AudioDocument] {
@@ -750,8 +728,7 @@ final class AppModel: ObservableObject {
         var artworkSource: DraftArtworkSource? = keepPickedCover ? .files : nil
         var retainedArtwork = false
         var coverNotice: String?
-        if !keepPickedCover, policy.downloadMatchedCovers,
-           candidate.artworkURL != nil || candidate.source == .shazamKit {
+        if !keepPickedCover, policy.downloadMatchedCovers {
             setRecognitionPhase(.downloadingCover, for: document.id)
             do {
                 let downloaded: AudioArtwork?
@@ -844,11 +821,9 @@ final class AppModel: ObservableObject {
             documents[index].draftArtworkSource = artworkSource
             documents[index].draftLyrics = lyricsRef
             documents[index].draftScrapeStatus = .matched
-            if candidate.source == .shazamKit {
-                documents[index].draftShazamAttribution = ShazamAttribution(
-                    title: candidate.tags.title, artist: candidate.tags.artist, appleMusicURL: candidate.appleMusicURL,
-                    metadata: candidate.shazamMetadata, appleMusicMetadata: candidate.appleMusicMetadata)
-            }
+            documents[index].draftShazamAttribution = ShazamAttribution(
+                title: candidate.tags.title, artist: candidate.tags.artist, appleMusicURL: candidate.appleMusicURL,
+                metadata: candidate.shazamMetadata, appleMusicMetadata: candidate.appleMusicMetadata)
             // If the rule leaves no file changes to save, remember this match across draft discards.
             if !documents[index].hasChanges {
                 documents[index].originalScrapeStatus = .matched
@@ -1406,11 +1381,6 @@ final class AppModel: ObservableObject {
 
     private func startIdentification(_ items: [AudioDocument], automaticallyApply: Bool,
                                      batch: MatchBatch?, retry: Bool = false) {
-        guard recognitionProvider != .acoustID || hasAPIKey else {
-            settingsNavigationPath = NavigationPath()
-            selectedTab = .settings
-            return
-        }
         guard begin(.identifying, total: items.count) else { return }
         if let batch {
             if retry { batch.startRetry() }
@@ -1419,23 +1389,20 @@ final class AppModel: ObservableObject {
             frozenCompletedIDs = Set(documents.lazy.filter(\.isScrapedOrComplete).map(\.id))
             matchBatch = batch
         }
-        let key = apiKey
-        let provider = recognitionProvider
         let policy = metadataApplicationPolicy
         runOperation { [self] in
             defer { finish() }
             var failures: [String] = []
             let results = batch ?? MatchBatch(folderID: nil, total: items.count, skipped: 0)
             var stopped = false
-            let concurrency = provider == .shazamKit ? Self.shazamRecognitionConcurrency : 1
             await withTaskGroup(of: (Int, RecognitionOutcome).self) { group in
                 var nextIndex = 0
                 let identify: @Sendable (Int) async -> (Int, RecognitionOutcome) = { index in
-                    let outcome = await self.identifyItem(items[index], key: key, provider: provider,
-                                                          policy: policy, automaticallyApply: automaticallyApply)
+                    let outcome = await self.identifyItem(items[index], policy: policy,
+                                                          automaticallyApply: automaticallyApply)
                     return (index, outcome)
                 }
-                for index in items.indices.prefix(concurrency) {
+                for index in items.indices.prefix(Self.shazamRecognitionConcurrency) {
                     guard group.addTaskUnlessCancelled(operation: { await identify(index) }) else { break }
                     nextIndex += 1
                 }
@@ -1520,8 +1487,7 @@ final class AppModel: ObservableObject {
     }
 
     /// Each worker owns one file; UI and draft mutations stay isolated to MainActor.
-    private func identifyItem(_ item: AudioDocument, key: String, provider: RecognitionProvider,
-                              policy: MetadataApplicationPolicy, automaticallyApply: Bool) async -> RecognitionOutcome {
+    private func identifyItem(_ item: AudioDocument, policy: MetadataApplicationPolicy, automaticallyApply: Bool) async -> RecognitionOutcome {
         guard !Task.isCancelled else { return .cancelled }
         let id = item.id.uuidString
         activeTaskItems.append(ActiveTaskItem(id: id, fileName: item.fileName, phase: .identifying))
@@ -1540,37 +1506,28 @@ final class AppModel: ObservableObject {
             let url = try await fileStore.recognitionURL(item)
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            let matches = try await recognition.identify(url: url, apiKey: key, provider: provider,
-                                                         lookUpAppleMusic: policy.lookUpAppleMusic)
+            let matches = try await recognition.identify(url: url, lookUpAppleMusic: policy.lookUpAppleMusic)
             try Task.checkCancellation()
             candidates[item.id] = matches
             guard automaticallyApply else {
                 setScrapeStatus(matches.isEmpty ? .failed : .pending, for: item.id)
-                setError(matches.isEmpty ? L10n.text("No match found. Try another recognition provider or edit manually.",
-                                                    "未找到匹配，可切换识别服务或手动编辑。") : nil, for: item.id)
+                setError(matches.isEmpty ? L10n.text("No match found. Try again or edit the tags manually.",
+                                                    "未找到匹配，可重试或手动编辑标签。") : nil, for: item.id)
                 return .identified
             }
             switch MusicRecognitionService.automaticMatch(from: matches) {
             case .selected(let candidate):
                 let warning = try await applyCandidate(candidate, to: item, policy: policy)
                 return .applied(hasWarning: warning != nil)
-            case .belowThreshold:
-                setScrapeStatus(.pending, for: item.id)
-                setError(L10n.text("Best similarity is below 90%. Choose a match manually; your draft was kept.",
-                                   "最高相似度低于 90%，请手动选择匹配；已有草稿保持不变。"), for: item.id)
-                return .pending
             case .ambiguous:
                 setScrapeStatus(.pending, for: item.id)
-                setError(provider == .shazamKit
-                    ? L10n.text("Shazam returned several matches. Choose one manually; your draft was kept.",
-                                "Shazam 返回了多个匹配，请手动选择；已有草稿保持不变。")
-                    : L10n.text("Several matches share the highest similarity. Choose a song manually; your draft was kept.",
-                                "存在多个最高相似度匹配，请手动选择；已有草稿保持不变。"), for: item.id)
+                setError(L10n.text("Several matches found. Choose one manually. Your draft is unchanged.",
+                                   "找到多个匹配结果，请手动选择。已有草稿保持不变。"), for: item.id)
                 return .pending
             case .noMatch:
                 setScrapeStatus(.failed, for: item.id)
-                setError(L10n.text("No match found. Try another recognition provider or edit manually.",
-                                   "未找到匹配，可切换识别服务或手动编辑。"), for: item.id)
+                setError(L10n.text("No match found. Try again or edit the tags manually.",
+                                   "未找到匹配，可重试或手动编辑标签。"), for: item.id)
                 return .unmatched
             }
         } catch is CancellationError { return .cancelled }
@@ -1895,12 +1852,6 @@ final class AppModel: ObservableObject {
             } catch { notice = error.localizedDescription }
         }
         return true
-    }
-
-    func saveAPIKey(_ key: String) throws {
-        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !Self.isUITesting { try APIKeyStore.save(trimmed) }
-        apiKey = trimmed
     }
 
     func cancelOperation() { operationTask?.cancel() }

@@ -67,13 +67,8 @@ struct TrackEditorView: View {
                             Text(L10n.text("Matching candidates", "匹配候选")).groupedPageHeading()
                         } footer: {
                             VStack(alignment: .leading, spacing: 6) {
-                                if candidates.contains(where: { $0.score != nil }) {
-                                    Text(L10n.text("Fingerprint matches are sorted by similarity. Tied matches or matches below 90% need manual selection. AcoustID supplies the available title and artist; other fields keep their original values.", "指纹候选按相似度从高到低排列。最高分并列或低于 90% 时需手动选择。AcoustID 提供可用的歌名和艺术家，其余字段保留原文件内容。"))
-                                }
-                                if candidates.contains(where: { $0.source == .shazamKit }) {
-                                    Text(L10n.text("Shazam identifies the recording. Apple Music can supply release details. Check the edition before saving.", "Shazam 识别录音，Apple Music 可补充发行信息。保存前请核对版本。"))
-                                }
-                                Text(L10n.text("Matches follow your match write rules in Settings. Review draft changes before saving.", "候选按设置中的匹配写入规则填入草稿。预览确认后保存。"))
+                                Text(L10n.text("Choose a match to fill the draft using your match write rules in Settings.", "选择匹配结果后，将按设置中的匹配写入规则填入草稿。"))
+                                Text(L10n.text("Check the album, release date, and track number before saving.", "保存前请核对专辑、发行日期和曲序。"))
                             }
                         }
                     } else {
@@ -655,7 +650,7 @@ private struct TrackRecognitionRecord: View {
                         .font(.title3)
                         .foregroundStyle(.blue.gradient)
                         .accessibilityHidden(true)
-                    Text(L10n.text("Shazam recognition record", "Shazam 识别记录"))
+                    Text(L10n.text("Recognition record", "识别记录"))
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.secondary)
                 }
@@ -718,7 +713,7 @@ struct ShazamAttributionView: View {
     @State private var showsMetadataDetails = false
     // A later manual edit or another match may preserve only some matched fields.
     // Describe the persisted match as a record, not as the source of every current tag.
-    var context: String = L10n.text("Shazam recognition record", "Shazam 识别记录")
+    let context: String
     let linkIdentifier: String
 
     private var summaryLine: String {
@@ -788,7 +783,7 @@ private struct RecognitionMetadataDetailsView: View {
                     } header: {
                         Text("Apple Music")
                     } footer: {
-                        Text(L10n.text("The date, track and disc describe this Apple Music edition. They may differ from the original release or your physical disc.", "日期、曲序及碟号属于此 Apple Music 发行版本，可能与最初发行版本或实体唱片不同。"))
+                        Text(L10n.text("The release date, track number, and disc number for this edition may differ from the original release or your physical disc.", "此版本的发行日期、曲序和碟号可能与首发版本或你的实体唱片不同。"))
                     }
                 }
             }
@@ -820,12 +815,6 @@ private struct MetadataCandidateRow: View {
     let candidate: MetadataCandidate
     let isApplied: Bool
 
-    private var similarity: String? {
-        guard let score = candidate.score, score.isFinite, (0...1).contains(score) else { return nil }
-        // Truncate instead of rounding a sub-threshold score up to 90%.
-        return String(format: "%.2f%%", (score * 10_000).rounded(.down) / 100)
-    }
-
     private var editionDetails: String {
         var parts: [String] = []
         if !candidate.tags.year.isEmpty {
@@ -847,10 +836,8 @@ private struct MetadataCandidateRow: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text(candidate.tags.title).foregroundStyle(.primary).fontWeight(.medium)
                 Text(candidate.tags.artist).font(.subheadline).foregroundStyle(.secondary)
-                if candidate.source == .shazamKit {
-                    Text(L10n.text("Recognized with Shazam", "由 Shazam 识别"))
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.blue)
+                if !candidate.detail.isEmpty {
+                    Text(candidate.detail).font(.caption.weight(.medium)).foregroundStyle(.blue)
                 }
                 if !candidate.tags.album.isEmpty {
                     Text(candidate.tags.album).font(.subheadline).foregroundStyle(.primary)
@@ -858,17 +845,9 @@ private struct MetadataCandidateRow: View {
                 if !editionDetails.isEmpty {
                     Text(editionDetails).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
-                if !candidate.detail.isEmpty {
-                    Text(candidate.detail).font(.caption).foregroundStyle(.secondary)
-                }
                 if let notice = candidate.supplementationNotice, !notice.isEmpty {
                     Text(notice).font(.caption).foregroundStyle(.secondary)
                         .accessibilityIdentifier("metadataSupplementationNotice_\(candidate.id)")
-                }
-                if let similarity {
-                    Text(L10n.text("Fingerprint similarity \(similarity)", "指纹相似度 \(similarity)"))
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
                 }
                 if isApplied {
                     Text(L10n.text("Applied to draft", "已填入草稿"))

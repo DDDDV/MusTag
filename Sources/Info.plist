@@ -30,7 +30,7 @@
 		<true/>
 	</dict>
 	<key>NSAppleMusicUsageDescription</key>
-	<string>MusTag uses the song ID from Shazam to look up album details and cover art for your tag draft. You can still identify songs without access.</string>
+	<string>MusTag uses this access to look up album art, song titles, artist names, and other metadata.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_mustag-check._tcp</string>

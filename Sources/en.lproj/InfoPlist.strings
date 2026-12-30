@@ -1,2 +1,2 @@
-"NSAppleMusicUsageDescription" = "MusTag uses the song ID from Shazam to look up album details and cover art for your tag draft. You can still identify songs without access.";
+"NSAppleMusicUsageDescription" = "MusTag uses this access to look up album art, song titles, artist names, and other metadata.";
 "NSLocalNetworkUsageDescription" = "MusTag uses the local network to find nearby NAS devices and servers or receive songs from your computer over Wi-Fi.";

@@ -18,7 +18,6 @@ settings:
       - "$(SRCROOT)/Native"
       - "$(SRCROOT)/Vendor/taglib-2.3.2/taglib/**"
       - "$(SRCROOT)/Vendor/utfcpp-4.0.6/source"
-      - "$(SRCROOT)/Vendor/chromaprint-1.6.2/src"
 targets:
   Ogg:
     type: library.static
@@ -159,18 +158,6 @@ targets:
         PRODUCT_NAME: TagLib
         GCC_WARN_INHIBIT_ALL_WARNINGS: YES
         SKIP_INSTALL: YES
-  Chromaprint:
-    type: library.static
-    platform: iOS
-    sources:
-      - path: Vendor/chromaprint-1.6.2/src
-        includes: ["*.cpp", "utils/base64.cpp", "avresample/resample2.c"]
-        excludes: ["*_test.cpp", "fft_lib_avfft.cpp", "fft_lib_avtx.cpp", "fft_lib_fftw3.cpp", "fft_lib_kissfft.cpp"]
-    settings:
-      base:
-        PRODUCT_NAME: Chromaprint
-        GCC_WARN_INHIBIT_ALL_WARNINGS: YES
-        SKIP_INSTALL: YES
   MusTag:
     type: application
     platform: iOS
@@ -254,7 +241,7 @@ targets:
         NSBonjourServices: ["_mustag-check._tcp", "_smb._tcp", "_webdav._tcp", "_webdavs._tcp", "_ftp._tcp", "_http._tcp", "_https._tcp"]
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
-        NSAppleMusicUsageDescription: MusTag uses the song ID from Shazam to look up album details and cover art for your tag draft. You can still identify songs without access.
+        NSAppleMusicUsageDescription: MusTag uses this access to look up album art, song titles, artist names, and other metadata.
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         "UISupportedInterfaceOrientations~ipad": [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
     dependencies:
@@ -265,10 +252,8 @@ targets:
       - target: WavPack
       - target: MonkeysAudio
       - target: TagLib
-      - target: Chromaprint
       - package: SMBClient
       - sdk: StoreKit.framework
-      - sdk: Accelerate.framework
       - sdk: AVFoundation.framework
       - sdk: ShazamKit.framework
       - sdk: MusicKit.framework

@@ -12,7 +12,6 @@
 		0142D55CA8B63E558CA90E31 /* vorbisfile.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 613B193C9133D765B9DB8988 /* vorbisfile.cpp */; };
 		01A3E013A8CAB09398A6D24F /* AudioExportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E47408256E14C73366CF3A3F /* AudioExportTests.swift */; };
 		01CF6233E09F62E864727012 /* tbytevectorstream.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C46185F6ADAE2285B037B6D8 /* tbytevectorstream.cpp */; };
-		020C22C2BFACADD2938A775B /* silence_remover.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 750A79705E076C8F4C05F469 /* silence_remover.cpp */; };
 		023DADC1E419467E290E4477 /* fileref.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 9F5EE2AE135B0273C5AD3F17 /* fileref.cpp */; };
 		02D4C16C9D3A9E4A1D55F5E3 /* matroskasimpletag.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 142562E8F2778EAB20DD3D98 /* matroskasimpletag.cpp */; };
 		036F11DDCE5BE9094F533FCB /* xingheader.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 894A38392EE226C21B4C0AF5 /* xingheader.cpp */; };
@@ -37,7 +36,6 @@
 		0D2982D1AFB216C72D9C1A90 /* NativeAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1669584EDD2F27F9BC173519 /* NativeAudio.swift */; };
 		0DFE67E6EC31D7234622E4F2 /* apefile.cpp in Sources */ = {isa = PBXBuildFile; fileRef = DAA59B5041B8DE7D31CCE423 /* apefile.cpp */; };
 		0F120ACBDAECB350E28ABD09 /* ImageIO.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C3AFEF4885EE408563D14718 /* ImageIO.framework */; };
-		0F2E6E64A2FC4D8AA2E3A273 /* fingerprinter_configuration.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6692DE6440935E337C7291F5 /* fingerprinter_configuration.cpp */; };
 		0F8C9AF6A89E0718840BF8ED /* ebmlmksegment.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 83F3DB720E7F4B438A630298 /* ebmlmksegment.cpp */; };
 		0F9336E51D6D15EAC6E5A118 /* infotag.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 713731BF770E842AFB9B550C /* infotag.cpp */; };
 		114C95BE375A7C8136364027 /* mdct.c in Sources */ = {isa = PBXBuildFile; fileRef = 0E3F40301293FEE5A365153C /* mdct.c */; };
@@ -51,6 +49,7 @@
 		13F12944382BCE216A812E58 /* id3v2extendedheader.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 804E43347DBE49574B233F24 /* id3v2extendedheader.cpp */; };
 		15E1565DDAD6AEEDEB933E6C /* vorbisfile.c in Sources */ = {isa = PBXBuildFile; fileRef = 0EA4F993047914693DD49734 /* vorbisfile.c */; };
 		165461F1906477CC6CDB310D /* framing.c in Sources */ = {isa = PBXBuildFile; fileRef = 001A3827FF546AFBB45F1247 /* framing.c */; };
+		16683EAB70D9FCFA6C726D1E /* LegacyRecognitionCleanup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 927E3B96C4625CF4BB852A18 /* LegacyRecognitionCleanup.swift */; };
 		16C8CE9C350E3A5055068183 /* flacmetadatablock.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 97C67AAD647317535DCDC23A /* flacmetadatablock.cpp */; };
 		180C621D933EFE9FD4E89B3C /* OnboardingPermissions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9854F6FF69146ABC9118F440 /* OnboardingPermissions.swift */; };
 		18ACD984D83C6AA58A8B096B /* ServerConfigurationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C714503FCAF033576B0197A9 /* ServerConfigurationView.swift */; };
@@ -58,9 +57,7 @@
 		1A1CED2AA3663703C74494FB /* mp4nerochapterlist.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 8A7A19AD38A2669339B817F1 /* mp4nerochapterlist.cpp */; };
 		1A4522014F7291C6C5D99150 /* decorr_utils.c in Sources */ = {isa = PBXBuildFile; fileRef = 72503631DC3F36BBD8E892C3 /* decorr_utils.c */; };
 		1B29ADBA69164130B17E682B /* NNFilterAltiVec.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C46CB7919132E8138AF76F6 /* NNFilterAltiVec.cpp */; };
-		1B31D6057E31602157C08F3A /* spectrum.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 833075840DB6A1765275A01B /* spectrum.cpp */; };
 		1B8D4E1BC6934183D87E627A /* tagutils.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 795553513ECA32C267E8A344 /* tagutils.cpp */; };
-		1C1FE728A9F3BC06C06B280F /* chroma_filter.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 720F16D065EFC0AA46EE6C81 /* chroma_filter.cpp */; };
 		1C2CC932BB01F4356328C283 /* LRCLIBService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A471902FA80F0FE3BE39C49 /* LRCLIBService.swift */; };
 		1CCB36822A80837CB3AD1658 /* loopback-test-identity.p12.base64 in Resources */ = {isa = PBXBuildFile; fileRef = F840C5FE4B08DD4400402A42 /* loopback-test-identity.p12.base64 */; };
 		1D3FB15ED4F7E4397645AB0D /* NNFilterSSE2.cpp in Sources */ = {isa = PBXBuildFile; fileRef = CF8B7C440D290CC069CA14A3 /* NNFilterSSE2.cpp */; };
@@ -74,7 +71,6 @@
 		239DD0E312C06B469EDCCC89 /* shell_coder.c in Sources */ = {isa = PBXBuildFile; fileRef = 76A2328D31336B7480E91BBB /* shell_coder.c */; };
 		2424F3F8490F5B84FB8B166B /* id3v2footer.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 74E70DE3E120CDB711EEEFF4 /* id3v2footer.cpp */; };
 		25667164ED91D6A23B1981FB /* BackupHistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8CDB7F5DE62F26C65BE9BF55 /* BackupHistoryView.swift */; };
-		25DB6335FCF16A907DC74CB7 /* APIKeyStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 006D7C32194E2B0A83DA9734 /* APIKeyStore.swift */; };
 		2629CD430A543142024CC412 /* vorbisproperties.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 38C09C344F6F5BACF2D1F60D /* vorbisproperties.cpp */; };
 		2658522BC32DDA65D693C72F /* NNFilterRVV.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C3AD5FDF8B23E8C17F4A81E5 /* NNFilterRVV.cpp */; };
 		265D92A404612C9886AB95EF /* DiscoverySocket.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE17EF9D9C9393B1B064A569 /* DiscoverySocket.swift */; };
@@ -89,7 +85,6 @@
 		2CBDFC7F0840E7EBE9F02F6F /* opusfile.c in Sources */ = {isa = PBXBuildFile; fileRef = EB16C8E11F09B6DFBF95E4AA /* opusfile.c */; };
 		2D7199ED47A884B548D111D5 /* AudioContainer.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDDFBE0174A32795D1204DC0 /* AudioContainer.swift */; };
 		2DC7D905F917A0B060A0C75F /* RestorePreviewSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4099F7FB93065DA4463CFFDB /* RestorePreviewSheet.swift */; };
-		2E450FFCBEDCC021E02B985F /* simhash.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D968BE3701E03C8B0037F1CC /* simhash.cpp */; };
 		2E5D557B4A95524AA024C4BF /* pitch_est_tables.c in Sources */ = {isa = PBXBuildFile; fileRef = 23F6F032716E302B017B377B /* pitch_est_tables.c */; };
 		2F2B5DAE42453779454268FB /* stereo_MS_to_LR.c in Sources */ = {isa = PBXBuildFile; fileRef = D49774AB24D3F1DC1CCD5FC0 /* stereo_MS_to_LR.c */; };
 		2FADF15752400E62129342B4 /* BackupHistoryIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0566625AB17191699C73194D /* BackupHistoryIndex.swift */; };
@@ -105,7 +100,6 @@
 		372046B931AFD70116BE18ED /* NativeTagPreservationTests.mm in Sources */ = {isa = PBXBuildFile; fileRef = 1ACF3DA9299AE899FA2C0BA6 /* NativeTagPreservationTests.mm */; };
 		374A0E7BD0942F4C4E4398D1 /* LocalFileDeletionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3D8953C347919506FA590C0 /* LocalFileDeletionTests.swift */; };
 		37BBD0E3A8B004A046A7A3BD /* WiFiImportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D301E27A45D4CD20A1166C92 /* WiFiImportTests.swift */; };
-		38131681F68C74A95E9628FF /* libChromaprint.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 6E0ABF603D3ACE22800BC4CD /* libChromaprint.a */; };
 		3838312E87382C580437819F /* unpack_utils.c in Sources */ = {isa = PBXBuildFile; fileRef = 2D8B69D93AC9916F3215F328 /* unpack_utils.c */; };
 		38FE7E8A6BB8557F81B9445E /* apeproperties.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 28C5F658EC879CC2BB4FC60D /* apeproperties.cpp */; };
 		39A42BC1BC43A7AC4C0ACDAB /* NNFilter.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 615067D42B7331569C4D6CD6 /* NNFilter.cpp */; };
@@ -114,7 +108,6 @@
 		3BEBABD644C6590FB856E832 /* libOgg.a in Frameworks */ = {isa = PBXBuildFile; fileRef = E63DD6E5418237E1E132ECE4 /* libOgg.a */; };
 		3BF2C82F8BE8E29DB71FD2C2 /* NewPredictorOld.cpp in Sources */ = {isa = PBXBuildFile; fileRef = BD9965F7056B4BE54A63D765 /* NewPredictorOld.cpp */; };
 		3C7EB7B695C2CD0B03A4A32F /* LPC_analysis_filter.c in Sources */ = {isa = PBXBuildFile; fileRef = 9163C953646AEB9009F90931 /* LPC_analysis_filter.c */; };
-		3C8E2045EB4DE6CED4B2FD82 /* chroma.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 97B40A4201DEF7D37E3A26A5 /* chroma.cpp */; };
 		3CB2594E1F0A862EF6EC5AC3 /* mapping0.c in Sources */ = {isa = PBXBuildFile; fileRef = 0E91C02A2C2F75075C18CFC0 /* mapping0.c */; };
 		3DC2EBFC46CA786DC9B7D194 /* privateframe.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E7FA47EDC0C9A4A6971EE57D /* privateframe.cpp */; };
 		3DD08EEED7AB50762CEAFDB1 /* MusicKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 838A56D3719594EE86D3EDA9 /* MusicKit.framework */; };
@@ -128,7 +121,6 @@
 		414BE6EE18AD442B0C2619A8 /* matroskaattachments.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 568B165ADBEEF4E8A7115819 /* matroskaattachments.cpp */; };
 		425A677EC529927E2508F5EC /* CPUFeatures.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 9F7C1D48898AF0A1EB1A0F72 /* CPUFeatures.cpp */; };
 		4374CA56F7AD382973CF39D9 /* WiFiImportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9A9E5B1F2E0038924F5D71D /* WiFiImportView.swift */; };
-		43C5595D7ABBC5649E02D688 /* chroma_resampler.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 41D924FB771100F9D82CBAC4 /* chroma_resampler.cpp */; };
 		456E7F06F66463557FFE8706 /* UnBitArray.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 02A7AAEB3F5B98FC4C23A21B /* UnBitArray.cpp */; };
 		46F88EEA3F965D56C86C5265 /* ShazamFlowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4815907F16E4AB322321791 /* ShazamFlowTests.swift */; };
 		477E78712CCFE60DB889FA99 /* FloatTransform.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 1994B08791477C51ED069F16 /* FloatTransform.cpp */; };
@@ -138,7 +130,6 @@
 		4874A475291E179F5FC49CE4 /* dsffile.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B08ADF15837EF19DF9F14563 /* dsffile.cpp */; };
 		49068DF3A0B97ACDDD12E969 /* matroskafile.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 3FF9476E1889C07E0D4F6660 /* matroskafile.cpp */; };
 		4A3C550A3A983B1A139F810F /* SMBClient in Frameworks */ = {isa = PBXBuildFile; productRef = 7CB52D7B27934C2AD5A05AB1 /* SMBClient */; };
-		4BB231C704A6DF0F1201FF4C /* fft.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 54D008E264DFB84173B5A892 /* fft.cpp */; };
 		4C777C094B99BE66A2E04487 /* APELink.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 0A8416F9D2343EFD19CD58A1 /* APELink.cpp */; };
 		4D3447B63A039F396465EE7E /* generalencapsulatedobjectframe.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 045905D75B05FA13F065FE4D /* generalencapsulatedobjectframe.cpp */; };
 		4D91C494D6970FC06E307186 /* resampler.c in Sources */ = {isa = PBXBuildFile; fileRef = DB44DA1F4058B6FC344999D2 /* resampler.c */; };
@@ -177,7 +168,6 @@
 		5F695E51549676C5370C1968 /* aifffile.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 2C038173DA70FE2EF9A1876E /* aifffile.cpp */; };
 		601D42335FAA698EFC83B770 /* ActiveTaskBannerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B367D879E935B6D305CDB5AA /* ActiveTaskBannerTests.swift */; };
 		6059046BEFFF42C5F0ED82E1 /* common_utils.c in Sources */ = {isa = PBXBuildFile; fileRef = 59C26F3D42961CB3A5D9E2D4 /* common_utils.c */; };
-		617B5533F35059D622C3B9FC /* audio_processor.cpp in Sources */ = {isa = PBXBuildFile; fileRef = BC06A08D1109A277FBD25119 /* audio_processor.cpp */; };
 		62F6E6EAEC9C9415B93B15D4 /* synchronizedlyricsframe.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B33FE5C07EFC75B2DC5B2160 /* synchronizedlyricsframe.cpp */; };
 		630553C79FF3B3E81431A6AB /* matroskachapter.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A9E452440683B88D51A5F13C /* matroskachapter.cpp */; };
 		630919BDA6D85617197A9FA0 /* tstringlist.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 539B16515CD5FC1AB5B29355 /* tstringlist.cpp */; };
@@ -236,7 +226,6 @@
 		7EF2DC5847616470B247E19C /* id3v1genres.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4219BC9F73C6F7C6F32D5D8E /* id3v1genres.cpp */; };
 		7F89F60AE88F55D0245A1BFB /* ProView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6DA605579E23237C32A20ED4 /* ProView.swift */; };
 		7FE60F186FEC5987A3717A2E /* ebmluintelement.cpp in Sources */ = {isa = PBXBuildFile; fileRef = DC9ED6E23D3DE6ECE525F7FF /* ebmluintelement.cpp */; };
-		80AC9D54C67A5E1399045017 /* resample2.c in Sources */ = {isa = PBXBuildFile; fileRef = 5527DA386C38414DF1C9F0BA /* resample2.c */; };
 		810E0B4F2EFEF3D435015406 /* bitrate.c in Sources */ = {isa = PBXBuildFile; fileRef = 11349C9F2153D134E1789535 /* bitrate.c */; };
 		81F41D12E3D2FEE05A53E23C /* MusTagApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E1C05E57B97F84B0794E5F4 /* MusTagApp.swift */; };
 		81FDD9686D25E737659BB254 /* dec_API.c in Sources */ = {isa = PBXBuildFile; fileRef = 3D4C39708A3D7990FFFA8529 /* dec_API.c */; };
@@ -271,12 +260,10 @@
 		90C23A9851D5BF6081B22A24 /* bwexpander_32.c in Sources */ = {isa = PBXBuildFile; fileRef = 9010AA4DB69313DE70566044 /* bwexpander_32.c */; };
 		910CE456174A18A89F5AE065 /* mpcproperties.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 54CA9D21F0047E403FCE3CD1 /* mpcproperties.cpp */; };
 		915A7C30E0E2C6A8E21EB6CE /* WelcomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F5992D6FBCF02575203E611 /* WelcomeView.swift */; };
-		919804510A819530C8532BBF /* image_builder.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 149EF7A185CD40886A0932F9 /* image_builder.cpp */; };
 		920F674453D047ECCE31967C /* init_decoder.c in Sources */ = {isa = PBXBuildFile; fileRef = ED0B2FC9C44FE936A1F2378E /* init_decoder.c */; };
 		9365994C3FC0C66F1E5E9080 /* id3v2frame.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F96F1B7F7EA616E09295099E /* id3v2frame.cpp */; };
 		93F1E1514958E2962861E0F9 /* apeitem.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F5235429D507EDD89EA761D4 /* apeitem.cpp */; };
 		94F8C1C5E8876DD0BFF07831 /* CircleBuffer.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E59906C807A2419DAA7734C4 /* CircleBuffer.cpp */; };
-		953B412BCF05201A74947833 /* fft_lib_vdsp.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 3A6EFF31EF00DBA7657DA948 /* fft_lib_vdsp.cpp */; };
 		95C51F180ABB21581DA32AFF /* envelope.c in Sources */ = {isa = PBXBuildFile; fileRef = 922A49C90634464C794EBB4F /* envelope.c */; };
 		96711DA12E399597D6ACEAC8 /* id3v2framefactory.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5634952D56665FBABD26E1A2 /* id3v2framefactory.cpp */; };
 		96B010004334BEBAC5699332 /* mp4stem.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 3C505B8C7C811F58CED2B8BF /* mp4stem.cpp */; };
@@ -298,9 +285,7 @@
 		9F36D1562242CC2B698AC4AA /* tstring.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 2175C52B4D9725677F6F912D /* tstring.cpp */; };
 		A15665680A6E331DBED496D4 /* bitwise.c in Sources */ = {isa = PBXBuildFile; fileRef = 4F4377815B33B95BF4FABF50 /* bitwise.c */; };
 		A16F1822D0488DDEEA95FD40 /* uniquefileidentifierframe.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 15CD85AA21079E3DBF833626 /* uniquefileidentifierframe.cpp */; };
-		A1C5279AD36E79474E68591C /* fingerprint_compressor.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5D372EEF06103EBF2D558381 /* fingerprint_compressor.cpp */; };
 		A25EB3268930ABC33E513E0E /* NLSF_stabilize.c in Sources */ = {isa = PBXBuildFile; fileRef = 2ACC4184F82DAD24431B88F8 /* NLSF_stabilize.c */; };
-		A4C59315E5A0C6FA6995E8D4 /* fingerprint_matcher.cpp in Sources */ = {isa = PBXBuildFile; fileRef = CF8B0E84E0549B056062C1B3 /* fingerprint_matcher.cpp */; };
 		A53B5DA447372197C0886D97 /* WiFiImportService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B812107FEC94FB79B8F98639 /* WiFiImportService.swift */; };
 		A54756D1F500D02EDB80CF34 /* tableofcontentsframe.cpp in Sources */ = {isa = PBXBuildFile; fileRef = EA19D28EDEB1B8643A2D0F84 /* tableofcontentsframe.cpp */; };
 		A564DF2FA2A050AA99DD7175 /* RemoteFileProviderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DBB903A570AAE4A6E5955D22 /* RemoteFileProviderTests.swift */; };
@@ -318,7 +303,6 @@
 		ACB16F3E69C846C892B954CB /* entropy_utils.c in Sources */ = {isa = PBXBuildFile; fileRef = 5BD985A17387DEA423BDE99E /* entropy_utils.c */; };
 		AD8D25044D59B0ABB1CF612E /* quant_bands.c in Sources */ = {isa = PBXBuildFile; fileRef = DCC0D2B8798AA189460060B5 /* quant_bands.c */; };
 		AE3633A98E1341DFF705BD62 /* LyricsModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57AE5E06E674468E59C4AF90 /* LyricsModels.swift */; };
-		AFE5701FB104E3BAE3AB5E45 /* base64.cpp in Sources */ = {isa = PBXBuildFile; fileRef = FCA46A43D708974A1FDBF696 /* base64.cpp */; };
 		B288CD5B0A887F7902F7BD98 /* info.c in Sources */ = {isa = PBXBuildFile; fileRef = B4F5B1463A2A93722EDFA30A /* info.c */; };
 		B33D280C87784B37AF1F7EE8 /* codebook.c in Sources */ = {isa = PBXBuildFile; fileRef = 686B5AFC4C640D7150D5FF98 /* codebook.c */; };
 		B387E135361CC6CFDA15F5F1 /* WholeFileIO.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 8D96B13633B60712BDA287A2 /* WholeFileIO.cpp */; };
@@ -380,7 +364,6 @@
 		D5908DC45C7628947A10FE8E /* MTAudioDecoderBridge.mm in Sources */ = {isa = PBXBuildFile; fileRef = D734878D563D3160449C6D2C /* MTAudioDecoderBridge.mm */; };
 		D67DFB81AFD97F8B0C7805D6 /* mp4qtchapterlist.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D3DFC54EF135CE36B6AB4284 /* mp4qtchapterlist.cpp */; };
 		D714926800EE04C21E9D985A /* urllinkframe.cpp in Sources */ = {isa = PBXBuildFile; fileRef = ED10DB69DA0D862CE590D156 /* urllinkframe.cpp */; };
-		D771891270073E4761B8946E /* chromaprint.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 23925C0C3E6E158320CFC6F8 /* chromaprint.cpp */; };
 		D86CD26220A7884EE3DB0C8B /* unpack_floats.c in Sources */ = {isa = PBXBuildFile; fileRef = AF7E8C0FC0110B86A9818B79 /* unpack_floats.c */; };
 		D8BE0BB24C9E3DE057B7871F /* asfproperties.cpp in Sources */ = {isa = PBXBuildFile; fileRef = DCF6CE4264C7ABCC608B80BF /* asfproperties.cpp */; };
 		D9CC2D49220BDC16E6EBEF54 /* tables_pulses_per_block.c in Sources */ = {isa = PBXBuildFile; fileRef = 2058FEDA7EE41E9BAFEC9E55 /* tables_pulses_per_block.c */; };
@@ -391,7 +374,6 @@
 		DBD9C54122C9F3AE242DBD9A /* synthesis.c in Sources */ = {isa = PBXBuildFile; fileRef = 7E5139B8132ECCF13DAC9C70 /* synthesis.c */; };
 		DC6D15E5AD6A90963EEFCA13 /* MusicRecognitionService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52FCF17EB854482C14D31D07 /* MusicRecognitionService.swift */; };
 		DD1AB53D3EF83449631AAC36 /* floor1.c in Sources */ = {isa = PBXBuildFile; fileRef = C6B0363E1000D836468BA264 /* floor1.c */; };
-		DE03131FB8A0C7BC09608C81 /* fingerprinter.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A322694EED58A89A2AEDAA84 /* fingerprinter.cpp */; };
 		DEF511C1EE5AD7B99CCBC77C /* libWavPack.a in Frameworks */ = {isa = PBXBuildFile; fileRef = FE1398822F50378BAD2F25AE /* libWavPack.a */; };
 		DF2382BDB4423973B4CF40F3 /* ArtworkView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBBD471DC6B72DAC96E8AB70 /* ArtworkView.swift */; };
 		DF9FD25832565875D5C162FD /* CoverArtUITestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = D551D50A36D7582B6F8379A7 /* CoverArtUITestSupport.swift */; };
@@ -410,7 +392,6 @@
 		E5C6AE126B4633A163D39450 /* ownershipframe.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 2A6F9BCE855A201251087067 /* ownershipframe.cpp */; };
 		E5F3B160C1A4F0973B9246E7 /* popularimeterframe.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4EFCA55CFE1938835CDC5DF0 /* popularimeterframe.cpp */; };
 		E6A7599B27DD571E71C7ABC2 /* attachedpictureframe.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 9698A466FA0E277B08DA860B /* attachedpictureframe.cpp */; };
-		E96A2E2EDFA45CDDB75789A0 /* fingerprint_calculator.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5FE3AF5492F69F39607345F1 /* fingerprint_calculator.cpp */; };
 		E9F76A36D82239ADFEACB37C /* decode_core.c in Sources */ = {isa = PBXBuildFile; fileRef = 6B5BB0A77088718DD7A5FD76 /* decode_core.c */; };
 		EA947C9C4B9C3F5C4CEDCAEA /* wavfile.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 3EBA876FD7E2FA8B4FED14E4 /* wavfile.cpp */; };
 		EAB69EBD857E0943301D76C5 /* AudioFileStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C555F0107DC55686186D5626 /* AudioFileStoreTests.swift */; };
@@ -423,14 +404,12 @@
 		ED3174FC082AC59B4AF83355 /* AudioMetadataBackup.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9F7CA9D8CFAA27D96D3861F /* AudioMetadataBackup.swift */; };
 		EDD9CB70168FD24C320EF9EF /* GenreLocalization.swift in Sources */ = {isa = PBXBuildFile; fileRef = A33E08AC468E73081E6181B2 /* GenreLocalization.swift */; };
 		EE12122A5F41132998AC96BA /* APEInfo.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 3D9824EE96BB263277609187 /* APEInfo.cpp */; };
-		F026FB4AC176612B798B1031 /* fingerprint_decompressor.cpp in Sources */ = {isa = PBXBuildFile; fileRef = F002C23B0ADB891998FF5C8F /* fingerprint_decompressor.cpp */; };
 		F1BDF2F1A7A0F18361C79CCC /* modfile.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 29999A2E64F9AC1B3DBBC306 /* modfile.cpp */; };
 		F25F90A1D7758EE851B49BB1 /* libTagLib.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 4C529CB3AFAEB278C3D3401E /* libTagLib.a */; };
 		F2ACE36B9DBC93632F2AB6D1 /* eventtimingcodesframe.cpp in Sources */ = {isa = PBXBuildFile; fileRef = E0596E2518C501D2CC428D62 /* eventtimingcodesframe.cpp */; };
 		F2CF319C2D6C86253D20F0EE /* MusicServerConnectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F2CA103A63E5AA8D34F74C8 /* MusicServerConnectionTests.swift */; };
 		F394B053FA12C62DFBCF76DD /* ConnectionDownloads.swift in Sources */ = {isa = PBXBuildFile; fileRef = 423262B125132F66C53C42BB /* ConnectionDownloads.swift */; };
 		F3AB35D6A64F6698F3597D02 /* GlobalFunctions.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 441CC5819C6ABECEC24002EA /* GlobalFunctions.cpp */; };
-		F3E6A7042253F2E0BFF94C06 /* Accelerate.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3A4A2E4A8683AF67D524B9C1 /* Accelerate.framework */; };
 		F40B5F60A31303BA63D8266D /* asffile.cpp in Sources */ = {isa = PBXBuildFile; fileRef = CD8F3E3DA7BF657322716C73 /* asffile.cpp */; };
 		F48AC306DC7A250C01D5E1BC /* podcastframe.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A6BC670D78A604DA34C7A1BB /* podcastframe.cpp */; };
 		F63A07F515C93B35452E9259 /* mp4tag.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6CB58FA72E4A3CD6157E245A /* mp4tag.cpp */; };
@@ -508,13 +487,6 @@
 			remoteGlobalIDString = 225944FE5ECF0CF094C9CCC3;
 			remoteInfo = WavPack;
 		};
-		F461359BC2D31658FDEE3C99 /* PBXContainerItemProxy */ = {
-			isa = PBXContainerItemProxy;
-			containerPortal = 943441884F65A8391D9D9F3A /* Project object */;
-			proxyType = 1;
-			remoteGlobalIDString = 7D36F42F180137BB1A6458FA;
-			remoteInfo = Chromaprint;
-		};
 		FC8ACFA0892AAC09A722DD17 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 943441884F65A8391D9D9F3A /* Project object */;
@@ -526,7 +498,6 @@
 
 /* Begin PBXFileReference section */
 		001A3827FF546AFBB45F1247 /* framing.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = framing.c; sourceTree = "<group>"; };
-		006D7C32194E2B0A83DA9734 /* APIKeyStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIKeyStore.swift; sourceTree = "<group>"; };
 		00E1359CB894D6567DCDD459 /* pitch.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = pitch.c; sourceTree = "<group>"; };
 		010501708BB46106F5F32973 /* AntiPredictorOld.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = AntiPredictorOld.cpp; sourceTree = "<group>"; };
 		02A7AAEB3F5B98FC4C23A21B /* UnBitArray.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = UnBitArray.cpp; sourceTree = "<group>"; };
@@ -554,7 +525,6 @@
 		12B100957FBEDB99BFC67FD4 /* rifffile.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = rifffile.cpp; sourceTree = "<group>"; };
 		1303726C3225054297F5A69A /* UnBitArrayOld.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = UnBitArrayOld.cpp; sourceTree = "<group>"; };
 		142562E8F2778EAB20DD3D98 /* matroskasimpletag.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = matroskasimpletag.cpp; sourceTree = "<group>"; };
-		149EF7A185CD40886A0932F9 /* image_builder.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = image_builder.cpp; sourceTree = "<group>"; };
 		1540DB613F159CF22FA880D1 /* ebmlstringelement.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ebmlstringelement.cpp; sourceTree = "<group>"; };
 		15CD85AA21079E3DBF833626 /* uniquefileidentifierframe.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = uniquefileidentifierframe.cpp; sourceTree = "<group>"; };
 		15EFDF1551CA03E25432701A /* matroskaseekhead.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = matroskaseekhead.cpp; sourceTree = "<group>"; };
@@ -583,7 +553,6 @@
 		22DD245AB0708F99C98768C1 /* tbytevectorlist.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = tbytevectorlist.cpp; sourceTree = "<group>"; };
 		2301A97207CC17A0D4A3E634 /* MusicServerHTTP.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicServerHTTP.swift; sourceTree = "<group>"; };
 		23325AABDB674DA58F7D3B27 /* Interim.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = Interim.cpp; sourceTree = "<group>"; };
-		23925C0C3E6E158320CFC6F8 /* chromaprint.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = chromaprint.cpp; sourceTree = "<group>"; };
 		23F6F032716E302B017B377B /* pitch_est_tables.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = pitch_est_tables.c; sourceTree = "<group>"; };
 		24247F31A512C6A13F65C0FE /* matroskaproperties.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = matroskaproperties.cpp; sourceTree = "<group>"; };
 		27E9ED9CFF94E76488302A4F /* mpegheader.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = mpegheader.cpp; sourceTree = "<group>"; };
@@ -616,8 +585,6 @@
 		38731ED247F561BFDDBA9FA0 /* laplace.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = laplace.c; sourceTree = "<group>"; };
 		38C09C344F6F5BACF2D1F60D /* vorbisproperties.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = vorbisproperties.cpp; sourceTree = "<group>"; };
 		395713ADEBA918C83E7F5418 /* mdct.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = mdct.c; sourceTree = "<group>"; };
-		3A4A2E4A8683AF67D524B9C1 /* Accelerate.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Accelerate.framework; path = System/Library/Frameworks/Accelerate.framework; sourceTree = SDKROOT; };
-		3A6EFF31EF00DBA7657DA948 /* fft_lib_vdsp.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = fft_lib_vdsp.cpp; sourceTree = "<group>"; };
 		3C4FB05E6AF114F24AB97C8C /* ProStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProStoreTests.swift; sourceTree = "<group>"; };
 		3C505B8C7C811F58CED2B8BF /* mp4stem.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = mp4stem.cpp; sourceTree = "<group>"; };
 		3D4C39708A3D7990FFFA8529 /* dec_API.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = dec_API.c; sourceTree = "<group>"; };
@@ -633,7 +600,6 @@
 		40300959F46C46C49A941621 /* entdec.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = entdec.c; sourceTree = "<group>"; };
 		4099F7FB93065DA4463CFFDB /* RestorePreviewSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RestorePreviewSheet.swift; sourceTree = "<group>"; };
 		418640FC88F75E37E8103151 /* read_words.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = read_words.c; sourceTree = "<group>"; };
-		41D924FB771100F9D82CBAC4 /* chroma_resampler.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = chroma_resampler.cpp; sourceTree = "<group>"; };
 		4219BC9F73C6F7C6F32D5D8E /* id3v1genres.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = id3v1genres.cpp; sourceTree = "<group>"; };
 		423262B125132F66C53C42BB /* ConnectionDownloads.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionDownloads.swift; sourceTree = "<group>"; };
 		42360C23139E8586C44ABBA6 /* MusTag.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = MusTag.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -682,8 +648,6 @@
 		52FCF17EB854482C14D31D07 /* MusicRecognitionService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicRecognitionService.swift; sourceTree = "<group>"; };
 		539B16515CD5FC1AB5B29355 /* tstringlist.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = tstringlist.cpp; sourceTree = "<group>"; };
 		54CA9D21F0047E403FCE3CD1 /* mpcproperties.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = mpcproperties.cpp; sourceTree = "<group>"; };
-		54D008E264DFB84173B5A892 /* fft.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = fft.cpp; sourceTree = "<group>"; };
-		5527DA386C38414DF1C9F0BA /* resample2.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = resample2.c; sourceTree = "<group>"; };
 		5531A1B36042D4272FAAB06E /* id3v1tag.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = id3v1tag.cpp; sourceTree = "<group>"; };
 		55579A1D6E8B60B7D177E4B1 /* celt.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = celt.c; sourceTree = "<group>"; };
 		5634952D56665FBABD26E1A2 /* id3v2framefactory.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = id3v2framefactory.cpp; sourceTree = "<group>"; };
@@ -699,10 +663,8 @@
 		5A844FEB51E7438CF5763812 /* MainTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainTabView.swift; sourceTree = "<group>"; };
 		5BD985A17387DEA423BDE99E /* entropy_utils.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = entropy_utils.c; sourceTree = "<group>"; };
 		5C82EA0CB417628A38C243F8 /* opus_multistream_decoder.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = opus_multistream_decoder.c; sourceTree = "<group>"; };
-		5D372EEF06103EBF2D558381 /* fingerprint_compressor.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = fingerprint_compressor.cpp; sourceTree = "<group>"; };
 		5D598EB604C4D51EC3233DAA /* unpack_seek.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = unpack_seek.c; sourceTree = "<group>"; };
 		5F6DA98448D048B7B123B548 /* resampler_private_up2_HQ.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = resampler_private_up2_HQ.c; sourceTree = "<group>"; };
-		5FE3AF5492F69F39607345F1 /* fingerprint_calculator.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = fingerprint_calculator.cpp; sourceTree = "<group>"; };
 		611076F922DC87F6F4D79C69 /* Fixtures */ = {isa = PBXFileReference; lastKnownFileType = folder; name = Fixtures; path = Tests/Fixtures; sourceTree = SOURCE_ROOT; };
 		613B193C9133D765B9DB8988 /* vorbisfile.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = vorbisfile.cpp; sourceTree = "<group>"; };
 		615067D42B7331569C4D6CD6 /* NNFilter.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = NNFilter.cpp; sourceTree = "<group>"; };
@@ -711,7 +673,6 @@
 		63397286511FDB7C295194ED /* mp4coverart.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = mp4coverart.cpp; sourceTree = "<group>"; };
 		6489D95B7728CAEAE8AEC41D /* MTVorbisDecoder.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = MTVorbisDecoder.cpp; sourceTree = "<group>"; };
 		64D803BDC80A698F3FA487AD /* floor0.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = floor0.c; sourceTree = "<group>"; };
-		6692DE6440935E337C7291F5 /* fingerprinter_configuration.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = fingerprinter_configuration.cpp; sourceTree = "<group>"; };
 		6696551FF71792FD7C6C6E60 /* tpicturetype.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = tpicturetype.cpp; sourceTree = "<group>"; };
 		683B3B2F068C08DC2CA2044D /* speexproperties.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = speexproperties.cpp; sourceTree = "<group>"; };
 		686B5AFC4C640D7150D5FF98 /* codebook.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = codebook.c; sourceTree = "<group>"; };
@@ -726,7 +687,6 @@
 		6D8B202B2C373263B942E947 /* APEDecompress.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = APEDecompress.cpp; sourceTree = "<group>"; };
 		6DA3E51AB3F605128E71470B /* LocalFileDeletion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalFileDeletion.swift; sourceTree = "<group>"; };
 		6DA605579E23237C32A20ED4 /* ProView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProView.swift; sourceTree = "<group>"; };
-		6E0ABF603D3ACE22800BC4CD /* libChromaprint.a */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = archive.ar; path = libChromaprint.a; sourceTree = BUILT_PRODUCTS_DIR; };
 		6E3B1E5E89C0C54E4CF21FE4 /* mp4chapter.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = mp4chapter.cpp; sourceTree = "<group>"; };
 		6E5452DBF53700E3A5FD4B81 /* MusicServerFileProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicServerFileProvider.swift; sourceTree = "<group>"; };
 		6EB1947113289D6A17DD6355 /* libz.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libz.tbd; path = usr/lib/libz.tbd; sourceTree = SDKROOT; };
@@ -739,14 +699,12 @@
 		713105E5545DE9CA81C11B63 /* shortenproperties.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = shortenproperties.cpp; sourceTree = "<group>"; };
 		713731BF770E842AFB9B550C /* infotag.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = infotag.cpp; sourceTree = "<group>"; };
 		72097A2B45740AF7A85AAB7B /* NativeAudioTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeAudioTests.swift; sourceTree = "<group>"; };
-		720F16D065EFC0AA46EE6C81 /* chroma_filter.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = chroma_filter.cpp; sourceTree = "<group>"; };
 		7216B73E262CC9B814BEF348 /* unsynchronizedlyricsframe.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = unsynchronizedlyricsframe.cpp; sourceTree = "<group>"; };
 		7225B47AA1ED0A4F83546EFA /* stream.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = stream.c; sourceTree = "<group>"; };
 		72503631DC3F36BBD8E892C3 /* decorr_utils.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = decorr_utils.c; sourceTree = "<group>"; };
 		72FC0F7767F87CB4B9DEAB3C /* id3v2synchdata.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = id3v2synchdata.cpp; sourceTree = "<group>"; };
 		736FFD5B15C0860FAF3E4C28 /* AntiPredictorHighOld.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = AntiPredictorHighOld.cpp; sourceTree = "<group>"; };
 		74E70DE3E120CDB711EEEFF4 /* id3v2footer.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = id3v2footer.cpp; sourceTree = "<group>"; };
-		750A79705E076C8F4C05F469 /* silence_remover.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = silence_remover.cpp; sourceTree = "<group>"; };
 		75689FEACE332682F8F337DC /* tables_gain.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = tables_gain.c; sourceTree = "<group>"; };
 		75872014B55B0FE6D7CD7627 /* libOpus.a */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = archive.ar; path = libOpus.a; sourceTree = BUILT_PRODUCTS_DIR; };
 		7620ED361FC36BCB099EBC4F /* tdebug.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = tdebug.cpp; sourceTree = "<group>"; };
@@ -766,7 +724,6 @@
 		804E43347DBE49574B233F24 /* id3v2extendedheader.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = id3v2extendedheader.cpp; sourceTree = "<group>"; };
 		815E7C39FD411FB56CCC75E0 /* xmfile.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = xmfile.cpp; sourceTree = "<group>"; };
 		81872A5B7061E6AC32CB88FF /* tdebuglistener.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = tdebuglistener.cpp; sourceTree = "<group>"; };
-		833075840DB6A1765275A01B /* spectrum.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = spectrum.cpp; sourceTree = "<group>"; };
 		8336BB5D8C446F3BC39E780E /* flacunknownmetadatablock.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = flacunknownmetadatablock.cpp; sourceTree = "<group>"; };
 		838A56D3719594EE86D3EDA9 /* MusicKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = MusicKit.framework; path = System/Library/Frameworks/MusicKit.framework; sourceTree = SDKROOT; };
 		83F3DB720E7F4B438A630298 /* ebmlmksegment.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ebmlmksegment.cpp; sourceTree = "<group>"; };
@@ -793,6 +750,7 @@
 		9163C953646AEB9009F90931 /* LPC_analysis_filter.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = LPC_analysis_filter.c; sourceTree = "<group>"; };
 		922A49C90634464C794EBB4F /* envelope.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = envelope.c; sourceTree = "<group>"; };
 		922E05B37E416B209B69C0B8 /* mpegproperties.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = mpegproperties.cpp; sourceTree = "<group>"; };
+		927E3B96C4625CF4BB852A18 /* LegacyRecognitionCleanup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LegacyRecognitionCleanup.swift; sourceTree = "<group>"; };
 		927EB57BAFC8FF35DEE53452 /* CharacterHelper.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = CharacterHelper.cpp; sourceTree = "<group>"; };
 		928903AADF248B0BFD4F8D67 /* id3v2tag.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = id3v2tag.cpp; sourceTree = "<group>"; };
 		92EC2E0711820B125D5AB414 /* BackupHistoryIndexTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupHistoryIndexTests.swift; sourceTree = "<group>"; };
@@ -800,7 +758,6 @@
 		95B59F29F849424B23302886 /* MTTagBridge.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = MTTagBridge.mm; sourceTree = "<group>"; };
 		95C40D2CD10C85A28CF0D6ED /* flacpicture.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = flacpicture.cpp; sourceTree = "<group>"; };
 		9698A466FA0E277B08DA860B /* attachedpictureframe.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = attachedpictureframe.cpp; sourceTree = "<group>"; };
-		97B40A4201DEF7D37E3A26A5 /* chroma.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = chroma.cpp; sourceTree = "<group>"; };
 		97C67AAD647317535DCDC23A /* flacmetadatablock.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = flacmetadatablock.cpp; sourceTree = "<group>"; };
 		9854F6FF69146ABC9118F440 /* OnboardingPermissions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingPermissions.swift; sourceTree = "<group>"; };
 		9923FD1A5E99767EE2F58F19 /* Prepare.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = Prepare.cpp; sourceTree = "<group>"; };
@@ -815,7 +772,6 @@
 		9F5EE2AE135B0273C5AD3F17 /* fileref.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = fileref.cpp; sourceTree = "<group>"; };
 		9F7C1D48898AF0A1EB1A0F72 /* CPUFeatures.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = CPUFeatures.cpp; sourceTree = "<group>"; };
 		A0661A3E1BD9D94A79A26690 /* shortentag.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = shortentag.cpp; sourceTree = "<group>"; };
-		A322694EED58A89A2AEDAA84 /* fingerprinter.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = fingerprinter.cpp; sourceTree = "<group>"; };
 		A33E08AC468E73081E6181B2 /* GenreLocalization.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GenreLocalization.swift; sourceTree = "<group>"; };
 		A348CB1C4707A90BE41ADBE3 /* unpack_dsd.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = unpack_dsd.c; sourceTree = "<group>"; };
 		A3D6DD10236FC56A97641548 /* res0.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = res0.c; sourceTree = "<group>"; };
@@ -849,7 +805,6 @@
 		B8947D3C152AE7B608DB558A /* NNFilterSSE4.1.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = NNFilterSSE4.1.cpp; sourceTree = "<group>"; };
 		BAE335AAD1D773E1E80C4160 /* ebmlelement.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ebmlelement.cpp; sourceTree = "<group>"; };
 		BB6F1698ABABE3FA4E2447F8 /* NNFilterAVX2.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = NNFilterAVX2.cpp; sourceTree = "<group>"; };
-		BC06A08D1109A277FBD25119 /* audio_processor.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = audio_processor.cpp; sourceTree = "<group>"; };
 		BCE7AC35A4254DEBFEC9B0D3 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		BD2146295077FBB8E3CB49F5 /* FileHandle+AudioStreaming.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "FileHandle+AudioStreaming.swift"; sourceTree = "<group>"; };
 		BD2F2B9CC25FAE36E9BEF773 /* ConnectionAddressTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionAddressTests.swift; sourceTree = "<group>"; };
@@ -882,7 +837,6 @@
 		CD0DAC016BC89D9F9364E2A5 /* matroskatag.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = matroskatag.cpp; sourceTree = "<group>"; };
 		CD6612A6F7AEA11AE121E0CD /* tbytevector.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = tbytevector.cpp; sourceTree = "<group>"; };
 		CD8F3E3DA7BF657322716C73 /* asffile.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = asffile.cpp; sourceTree = "<group>"; };
-		CF8B0E84E0549B056062C1B3 /* fingerprint_matcher.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = fingerprint_matcher.cpp; sourceTree = "<group>"; };
 		CF8B7C440D290CC069CA14A3 /* NNFilterSSE2.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = NNFilterSSE2.cpp; sourceTree = "<group>"; };
 		CFD90D94BEBDD9578710D0BF /* window.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = window.c; sourceTree = "<group>"; };
 		CFE5A8C2F87D7B3C77CA6DEC /* ServerCertificateTrust.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerCertificateTrust.swift; sourceTree = "<group>"; };
@@ -906,7 +860,6 @@
 		D9209EC15CF897D35DD50B65 /* oggflacfile.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = oggflacfile.cpp; sourceTree = "<group>"; };
 		D93CD27562154D464B60054C /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		D951D436DA1959968D9DEEA2 /* LyricsViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricsViews.swift; sourceTree = "<group>"; };
-		D968BE3701E03C8B0037F1CC /* simhash.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = simhash.cpp; sourceTree = "<group>"; };
 		DAA59B5041B8DE7D31CCE423 /* apefile.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = apefile.cpp; sourceTree = "<group>"; };
 		DB44DA1F4058B6FC344999D2 /* resampler.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = resampler.c; sourceTree = "<group>"; };
 		DBB903A570AAE4A6E5955D22 /* RemoteFileProviderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteFileProviderTests.swift; sourceTree = "<group>"; };
@@ -951,7 +904,6 @@
 		ED10DB69DA0D862CE590D156 /* urllinkframe.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = urllinkframe.cpp; sourceTree = "<group>"; };
 		ED794F75BA57F49D617D73DD /* mpegfile.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = mpegfile.cpp; sourceTree = "<group>"; };
 		EDDFBE0174A32795D1204DC0 /* AudioContainer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioContainer.swift; sourceTree = "<group>"; };
-		F002C23B0ADB891998FF5C8F /* fingerprint_decompressor.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = fingerprint_decompressor.cpp; sourceTree = "<group>"; };
 		F0C9029AEC20ECB12FD68AB3 /* registry.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = registry.c; sourceTree = "<group>"; };
 		F0D9ED5E6C4D0F70B10A31C3 /* SMBFileProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SMBFileProvider.swift; sourceTree = "<group>"; };
 		F2232E6669B6D681EC89DB7F /* ebmlutils.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ebmlutils.cpp; sourceTree = "<group>"; };
@@ -967,7 +919,6 @@
 		FA85429D5B1DC0A3D1C5878B /* relativevolumeframe.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = relativevolumeframe.cpp; sourceTree = "<group>"; };
 		FB8FD423CA09AE4A7E99FDC6 /* wavproperties.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = wavproperties.cpp; sourceTree = "<group>"; };
 		FC1C41E48C91A5E04DCEADCD /* ReviewFlowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewFlowTests.swift; sourceTree = "<group>"; };
-		FCA46A43D708974A1FDBF696 /* base64.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = base64.cpp; sourceTree = "<group>"; };
 		FD053E589E4B07120B39184D /* oggpage.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = oggpage.cpp; sourceTree = "<group>"; };
 		FDABA7DF9A58E3B4C367BC7E /* internal.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = internal.c; sourceTree = "<group>"; };
 		FE1398822F50378BAD2F25AE /* libWavPack.a */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = archive.ar; path = libWavPack.a; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -986,10 +937,8 @@
 				DEF511C1EE5AD7B99CCBC77C /* libWavPack.a in Frameworks */,
 				FEE7EB3E2E6CB2E2D031BD86 /* libMonkeysAudio.a in Frameworks */,
 				F25F90A1D7758EE851B49BB1 /* libTagLib.a in Frameworks */,
-				38131681F68C74A95E9628FF /* libChromaprint.a in Frameworks */,
 				4A3C550A3A983B1A139F810F /* SMBClient in Frameworks */,
 				AAF25FC1BEA2600B1E497F61 /* StoreKit.framework in Frameworks */,
-				F3E6A7042253F2E0BFF94C06 /* Accelerate.framework in Frameworks */,
 				336AAB19DB59A2082D8A7BDF /* AVFoundation.framework in Frameworks */,
 				19A33280E212A0FF036586EB /* ShazamKit.framework in Frameworks */,
 				3DD08EEED7AB50762CEAFDB1 /* MusicKit.framework in Frameworks */,
@@ -1071,14 +1020,6 @@
 			path = opus;
 			sourceTree = "<group>";
 		};
-		11A3B8F91AF37DFC24049A47 /* chromaprint-1.6.2 */ = {
-			isa = PBXGroup;
-			children = (
-				D365956FA9E201DF647099A5 /* src */,
-			);
-			path = "chromaprint-1.6.2";
-			sourceTree = "<group>";
-		};
 		1561C33B7356BBB842FEE2D3 /* mpc */ = {
 			isa = PBXGroup;
 			children = (
@@ -1141,14 +1082,6 @@
 				4F9153A734474A3B0D982DEA /* modtag.cpp */,
 			);
 			path = mod;
-			sourceTree = "<group>";
-		};
-		2DB459FA9836B239BCF20E72 /* avresample */ = {
-			isa = PBXGroup;
-			children = (
-				5527DA386C38414DF1C9F0BA /* resample2.c */,
-			);
-			path = avresample;
 			sourceTree = "<group>";
 		};
 		327AF47E8F785662D1FC2E85 /* flac */ = {
@@ -1319,7 +1252,6 @@
 		6BFE9923D0DC93988D6013DD /* Frameworks */ = {
 			isa = PBXGroup;
 			children = (
-				3A4A2E4A8683AF67D524B9C1 /* Accelerate.framework */,
 				1FD5A9D335DC41CF7ADCB701 /* AVFoundation.framework */,
 				C3AFEF4885EE408563D14718 /* ImageIO.framework */,
 				6EB1947113289D6A17DD6355 /* libz.tbd */,
@@ -1328,14 +1260,6 @@
 				ACCBD66EA27B490E61B9AA60 /* StoreKit.framework */,
 			);
 			name = Frameworks;
-			sourceTree = "<group>";
-		};
-		71E242AC58597FAA819175FF /* utils */ = {
-			isa = PBXGroup;
-			children = (
-				FCA46A43D708974A1FDBF696 /* base64.cpp */,
-			);
-			path = utils;
 			sourceTree = "<group>";
 		};
 		76C565B41AA8A934F2A5406B /* ogg */ = {
@@ -1436,7 +1360,6 @@
 		86356EB15FB550A356C4053C /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				6E0ABF603D3ACE22800BC4CD /* libChromaprint.a */,
 				A761016D8A2BE38B3A7B52C8 /* libMonkeysAudio.a */,
 				E63DD6E5418237E1E132ECE4 /* libOgg.a */,
 				75872014B55B0FE6D7CD7627 /* libOpus.a */,
@@ -1463,7 +1386,6 @@
 		91B0923052EA8914543D81B4 /* Services */ = {
 			isa = PBXGroup;
 			children = (
-				006D7C32194E2B0A83DA9734 /* APIKeyStore.swift */,
 				5A0F5A06809850A908664C88 /* AppleMusicMetadataService.swift */,
 				EDDFBE0174A32795D1204DC0 /* AudioContainer.swift */,
 				A9601DDBABD2DF107B95D6FA /* AudioFileStore.swift */,
@@ -1473,6 +1395,7 @@
 				709F04E888C53C79B6CE88BB /* CoverArtService.swift */,
 				D551D50A36D7582B6F8379A7 /* CoverArtUITestSupport.swift */,
 				BD2146295077FBB8E3CB49F5 /* FileHandle+AudioStreaming.swift */,
+				927E3B96C4625CF4BB852A18 /* LegacyRecognitionCleanup.swift */,
 				0CBA7BEF06C8019612986806 /* LibraryIndex.swift */,
 				3FD0C5696E0ACB3D35A88A4E /* LocalLibraryAccess.swift */,
 				B0324A08C5721C7EBC97FD7D /* LocalPCMStream.swift */,
@@ -1661,7 +1584,6 @@
 		C0911548563546F47CA3F1E8 /* Vendor */ = {
 			isa = PBXGroup;
 			children = (
-				11A3B8F91AF37DFC24049A47 /* chromaprint-1.6.2 */,
 				AE70E796BAFD2EB53C334012 /* libogg-1.3.6 */,
 				98E13019DD06A46ED0B5E9AE /* libvorbis-1.3.7 */,
 				FB79BFA933A33FA0BD698D4D /* monkeys-audio-13.50 */,
@@ -1715,32 +1637,6 @@
 				00244560F74861EF65DA4FC5 /* id3v2 */,
 			);
 			path = mpeg;
-			sourceTree = "<group>";
-		};
-		D365956FA9E201DF647099A5 /* src */ = {
-			isa = PBXGroup;
-			children = (
-				BC06A08D1109A277FBD25119 /* audio_processor.cpp */,
-				720F16D065EFC0AA46EE6C81 /* chroma_filter.cpp */,
-				41D924FB771100F9D82CBAC4 /* chroma_resampler.cpp */,
-				97B40A4201DEF7D37E3A26A5 /* chroma.cpp */,
-				23925C0C3E6E158320CFC6F8 /* chromaprint.cpp */,
-				3A6EFF31EF00DBA7657DA948 /* fft_lib_vdsp.cpp */,
-				54D008E264DFB84173B5A892 /* fft.cpp */,
-				5FE3AF5492F69F39607345F1 /* fingerprint_calculator.cpp */,
-				5D372EEF06103EBF2D558381 /* fingerprint_compressor.cpp */,
-				F002C23B0ADB891998FF5C8F /* fingerprint_decompressor.cpp */,
-				CF8B0E84E0549B056062C1B3 /* fingerprint_matcher.cpp */,
-				6692DE6440935E337C7291F5 /* fingerprinter_configuration.cpp */,
-				A322694EED58A89A2AEDAA84 /* fingerprinter.cpp */,
-				149EF7A185CD40886A0932F9 /* image_builder.cpp */,
-				750A79705E076C8F4C05F469 /* silence_remover.cpp */,
-				D968BE3701E03C8B0037F1CC /* simhash.cpp */,
-				833075840DB6A1765275A01B /* spectrum.cpp */,
-				2DB459FA9836B239BCF20E72 /* avresample */,
-				71E242AC58597FAA819175FF /* utils */,
-			);
-			path = src;
 			sourceTree = "<group>";
 		};
 		DF87B59F6033CC8704F4B5B8 /* asf */ = {
@@ -2028,23 +1924,6 @@
 			productReference = 90BEF3D1BC7752923CC25314 /* MusTagTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
-		7D36F42F180137BB1A6458FA /* Chromaprint */ = {
-			isa = PBXNativeTarget;
-			buildConfigurationList = 1ADC55686C90E8FF2E0E5C18 /* Build configuration list for PBXNativeTarget "Chromaprint" */;
-			buildPhases = (
-				86B14B16CB5A906FE5F79086 /* Sources */,
-			);
-			buildRules = (
-			);
-			dependencies = (
-			);
-			name = Chromaprint;
-			packageProductDependencies = (
-			);
-			productName = Chromaprint;
-			productReference = 6E0ABF603D3ACE22800BC4CD /* libChromaprint.a */;
-			productType = "com.apple.product-type.library.static";
-		};
 		8002FCD776BC5D4528E88AFF /* Vorbis */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = 6A048708D0DA144B6E699648 /* Build configuration list for PBXNativeTarget "Vorbis" */;
@@ -2097,7 +1976,6 @@
 				31D36BB13A62B0E9C064646B /* PBXTargetDependency */,
 				ED96AD4A5151158EB0F7130C /* PBXTargetDependency */,
 				D10D3C864FF2D6A69C31A705 /* PBXTargetDependency */,
-				A617963D98A5DBC6A7FB9A20 /* PBXTargetDependency */,
 			);
 			name = MusTag;
 			packageProductDependencies = (
@@ -2209,9 +2087,6 @@
 					5E7F3A34B1EF38E6961CC4BF = {
 						ProvisioningStyle = Automatic;
 					};
-					7D36F42F180137BB1A6458FA = {
-						ProvisioningStyle = Automatic;
-					};
 					8002FCD776BC5D4528E88AFF = {
 						ProvisioningStyle = Automatic;
 					};
@@ -2265,7 +2140,6 @@
 				225944FE5ECF0CF094C9CCC3 /* WavPack */,
 				C6A873F587FB5C178C61F7F6 /* MonkeysAudio */,
 				E1A9A00EA1D4551CC273837A /* TagLib */,
-				7D36F42F180137BB1A6458FA /* Chromaprint */,
 				B55FB4AC5B437483D908F155 /* MusTag */,
 				5E7F3A34B1EF38E6961CC4BF /* MusTagTests */,
 				BFB27A77AF34FB5807B282B1 /* MusTagUITests */,
@@ -2327,7 +2201,6 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				25DB6335FCF16A907DC74CB7 /* APIKeyStore.swift in Sources */,
 				229C2B11D0B5EA03285557DF /* ActiveTaskBanner.swift in Sources */,
 				7E88B92E28703A46BDF2F2F6 /* ActiveTaskBannerState.swift in Sources */,
 				342AA42A655BD1C389A0B1F2 /* AppModel.swift in Sources */,
@@ -2358,6 +2231,7 @@
 				FC4283378C02E5D5B5704C87 /* FileHandle+AudioStreaming.swift in Sources */,
 				EDD9CB70168FD24C320EF9EF /* GenreLocalization.swift in Sources */,
 				1C2CC932BB01F4356328C283 /* LRCLIBService.swift in Sources */,
+				16683EAB70D9FCFA6C726D1E /* LegacyRecognitionCleanup.swift in Sources */,
 				0C81453152E73F1FE86DEFCF /* LibraryIndex.swift in Sources */,
 				7E157D4874CEAAC06DD7AC0A /* LibraryView.swift in Sources */,
 				5167545473A5FF444DCAD1FE /* LocalDeletionView.swift in Sources */,
@@ -2537,32 +2411,6 @@
 				DBD9C54122C9F3AE242DBD9A /* synthesis.c in Sources */,
 				15E1565DDAD6AEEDEB933E6C /* vorbisfile.c in Sources */,
 				11D6A2904E75121933EB967C /* window.c in Sources */,
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-		86B14B16CB5A906FE5F79086 /* Sources */ = {
-			isa = PBXSourcesBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-				617B5533F35059D622C3B9FC /* audio_processor.cpp in Sources */,
-				AFE5701FB104E3BAE3AB5E45 /* base64.cpp in Sources */,
-				3C8E2045EB4DE6CED4B2FD82 /* chroma.cpp in Sources */,
-				1C1FE728A9F3BC06C06B280F /* chroma_filter.cpp in Sources */,
-				43C5595D7ABBC5649E02D688 /* chroma_resampler.cpp in Sources */,
-				D771891270073E4761B8946E /* chromaprint.cpp in Sources */,
-				4BB231C704A6DF0F1201FF4C /* fft.cpp in Sources */,
-				953B412BCF05201A74947833 /* fft_lib_vdsp.cpp in Sources */,
-				E96A2E2EDFA45CDDB75789A0 /* fingerprint_calculator.cpp in Sources */,
-				A1C5279AD36E79474E68591C /* fingerprint_compressor.cpp in Sources */,
-				F026FB4AC176612B798B1031 /* fingerprint_decompressor.cpp in Sources */,
-				A4C59315E5A0C6FA6995E8D4 /* fingerprint_matcher.cpp in Sources */,
-				DE03131FB8A0C7BC09608C81 /* fingerprinter.cpp in Sources */,
-				0F2E6E64A2FC4D8AA2E3A273 /* fingerprinter_configuration.cpp in Sources */,
-				919804510A819530C8532BBF /* image_builder.cpp in Sources */,
-				80AC9D54C67A5E1399045017 /* resample2.c in Sources */,
-				020C22C2BFACADD2938A775B /* silence_remover.cpp in Sources */,
-				2E450FFCBEDCC021E02B985F /* simhash.cpp in Sources */,
-				1B31D6057E31602157C08F3A /* spectrum.cpp in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -2818,11 +2666,6 @@
 			isa = PBXTargetDependency;
 			target = B55FB4AC5B437483D908F155 /* MusTag */;
 			targetProxy = 1422736EC6C329D1B90ADDB8 /* PBXContainerItemProxy */;
-		};
-		A617963D98A5DBC6A7FB9A20 /* PBXTargetDependency */ = {
-			isa = PBXTargetDependency;
-			target = 7D36F42F180137BB1A6458FA /* Chromaprint */;
-			targetProxy = F461359BC2D31658FDEE3C99 /* PBXContainerItemProxy */;
 		};
 		CBBA5049FBA4656E3BDBEB63 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
@@ -3294,22 +3137,6 @@
 			};
 			name = Debug;
 		};
-		BBAEBB58F35C9450D918D7E2 /* Debug */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				GCC_WARN_INHIBIT_ALL_WARNINGS = YES;
-				LD_RUNPATH_SEARCH_PATHS = (
-					"$(inherited)",
-					"@executable_path/Frameworks",
-				);
-				PRODUCT_BUNDLE_IDENTIFIER = app.mustag.Chromaprint;
-				PRODUCT_NAME = Chromaprint;
-				SDKROOT = iphoneos;
-				SKIP_INSTALL = YES;
-				TARGETED_DEVICE_FAMILY = "1,2";
-			};
-			name = Debug;
-		};
 		BC62582BA070DEA064407B2E /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -3422,7 +3249,6 @@
 					"$(SRCROOT)/Native",
 					"$(SRCROOT)/Vendor/taglib-2.3.2/taglib/**",
 					"$(SRCROOT)/Vendor/utfcpp-4.0.6/source",
-					"$(SRCROOT)/Vendor/chromaprint-1.6.2/src",
 				);
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
@@ -3435,22 +3261,6 @@
 				SWIFT_VERSION = 5.0;
 			};
 			name = Debug;
-		};
-		DF88EDD14F4BDBD9B3B8D5AA /* Release */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				GCC_WARN_INHIBIT_ALL_WARNINGS = YES;
-				LD_RUNPATH_SEARCH_PATHS = (
-					"$(inherited)",
-					"@executable_path/Frameworks",
-				);
-				PRODUCT_BUNDLE_IDENTIFIER = app.mustag.Chromaprint;
-				PRODUCT_NAME = Chromaprint;
-				SDKROOT = iphoneos;
-				SKIP_INSTALL = YES;
-				TARGETED_DEVICE_FAMILY = "1,2";
-			};
-			name = Release;
 		};
 		F166D42BB1228AE4ADE1EF35 /* Release */ = {
 			isa = XCBuildConfiguration;
@@ -3509,7 +3319,6 @@
 					"$(SRCROOT)/Native",
 					"$(SRCROOT)/Vendor/taglib-2.3.2/taglib/**",
 					"$(SRCROOT)/Vendor/utfcpp-4.0.6/source",
-					"$(SRCROOT)/Vendor/chromaprint-1.6.2/src",
 				);
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
@@ -3546,15 +3355,6 @@
 			buildConfigurations = (
 				4DA3766DA30913421509B8FF /* Debug */,
 				968771A1482FF84B0AEA4DFD /* Release */,
-			);
-			defaultConfigurationIsVisible = 0;
-			defaultConfigurationName = Debug;
-		};
-		1ADC55686C90E8FF2E0E5C18 /* Build configuration list for PBXNativeTarget "Chromaprint" */ = {
-			isa = XCConfigurationList;
-			buildConfigurations = (
-				BBAEBB58F35C9450D918D7E2 /* Debug */,
-				DF88EDD14F4BDBD9B3B8D5AA /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;

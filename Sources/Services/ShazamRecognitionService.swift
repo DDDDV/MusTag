@@ -76,7 +76,7 @@ enum ShazamRecognitionService {
             }
             let file: LocalPCMStream
             do {
-                file = try LocalPCMStream(url: url, nativeFormat: .pcmFormatFloat32)
+                file = try LocalPCMStream(url: url)
             } catch is CancellationError { throw CancellationError() } catch {
                 throw MusTagError.message(L10n.text("ShazamKit could not decode this audio file.",
                                                    "ShazamKit 无法解码此音频文件。"))

@@ -17,7 +17,7 @@ struct WiFiImportView: View {
                     List { connectionSection(separateActions: true) }
                         .frame(width: vertical ? fold.minX : nil, height: vertical ? nil : fold.minY)
                     List {
-                        if let session = service.session, session.address.host != "127.0.0.1" {
+                        if let session = service.session {
                             Section {
                                 directLinkActions(session.directLink).padding(.vertical, 10)
                             }
@@ -71,8 +71,8 @@ struct WiFiImportView: View {
     private func connectionSection(separateActions: Bool) -> some View {
         Section {
             VStack(spacing: 20) {
-                if let session = service.session {
-                    addressView(session, separateActions: separateActions)
+                if service.isRunning && !service.isStarting {
+                    addressView(separateActions: separateActions)
                 } else {
                     ConnectionIntro(artwork: .wifi,
                                     title: L10n.text("Transfer from a browser", "通过浏览器传歌"),
@@ -104,7 +104,7 @@ struct WiFiImportView: View {
 
     @ViewBuilder
     private func controlsAndFiles(separateActions: Bool) -> some View {
-        if service.session != nil || service.isStarting {
+        if service.isRunning || service.isStarting {
             Section {
                 Button(role: .destructive) { stop() } label: {
                     Text(L10n.text("Stop transfer service", "停止传歌")).frame(maxWidth: .infinity)
@@ -154,12 +154,8 @@ struct WiFiImportView: View {
     }
 
     @ViewBuilder
-    private func addressView(_ session: WiFiImportService.Session, separateActions: Bool) -> some View {
-        if session.address.host == "127.0.0.1" {
-            ConnectionIntro(artwork: .wifi, title: L10n.text("Check Wi-Fi", "请检查 Wi-Fi"),
-                            detail: L10n.text("No network address found. Join Wi-Fi and restart the transfer.",
-                                              "未获取到局域网地址，请连接 Wi-Fi 后重新开启传歌。"), height: 88)
-        } else {
+    private func addressView(separateActions: Bool) -> some View {
+        if let session = service.session {
             VStack(alignment: .leading, spacing: 20) {
                 HStack(spacing: 12) {
                     ConnectionArtwork(.wifi, height: 54)
@@ -196,27 +192,27 @@ struct WiFiImportView: View {
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
+        } else {
+            ConnectionIntro(artwork: .wifi, title: L10n.text("Check Wi-Fi", "请检查 Wi-Fi"),
+                            detail: L10n.text("No network address found. Join Wi-Fi and restart the transfer.",
+                                              "未获取到局域网地址，请连接 Wi-Fi 后重新开启传歌。"), height: 88)
         }
     }
 
     private func browserAddress(_ address: URL) -> some View {
         let url = address.absoluteString
-        let host = address.host ?? ""
-        let port = address.port.map { ":\($0)" } ?? ""
-        return ViewThatFits(in: .horizontal) {
-            Text(verbatim: url).fixedSize()
-            Text(verbatim: "http://\n\(host)\(port)").fixedSize()
-            Text(verbatim: "http://\n\(host)\n\(port)")
-        }
-        .font(.system(.title3, design: .rounded, weight: .semibold))
-        .monospacedDigit()
-        .multilineTextAlignment(.center)
-        .textSelection(.enabled)
-        .padding(.horizontal, 8).padding(.vertical, 14)
-        .frame(maxWidth: .infinity)
-        .background(Color(uiColor: .tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
-        .accessibilityLabel(url)
-        .accessibilityIdentifier("wifiTransferURL")
+        // Wrap the full URL so selection retains IPv6 brackets and has no inserted line breaks.
+        return Text(verbatim: url)
+            .font(.system(.title3, design: .rounded, weight: .semibold))
+            .monospacedDigit()
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+            .padding(.horizontal, 8).padding(.vertical, 14)
+            .frame(maxWidth: .infinity)
+            .background(Color(uiColor: .tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+            .accessibilityLabel(url)
+            .accessibilityIdentifier("wifiTransferURL")
     }
 
     private func step(_ number: Int, _ instruction: String) -> some View {

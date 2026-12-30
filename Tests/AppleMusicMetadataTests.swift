@@ -25,7 +25,8 @@ final class AppleMusicMetadataTests: XCTestCase {
                 XCTFail("Expected permission error")
             } catch {
                 XCTAssertTrue(error is MusTagError)
-                XCTAssertTrue(error.localizedDescription.contains("Shazam"))
+                XCTAssertTrue(error.localizedDescription.contains(L10n.text("music access in Settings", "在系统设置中允许访问音乐")))
+                XCTAssertTrue(error.localizedDescription.contains(L10n.text("You can still identify songs without it.", "无需授权也能识别歌曲。")))
             }
         }
     }

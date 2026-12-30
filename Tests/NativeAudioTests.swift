@@ -303,9 +303,9 @@ final class NativeAudioTests: XCTestCase {
         try NativeMetadataCodec().write(tags, to: file)
         XCTAssertEqual(try NativeMetadataCodec().read(from: file).tags, tags)
         XCTAssertEqual(try NativeAudio.payloadHash(url: file), hash)
-        let fingerprint = try await NativeAudio.fingerprint(url: file)
-        let reference = try await NativeAudio.fingerprint(url: source)
-        XCTAssertEqual(fingerprint.fingerprint, reference.fingerprint)
+        let edited = try await ShazamRecognitionService.signatures(url: file, minimumDuration: 3, maximumDuration: 5)
+        let reference = try await ShazamRecognitionService.signatures(url: source, minimumDuration: 3, maximumDuration: 5)
+        XCTAssertEqual(edited.map(\.dataRepresentation), reference.map(\.dataRepresentation))
         try archive.restore(from: file, audioRanges: NativeAudio.payloadRanges(url: file), to: restored)
         XCTAssertEqual(try Data(contentsOf: restored), original)
     }
@@ -340,7 +340,7 @@ final class NativeAudioTests: XCTestCase {
             return data
         }
         func decode() throws -> [Float] {
-            let stream = try LocalPCMStream(url: original, nativeFormat: .pcmFormatFloat32)
+            let stream = try LocalPCMStream(url: original)
             let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: stream.processingFormat, frameCapacity: 157))
             var result: [Float] = []
             while stream.framePosition < stream.length {
@@ -372,7 +372,7 @@ final class NativeAudioTests: XCTestCase {
             let names = ["int8", "int16", "int24", "int32"] + (ext == "wv" ? ["float32"] : [])
             for name in names {
                 let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: name, withExtension: ext, subdirectory: "Fixtures/PCM"))
-                let decoder = try LocalPCMStream(url: url, nativeFormat: .pcmFormatFloat32)
+                let decoder = try LocalPCMStream(url: url)
                 let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: decoder.processingFormat, frameCapacity: 127))
                 var frame = 0
                 while frame < 1024 {
@@ -390,47 +390,16 @@ final class NativeAudioTests: XCTestCase {
         }
     }
 
-    func testFingerprintCapsPCMAt120SecondsAndReportsTheWholeDuration() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let input = try audioCopy("wav")
-        defer { try? FileManager.default.removeItem(at: input) }
-        let source = try Data(contentsOf: input)
-        let range = try XCTUnwrap(NativeAudio.payloadRanges(url: input).first)
-        let pcm = source.subdata(in: Int(range.offset)..<Int(range.offset + range.length))
-        func wave(seconds: Int) throws -> URL {
-            let size = seconds * 16000 * 2
-            var file = Data(source.prefix(44))
-            func length(_ n: Int) -> Data {
-                var word = UInt32(n).littleEndian
-                return withUnsafeBytes(of: &word) { Data($0) }
-            }
-            file.replaceSubrange(4..<8, with: length(size + 36))
-            file.replaceSubrange(40..<44, with: length(size))
-            while file.count < size + 44 { file.append(pcm.prefix(min(pcm.count, size + 44 - file.count))) }
-            let url = dir.appendingPathComponent("\(seconds).wav")
-            try file.write(to: url)
-            return url
-        }
-        let prefix = try await NativeAudio.fingerprint(url: wave(seconds: 120))
-        let whole = try await NativeAudio.fingerprint(url: wave(seconds: 140))
-        XCTAssertEqual(whole.fingerprint, prefix.fingerprint)
-        XCTAssertEqual(whole.duration, 140, accuracy: 0.001)
-    }
-
-    func testIndependentAndSystemDecodersProduceDeterministicFingerprints() async throws {
+    func testIndependentAndSystemDecodersReportWholeDuration() throws {
         for name in ["sample.wav", "sample.aiff", "sample.ogg", "sample.opus", "sample.wv", "dsd.wv", "sample.ape", "sample.dsf"] {
             let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: name, withExtension: nil, subdirectory: "Fixtures"))
-            let first = try await NativeAudio.fingerprint(url: url)
-            let second = try await NativeAudio.fingerprint(url: url)
-            XCTAssertEqual(first.duration, 18, accuracy: 0.01, name)
-            XCTAssertGreaterThan(first.fingerprint.count, 15, name)
-            XCTAssertEqual(second.fingerprint, first.fingerprint, name)
+            let stream = try LocalPCMStream(url: url)
+            XCTAssertEqual(stream.duration, 18, accuracy: 0.01, name)
+            XCTAssertEqual(Double(stream.length) / stream.processingFormat.sampleRate, 18, accuracy: 0.01, name)
         }
     }
 
-    func testCorruptCorpusCannotReachTheDecodersOrMutateTheSource() async throws {
+    func testCorruptCorpusCannotReachTheDecodersOrMutateTheSource() throws {
         for name in ["infloop.wav", "infloop.wv", "zerodiv.ape", "longloop.ape", "multiplex.ogg"] {
             let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: name, withExtension: nil, subdirectory: "Fixtures"))
             let copy = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "." + url.pathExtension)
@@ -439,7 +408,7 @@ final class NativeAudioTests: XCTestCase {
             let before = try Data(contentsOf: copy)
             XCTAssertThrowsError(try NativeAudio.payloadHash(url: copy), name)
             XCTAssertThrowsError(try NativeMetadataCodec().write(.empty, to: copy), name)
-            do { _ = try await NativeAudio.fingerprint(url: copy); XCTFail(name) } catch {}
+            XCTAssertThrowsError(try LocalPCMStream(url: copy), name)
             XCTAssertEqual(try Data(contentsOf: copy), before, name)
         }
     }
@@ -635,28 +604,6 @@ final class NativeAudioTests: XCTestCase {
                 XCTAssertEqual(try NativeAudio.payloadHash(url: url), before)
             }
         }
-    }
-
-    func testRealChromaprintIsDeterministicAndUsesFullDuration() async throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
-        defer { try? FileManager.default.removeItem(at: url) }
-        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1))
-        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 44100 * 20))
-        buffer.frameLength = buffer.frameCapacity
-        let samples = try XCTUnwrap(buffer.floatChannelData?[0])
-        for i in 0..<Int(buffer.frameLength) {
-            let frequency = 220.0 + Double((i / 22050) % 12) * 55
-            samples[i] = Float(sin(Double(i) * frequency * 2 * .pi / 44100) * 0.5)
-        }
-        do {
-            let file = try AVAudioFile(forWriting: url, settings: format.settings)
-            try file.write(from: buffer)
-        }
-        let first = try await NativeAudio.fingerprint(url: url)
-        let second = try await NativeAudio.fingerprint(url: url)
-        XCTAssertGreaterThan(first.fingerprint.count, 20)
-        XCTAssertEqual(first.fingerprint, second.fingerprint)
-        XCTAssertEqual(first.duration, 20, accuracy: 0.01)
     }
 
     func testColdLaunch600CoveredTracks() async throws {
