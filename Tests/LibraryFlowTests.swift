@@ -24,6 +24,24 @@ final class LibraryFlowTests: XCTestCase {
     }
 
     @MainActor
+    func testSettingsFeedbackEmailIncludesInstalledAppAndSystemVersions() throws {
+        let url = try XCTUnwrap(AppInfo.feedbackURL)
+        let mail = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
+        XCTAssertEqual(mail.scheme, "mailto")
+        XCTAssertEqual(mail.path, "support@netmusicapp.com")
+        let fields = try XCTUnwrap(mail.queryItems)
+        XCTAssertEqual(fields.map(\.name), ["subject", "body"])
+        XCTAssertEqual(fields.first?.value, L10n.text("MusTag issue report", "MusTag 问题反馈"))
+
+        let version = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
+        let build = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String)
+        let device = UIDevice.current
+        let body = try XCTUnwrap(fields.last?.value)
+        XCTAssertTrue(body.hasPrefix(L10n.text("Describe the problem:", "问题描述：") + "\r\n\r\n"))
+        XCTAssertTrue(body.hasSuffix("MusTag \(version) (\(build))\r\n\(device.systemName) \(device.systemVersion)"))
+    }
+
+    @MainActor
     func testOnboardingSymbolsAreAvailable() throws {
         for step in GuideStep.allCases {
             let image = try XCTUnwrap(UIImage(systemName: step.symbol), step.symbol)

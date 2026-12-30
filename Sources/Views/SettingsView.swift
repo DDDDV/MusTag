@@ -1,5 +1,30 @@
 import SwiftUI
 
+@MainActor
+enum AppInfo {
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
+    static let feedbackAddress = "support@netmusicapp.com"
+
+    static var versionDetails: String {
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+        let appVersion = build.map { "\(version) (\($0))" } ?? version
+        let device = UIDevice.current
+        return "MusTag \(appVersion)\r\n\(device.systemName) \(device.systemVersion)"
+    }
+
+    static var feedbackURL: URL? {
+        var mail = URLComponents()
+        mail.scheme = "mailto"
+        mail.path = feedbackAddress
+        let prompt = L10n.text("Describe the problem:", "问题描述：")
+        mail.queryItems = [
+            URLQueryItem(name: "subject", value: L10n.text("MusTag issue report", "MusTag 问题反馈")),
+            URLQueryItem(name: "body", value: "\(prompt)\r\n\r\n\r\n\(versionDetails)")
+        ]
+        return mail.url
+    }
+}
+
 private enum SettingsDestination: Hashable {
     case pro, scrapeScope, matchingRules, lyrics, filename, backups, storage, licenses
     case license(String)
@@ -19,7 +44,7 @@ private extension ProStore.DebugMode {
 
 struct SettingsIcon: View {
     enum Kind {
-        case pro, scope, rules, lyrics, filename, undo, storage, privacy, terms, version, licenses, help
+        case pro, scope, rules, lyrics, filename, undo, storage, privacy, terms, version, licenses, help, feedback
         #if DEBUG
         case debug
         #endif
@@ -41,6 +66,7 @@ struct SettingsIcon: View {
             case .version: ("info.circle", .cyan, .blue)
             case .licenses: ("doc.text.fill", Color(white: 0.68), Color(white: 0.37))
             case .help: ("questionmark", .cyan, .blue)
+            case .feedback: ("envelope.fill", .mint, .teal)
             }
         }
     }
@@ -117,6 +143,8 @@ struct SettingsView: View {
     @EnvironmentObject private var pro: ProStore
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
+    @State private var showMailFallback = false
     @State private var paywall: LifetimeOffer?
     @State private var openingPro = false
     @State private var showProProgress = false
@@ -251,7 +279,7 @@ struct SettingsView: View {
 
                 Section {
                     LabeledContent {
-                        Text("0.1.0")
+                        Text(AppInfo.version)
                     } label: {
                         SettingsRow(icon: .version, title: L10n.text("Version", "版本"))
                     }
@@ -267,6 +295,7 @@ struct SettingsView: View {
                     websiteLink(.privacy, icon: .privacy)
                     websiteLink(.terms, icon: .terms)
                     websiteLink(.support, icon: .help)
+                    feedbackButton
                 }
             }
             .listStyle(.insetGrouped)
@@ -330,18 +359,49 @@ struct SettingsView: View {
 
     private func websiteLink(_ page: MusTagWebPage, icon: SettingsIcon.Kind) -> some View {
         Link(destination: page.url()) {
-            HStack {
-                SettingsRow(icon: icon, title: page.title)
-                Spacer(minLength: 0)
-                Image(systemName: "arrow.up.right")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-            }
-            .contentShape(Rectangle())
+            externalLinkLabel(icon: icon, title: page.title)
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("\(page.rawValue)Link")
+    }
+
+    private var feedbackButton: some View {
+        Button {
+            guard let url = AppInfo.feedbackURL else {
+                showMailFallback = true
+                return
+            }
+            openURL(url) { opened in
+                if !opened { showMailFallback = true }
+            }
+        } label: {
+            externalLinkLabel(icon: .feedback, title: L10n.text("Report a problem by email", "遇到问题联系我"))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("feedbackButton")
+        .alert(L10n.text("Couldn’t open an email app", "无法打开邮件应用"), isPresented: $showMailFallback) {
+            Button(L10n.text("Copy email address", "复制邮箱地址")) {
+                UIPasteboard.general.string = AppInfo.feedbackAddress
+            }
+            Button(L10n.text("Copy version info", "复制版本信息")) {
+                UIPasteboard.general.string = AppInfo.versionDetails
+            }
+            Button(L10n.text("Cancel", "取消"), role: .cancel) {}
+        } message: {
+            Text("\(AppInfo.feedbackAddress)\n\n\(AppInfo.versionDetails)")
+        }
+    }
+
+    private func externalLinkLabel(icon: SettingsIcon.Kind, title: String) -> some View {
+        HStack {
+            SettingsRow(icon: icon, title: title)
+            Spacer(minLength: 0)
+            Image(systemName: "arrow.up.right")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+        }
+        .contentShape(Rectangle())
     }
 
     #if DEBUG

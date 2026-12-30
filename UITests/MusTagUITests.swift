@@ -244,6 +244,10 @@ final class MusTagUITests: XCTestCase {
         for _ in 0..<3 where !support.isHittable || support.frame.maxY > tabBar.frame.minY { app.swipeUp() }
         XCTAssertTrue(support.isHittable)
         XCTAssertLessThanOrEqual(support.frame.maxY, tabBar.frame.minY)
+        let feedback = app.buttons["feedbackButton"]
+        if !feedback.isHittable || feedback.frame.maxY > tabBar.frame.minY { app.swipeUp() }
+        XCTAssertTrue(feedback.isHittable)
+        XCTAssertLessThanOrEqual(feedback.frame.maxY, tabBar.frame.minY)
         capture("settings-links-ax")
         try app.performAccessibilityAudit(for: .textClipped)
     }
@@ -2238,10 +2242,37 @@ final class MusTagUITests: XCTestCase {
                 XCTAssertTrue(link.isHittable, id)
                 XCTAssertEqual(link.label, title)
             }
+            let feedback = app.buttons["feedbackButton"]
+            for _ in 0..<3 where !feedback.isHittable { app.swipeUp() }
+            XCTAssertTrue(feedback.isHittable)
+            XCTAssertEqual(feedback.label, chinese ? "遇到问题联系我" : "Report a problem by email")
+            XCTAssertLessThan(app.links["supportLink"].frame.maxY, feedback.frame.midY)
             capture(chinese ? "settings-links-zh" : "settings-links-en")
             try app.performAccessibilityAudit(for: .textClipped)
         }
     }
+
+    #if targetEnvironment(simulator)
+    func testFeedbackWithoutEmailAppShowsContactAndVersions() throws {
+        app.launchArguments = ["--ui-testing", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        app.tabBars.buttons["设置"].tap()
+        let feedback = app.buttons["feedbackButton"]
+        for _ in 0..<3 where !feedback.isHittable { app.swipeUp() }
+        feedback.tap()
+        let alert = app.alerts["无法打开邮件应用"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        let message = alert.staticTexts.allElementsBoundByIndex.map(\.label).joined()
+        XCTAssertTrue(message.contains("support@netmusicapp.com"))
+        XCTAssertTrue(message.contains("MusTag "))
+        XCTAssertTrue(message.contains(UIDevice.current.systemVersion))
+        XCTAssertTrue(alert.buttons["复制邮箱地址"].isHittable)
+        XCTAssertTrue(alert.buttons["复制版本信息"].isHittable)
+        capture("settings-feedback-fallback-zh")
+        alert.buttons["取消"].tap()
+        XCTAssertTrue(feedback.isHittable)
+    }
+    #endif
 
     func testLicensesAreReadableOffline() {
         app.tabBars.buttons["Settings"].tap()
