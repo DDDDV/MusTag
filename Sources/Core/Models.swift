@@ -86,6 +86,18 @@ enum ScrapeStatus: String, Codable, Sendable {
     case pending, matched, failed
 }
 
+enum DraftArtworkSource: String, Codable, Sendable {
+    case files, shazam, appleMusic
+
+    var label: String {
+        switch self {
+        case .files: L10n.text("Cover from Files", "来自“文件”的封面")
+        case .shazam: L10n.text("Cover from Shazam", "来自 Shazam 的封面")
+        case .appleMusic: L10n.text("Cover from Apple Music", "来自 Apple Music 的封面")
+        }
+    }
+}
+
 struct AudioDocument: Identifiable, Codable, Sendable {
     var id = UUID()
     var url: URL
@@ -97,6 +109,7 @@ struct AudioDocument: Identifiable, Codable, Sendable {
     var localFileID: LocalFileObjectID? = nil
     var originalArtwork: ArtworkReference? = nil
     var draftArtwork: ArtworkReference? = nil
+    var draftArtworkSource: DraftArtworkSource? = nil
     // Absent in indexes written before embedded lyrics were inventoried.
     var lyricsIndexed: Bool? = true
     var originalLyrics: LyricsReference? = nil
@@ -256,6 +269,8 @@ struct MetadataApplicationPolicy: Codable, Equatable, Sendable {
     var mode: Mode = .preferMatch
     var protectedGroups: Set<Group> = []
     var upgradePlainLyricsWithSynced: Bool = true
+    var lookUpAppleMusic = true
+    var downloadMatchedCovers = true
 
     init(mode: Mode = .preferMatch, protectedGroups: Set<Group> = [],
          upgradePlainLyricsWithSynced: Bool = true) {
@@ -266,6 +281,7 @@ struct MetadataApplicationPolicy: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case mode, protectedGroups, upgradePlainLyricsWithSynced
+        case lookUpAppleMusic, downloadMatchedCovers
     }
 
     init(from decoder: Decoder) throws {
@@ -273,6 +289,8 @@ struct MetadataApplicationPolicy: Codable, Equatable, Sendable {
         mode = try container.decodeIfPresent(Mode.self, forKey: .mode) ?? .preferMatch
         protectedGroups = try container.decodeIfPresent(Set<Group>.self, forKey: .protectedGroups) ?? []
         upgradePlainLyricsWithSynced = try container.decodeIfPresent(Bool.self, forKey: .upgradePlainLyricsWithSynced) ?? true
+        lookUpAppleMusic = try container.decodeIfPresent(Bool.self, forKey: .lookUpAppleMusic) ?? true
+        downloadMatchedCovers = try container.decodeIfPresent(Bool.self, forKey: .downloadMatchedCovers) ?? true
     }
 
     func protects(_ group: Group) -> Bool {
@@ -465,7 +483,10 @@ struct LibraryImportMerge: Sendable {
                     field.set(field.value(in: existing.draft), in: &draft)
                 }
                 refreshed.draft = draft
-                if existing.hasArtworkChanges { refreshed.draftArtwork = existing.draftArtwork }
+                if existing.hasArtworkChanges {
+                    refreshed.draftArtwork = existing.draftArtwork
+                    refreshed.draftArtworkSource = refreshed.hasArtworkChanges ? existing.draftArtworkSource : nil
+                }
                 if existing.hasLyricsChanges { refreshed.draftLyrics = existing.draftLyrics }
                 refreshed.draftShazamAttribution = existing.draftShazamAttribution
                 refreshed.draftScrapeStatus = existing.effectiveScrapeStatus
@@ -528,6 +549,23 @@ enum L10n {
     }
     static func text(_ english: String, _ chinese: String) -> String {
         isChinese ? chinese : english
+    }
+}
+
+enum MusTagWebPage: String {
+    case privacy, terms, support
+
+    var title: String {
+        switch self {
+        case .privacy: L10n.text("Privacy policy", "隐私政策")
+        case .terms: L10n.text("Terms of use", "用户条款")
+        case .support: L10n.text("Technical support", "技术支持")
+        }
+    }
+
+    func url(isChinese: Bool = L10n.isChinese) -> URL {
+        let site = URL(string: "https://mustag.pages.dev")!
+        return (isChinese ? site : site.appending(path: "en")).appending(path: rawValue)
     }
 }
 

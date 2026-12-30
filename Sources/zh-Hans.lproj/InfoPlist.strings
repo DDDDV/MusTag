@@ -1,2 +1,2 @@
-"NSAppleMusicUsageDescription" = "MusTag 使用 Apple Music 为 Shazam 识别的歌曲补全专辑、发行日期、曲序和碟号。";
+"NSAppleMusicUsageDescription" = "MusTag 根据 Shazam 返回的歌曲标识查询 Apple Music 的专辑信息和封面，供你核对并保存到本机副本。拒绝后仍可识别歌曲。";
 "NSLocalNetworkUsageDescription" = "MusTag 使用本地网络查找附近的 NAS 和服务器，或通过 Wi-Fi 接收电脑传来的歌曲。";

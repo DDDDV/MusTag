@@ -1,0 +1,34 @@
+This policy covers MusTag for iPhone and iPad and this website. Editing happens on your device. Online matching, server connections and purchases use network services.
+<nav class="topics" aria-label="Contents"><a href="#local">Local data</a><a href="#music">Matching</a><a href="#network">Connections</a><a href="#store">Purchases</a><a href="#web">Website</a><a href="#choices">Your choices</a><a href="#contact">Contact us</a></nav>
+<h2 id="local">Local files, drafts and backups</h2>
+<p>MusTag reads files and folders you select and stores imported or downloaded music in the MusTag folder on your device. To display your library, resume edits and undo saves, your device also keeps file paths, tags, artwork, lyrics, drafts, caches and backups. You can edit without creating a MusTag account.</p>
+<p>Local copies are accessible in Files. File providers you choose and your device backup settings can affect where copies are kept. Editing tags alone does not send your songs to a recognition service.</p>
+<h2 id="music">Song recognition and lyrics</h2>
+<ul>
+  <li><strong>ShazamKit.</strong> When you start recognition, MusTag generates an audio signature on your device and sends it to Apple’s Shazam service. It does not use the microphone or send the original audio. The recognition record and any Apple Music link are stored locally with the draft.</li>
+  <li><strong>Apple Music and artwork.</strong> With catalog lookup enabled and your permission, MusTag uses MusicKit to look up album, release date and track details by the song ID returned by Shazam. Cover downloads use the Apple Music edition’s image when available, or the image URL from Shazam. Shazam recognition and its artwork can still work if you decline music access. See <a href="https://www.apple.com/legal/privacy/">Apple’s privacy policy</a>.</li>
+  <li><strong>AcoustID.</strong> If selected, this service receives the audio fingerprint, duration and your application key to identify the recording. See <a href="https://acoustid.org/privacy">AcoustID’s privacy policy</a>.</li>
+  <li><strong>LRCLIB.</strong> Lyrics can be requested automatically after a match or through a separate search. Requests may include title, artist, album, duration or your search terms. <a href="https://lrclib.net/">LRCLIB</a> does not receive your audio files.</li>
+</ul>
+<p>Catalog lookup and cover downloads are on by default. You can turn either off under Settings → Match write rules. Existing drafts and saved files stay unchanged. Manage automatic lyrics lookup separately in Settings → Lyrics (LRCLIB). Online services may see your IP address and request time.</p>
+<p>You can edit manually. Choosing a JPEG or PNG in Files gives MusTag access to the selected image without requiring photo library access. Saving embeds the image in your local audio copy. Check the original image for metadata such as location before sharing.</p>
+<h2 id="network">Networks, servers and sharing</h2>
+<p>Local network access allows connectivity checks, nearby discovery, device connections and Wi-Fi transfers. When discovery is enabled, MusTag uses Bonjour to find service names and addresses. Your device sends connection, authentication, browsing and download requests to the host you select. Saved connections and browsing positions stay on the device. Saved passwords and the AcoustID key use the system Keychain.</p>
+<p>Wi-Fi Transfer uses HTTP on your local network. Use a trusted network, keep the access code private and close the transfer screen when finished. Plain HTTP and FTP can expose data in transit. When you share or open files in another app, your chosen recipient receives the files with their embedded metadata, artwork and lyrics.</p>
+<h2 id="store">Onboarding and purchases</h2>
+<p>MusTag displays the onboarding and purchase screens on your device and remembers locally when you finish onboarding. MusTag does not send screen interactions or permission choices to third-party analytics services.</p>
+<p>Apple handles App Store transactions. MusTag uses Apple’s StoreKit to get product details and local prices and verifies purchases on your device to unlock, restore or update Pro access. You can restore purchases under Settings → MusTag Pro. Purchasing and restoring do not require uploading music files, tags or lyrics.</p>
+<h2 id="web">Visiting this website</h2>
+<p>Cloudflare Pages serves these static pages. Cloudflare may process IP addresses, requested paths, browser information and timestamps to deliver and protect the site. We have added no visitor analytics scripts, ads or file collection forms. See <a href="https://www.cloudflare.com/privacypolicy/">Cloudflare’s privacy policy</a>.</p>
+<h2 id="choices">Retention and your choices</h2>
+<p>Local files and edit records remain until you remove, delete or clear them, or the app reclaims obsolete records. Export any music you want to keep first.</p>
+<ul>
+  <li>Use Connections → Local music folder to inspect, share or delete local copies. Remove from list only discards drafts and keeps the file. Check Recently Deleted in Files as well.</li>
+  <li>Clear undo history and backups in Settings → Storage. Cleared backups can no longer be restored.</li>
+  <li>Remove saved connections in Connections. To delete your AcoustID key, select that service, clear the key field and tap Save key.</li>
+  <li>Manage local network and Apple Music access in system settings. Revoking access limits those features and cannot retract previous requests.</li>
+</ul>
+<p>Local deletion does not erase provider records. Providers may process data outside your region and retain records according to service needs and applicable requirements. Consult the privacy pages above for their access, correction or deletion options. Manage Apple Account data through <a href="https://privacy.apple.com/">Apple Data and Privacy</a>.</p>
+<p>We will show the effective date of any update on this page. See <a href="/en/support">Support</a> for help with your device.</p>
+<h2 id="contact">Contact us</h2>
+<p>For questions about this policy or how MusTag handles your data, email {{support_email}}. We use your email address and the contents of your message to investigate and respond to your request.</p>

@@ -491,6 +491,117 @@ final class ShazamFlowTests: XCTestCase {
     }
 
     @MainActor
+    func testShazamNetworkChoicesPersistAndApplyToAutomaticAndExplicitMatches() async throws {
+        let legacy = try JSONDecoder().decode(MetadataApplicationPolicy.self, from: Data("{}".utf8))
+        XCTAssertTrue(legacy.lookUpAppleMusic)
+        XCTAssertTrue(legacy.downloadMatchedCovers)
+        let match = ShazamRecognitionResult(id: "15", title: "Identified", artist: "Artist",
+            artworkURL: artworkURL, appleMusicURL: URL(string: "https://music.apple.com/us/song/example/15"),
+            appleMusicID: "15")
+        let context = try await context(matches: [match], appleMusicProvider: { _ in
+            XCTFail("Turning off catalog lookup must skip MusicKit and its permission request")
+            return nil
+        }, hasOriginalCover: false)
+        defer { context.cleanUp() }
+        let model = context.model, id = context.document.id
+        model.metadataApplicationPolicy.lookUpAppleMusic = false
+        model.metadataApplicationPolicy.downloadMatchedCovers = false
+        let reopened = AppModel(fileStore: context.store, preferences: context.preferences)
+        XCTAssertEqual(reopened.metadataApplicationPolicy, model.metadataApplicationPolicy)
+        model.identify([id], automaticallyApply: true)
+        try await waitUntilIdle(model)
+        let candidate = try XCTUnwrap(model.candidates[id]?.first)
+        XCTAssertEqual(candidate.appleMusicURL, match.appleMusicURL)
+        XCTAssertNil(candidate.appleMusicMetadata)
+        XCTAssertNil(candidate.supplementationNotice)
+        XCTAssertEqual(model.document(id)?.draft.title, match.title)
+        XCTAssertNil(model.document(id)?.draftArtwork)
+        XCTAssertNil(model.document(id)?.error)
+        model.useCandidate(candidate, for: id, useAllMatchedInfo: true)
+        try await waitUntilIdle(model)
+        XCTAssertNil(model.document(id)?.draftArtwork)
+        XCTAssertNil(model.document(id)?.error)
+
+        let image = try artwork(color: .blue)
+        ShazamFlowURLProtocol.handler = { request in
+            XCTAssertEqual(request.url, match.artworkURL)
+            return .init(status: 200, data: image.data)
+        }
+        model.metadataApplicationPolicy.downloadMatchedCovers = true
+        model.identify([id], automaticallyApply: true)
+        try await waitUntilIdle(model)
+        XCTAssertEqual(model.document(id)?.draftArtworkSource, .shazam)
+        XCTAssertEqual(model.document(id)?.draftArtwork, ArtworkReference(image))
+        try await assertOriginalUntouched(context)
+    }
+
+    @MainActor
+    func testCatalogCanSupplyTagsWithoutARequestForArtwork() async throws {
+        let match = ShazamRecognitionResult(id: "15", title: "Identified", artist: "Artist",
+                                           artworkURL: artworkURL, appleMusicID: "15")
+        let song = appleSong(id: "15")
+        let context = try await context(matches: [match], appleMusicProvider: { _ in song })
+        defer { context.cleanUp() }
+        context.model.metadataApplicationPolicy.downloadMatchedCovers = false
+        context.model.identify([context.document.id], automaticallyApply: true)
+        try await waitUntilIdle(context.model)
+        let document = try XCTUnwrap(context.model.document(context.document.id))
+        XCTAssertEqual(document.draft.album, song.albumTitle)
+        XCTAssertEqual(document.draftArtwork, context.document.originalArtwork)
+        XCTAssertNil(document.draftArtworkSource)
+        XCTAssertNil(document.error)
+        try await assertOriginalUntouched(context)
+    }
+
+    @MainActor
+    func testLocalCoverSurvivesRematchAndInvalidReplacementUntilReviewedAndShared() async throws {
+        let match = ShazamRecognitionResult(id: "15", title: "Identified", artist: "Artist",
+                                           artworkURL: artworkURL, appleMusicID: "15")
+        let song = appleSong(id: "15")
+        let context = try await context(matches: [match], appleMusicProvider: { _ in song })
+        defer { context.cleanUp() }
+        let model = context.model, id = context.document.id
+        let image = try artwork(color: .green)
+        let url = context.root.appendingPathComponent("chosen.png")
+        try image.data.write(to: url)
+        model.importCover(from: url, for: id)
+        try await waitUntilIdle(model)
+        XCTAssertEqual(model.document(id)?.draftArtworkSource, .files)
+        model.resetArtwork(for: id)
+        XCTAssertNil(model.document(id)?.draftArtworkSource)
+        XCTAssertEqual(model.document(id)?.draftArtwork, context.document.originalArtwork)
+        model.importCover(from: url, for: id)
+        try await waitUntilIdle(model)
+        for invalid in [Data("invalid".utf8), Data(repeating: 0, count: 8 * 1024 * 1024 + 1)] {
+            try invalid.write(to: url)
+            model.importCover(from: url, for: id)
+            try await waitUntilIdle(model)
+            XCTAssertNotNil(model.notice)
+            XCTAssertEqual(model.document(id)?.draftArtwork, ArtworkReference(image))
+        }
+        model.identify([id], automaticallyApply: true)
+        try await waitUntilIdle(model)
+        let persisted = try await context.store.loadLibrary()
+        let draft = try XCTUnwrap(persisted.documents.first)
+        XCTAssertEqual(ReviewItem(document: draft)?.draftArtworkSource, .files)
+        XCTAssertEqual(draft.draft.album, song.albumTitle)
+        XCTAssertEqual(draft.draftArtwork, ArtworkReference(image))
+        XCTAssertFalse(AudioExportEligibility.canExport(draft))
+        try await assertOriginalUntouched(context)
+        model.save([id])
+        try await waitUntilIdle(model)
+        let saved = try XCTUnwrap(model.document(id))
+        XCTAssertNil(saved.draftArtworkSource)
+        XCTAssertTrue(AudioExportEligibility.canExport(saved))
+        model.requestShare(documentIDs: [id])
+        try await waitForBatch { model.activeExportRequest != nil }
+        let exported = try XCTUnwrap(model.activeExportRequest?.primaryItem?.url)
+        XCTAssertEqual(try NativeMetadataCodec().read(from: exported).artwork, image)
+        XCTAssertEqual(try NativeAudio.payloadHash(url: exported), try NativeAudio.payloadHash(url: context.source))
+        XCTAssertEqual(try Data(contentsOf: context.source), context.originalBytes)
+    }
+
+    @MainActor
     func testExplicitShazamAddsTagsAndCoverToPersistentDraftOnly() async throws {
         let appleMusicURL = try XCTUnwrap(URL(string: "https://music.apple.com/us/album/example/123?i=456"))
         let match = ShazamRecognitionResult(id: "102", title: "Identified song", artist: "Matched artist",
@@ -755,6 +866,7 @@ final class ShazamFlowTests: XCTestCase {
         let originalAudioHash = try NativeAudio.payloadHash(url: context.source)
         context.model.identify([context.document.id], automaticallyApply: true)
         try await waitUntilIdle(context.model)
+        XCTAssertEqual(context.model.document(context.document.id)?.draftArtworkSource, .appleMusic)
         try await assertOriginalUntouched(context)
 
         context.model.save([context.document.id])

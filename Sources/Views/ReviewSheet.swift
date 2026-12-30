@@ -34,6 +34,7 @@ struct ReviewItem: Identifiable, Equatable, Sendable {
     let hasArtworkChange: Bool
     let originalArtwork: ArtworkReference?
     let draftArtwork: ArtworkReference?
+    let draftArtworkSource: DraftArtworkSource?
     let lyricsDiff: LyricsDiff?
     let draftShazamAttribution: ShazamAttribution?
     let originalShazamAttribution: ShazamAttribution?
@@ -138,6 +139,7 @@ struct ReviewItem: Identifiable, Equatable, Sendable {
         self.hasArtworkChange = artworkChanged
         self.originalArtwork = document.originalArtwork
         self.draftArtwork = document.draftArtwork
+        self.draftArtworkSource = document.draftArtworkSource
         self.lyricsDiff = lyricsDiff
         self.draftShazamAttribution = document.draftShazamAttribution
         self.originalShazamAttribution = document.originalShazamAttribution
@@ -356,7 +358,52 @@ struct ReviewSheet: View {
                         Button(L10n.text("Done", "完成")) { dismiss() }
                     }
                 } else {
-                    reviewList(items, filters: isBatch ? filters : [], filter: filter, policy: policy, filenames: names)
+                    let list = reviewList(items, filters: isBatch ? filters : [], filter: filter,
+                                          policy: policy, filenames: names)
+                    let controls = VStack(spacing: 0) {
+                        if !searchFocused {
+                            PreviewActionBar {
+                                if !typeSize.isAccessibilitySize {
+                                    filenameSummary(policy: policy, count: names.count)
+                                }
+                                if !ready {
+                                    if plannedRequest == request, let planningError {
+                                        Text(planningError)
+                                    } else { ProgressView(L10n.text("Checking filenames…", "正在核对文件名…")) }
+                                }
+                                if isBatch {
+                                    Text(selection.summary(total: snapshot.items.count))
+                                        .accessibilityIdentifier("reviewSelectionSummary")
+                                }
+                                if !typeSize.isAccessibilitySize { backupAccess }
+                            } actionButton: {
+                                Button(selection.fileCount > 1 && !pro.isPro
+                                       ? L10n.text("Batch save · Pro", "批量保存 · Pro")
+                                       : L10n.text("Save changes", "保存修改")) {
+                                    let ids = snapshot.selectedIDs(excludedIDs: excludedIDs)
+                                    guard !ids.isEmpty, !model.isWorking else { return }
+                                    if model.save(ids, policy: policy, keepNames: keptNames, confirmedNames: names) {
+                                        dismiss()
+                                    }
+                                }
+                                .disabled(selection.fileCount == 0 || model.isWorking || !ready)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("confirmSaveButton")
+                            }
+                        }
+                        if isBatch { searchBar }
+                    }
+                    .background(Color(uiColor: .systemBackground))
+                    if typeSize.isAccessibilitySize {
+                        // Large controls can take up more than half the sheet. Keep
+                        // the scroll gesture area entirely above the controls.
+                        VStack(spacing: 0) {
+                            list
+                            controls
+                        }
+                    } else {
+                        list.safeAreaInset(edge: .bottom, spacing: 0) { controls }
+                    }
                 }
             }
             .navigationTitle(L10n.text("Review changes", "预览修改"))
@@ -369,49 +416,6 @@ struct ReviewSheet: View {
                     ToolbarItem(placement: .topBarTrailing) {
                         optionsMenu(snapshot: snapshot, visibleItems: items)
                     }
-                }
-            }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if !snapshot.items.isEmpty {
-                    VStack(spacing: 0) {
-                        if !searchFocused {
-                            PreviewActionBar {
-                                if policy != .keepOriginal || overridePolicy != nil {
-                                    Text(L10n.text("This save", "本次保存") + " · " + policy.label + " · " +
-                                         L10n.text("\(names.count) to rename", "将重命名 \(names.count) 个文件"))
-                                        .accessibilityIdentifier("reviewFilenameSummary")
-                                }
-                                if !ready {
-                                    if plannedRequest == request, let planningError {
-                                        Text(planningError)
-                                    } else { ProgressView(L10n.text("Checking filenames…", "正在核对文件名…")) }
-                                }
-                                if isBatch {
-                                    Text(selection.summary(total: snapshot.items.count))
-                                        .accessibilityIdentifier("reviewSelectionSummary")
-                                }
-                                if !pro.isPro {
-                                    Text(L10n.text("Automatic backup is free. Restoring requires Pro.",
-                                                   "自动备份免费，从备份恢复需解锁 Pro。"))
-                                        .accessibilityIdentifier("reviewBackupAccess")
-                                }
-                            } actionButton: {
-                                Button(selection.fileCount > 1 && !pro.isPro
-                                       ? L10n.text("Batch save · Pro", "批量保存 · Pro")
-                                       : L10n.text("Save changes", "保存修改")) {
-                                    let ids = snapshot.selectedIDs(excludedIDs: excludedIDs)
-                                    guard !ids.isEmpty, !model.isWorking else { return }
-                                    if model.save(ids, policy: policy, keepNames: keptNames, confirmedNames: names) {
-                                        dismiss()
-                                    }
-                                }
-                                .disabled(selection.fileCount == 0 || model.isWorking || !ready)
-                                .accessibilityIdentifier("confirmSaveButton")
-                            }
-                        }
-                        if isBatch { searchBar }
-                    }
-                    .background(Color(uiColor: .systemBackground))
                 }
             }
             .modifier(BackupInformation(showsAlert: $showsBackupAlert, showsSheet: $showsBackupSheet))
@@ -490,9 +494,46 @@ struct ReviewSheet: View {
         .padding(.vertical, 6)
     }
 
+    @ViewBuilder
+    private func filenameSummary(policy: SaveFilenamePolicy, count: Int) -> some View {
+        if policy != .keepOriginal || overridePolicy != nil {
+            Text(L10n.text("This save", "本次保存") + " · " + policy.label + " · " +
+                 L10n.text("\(count) to rename", "将重命名 \(count) 个文件"))
+                .accessibilityIdentifier("reviewFilenameSummary")
+        }
+    }
+
+    @ViewBuilder
+    private var backupAccess: some View {
+        if !pro.isPro {
+            Text(L10n.text("Automatic backup is free. Restoring requires Pro.",
+                           "自动备份免费，从备份恢复需解锁 Pro。"))
+                .accessibilityIdentifier("reviewBackupAccess")
+        }
+    }
+
     private func reviewList(_ items: [ReviewItem], filters: [ReviewFilter], filter: ReviewFilter,
                             policy: SaveFilenamePolicy, filenames: [UUID: PlannedFilename]) -> some View {
         List {
+            Text(typeSize.isAccessibilitySize
+                 ? L10n.text("Check your rights before saving or sharing.", "保存或分享前，请确认有相应授权。")
+                 : L10n.text("Check the edition and your rights to save and share the tags, cover and lyrics. Only your local copy will change.",
+                             "请核对发行版本，确认有权保存和分享标签、封面及歌词。仅修改本机副本。"))
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .listRowSeparator(.hidden)
+                .accessibilityIdentifier("reviewContentRights")
+            if typeSize.isAccessibilitySize {
+                Group {
+                    filenameSummary(policy: policy, count: filenames.count)
+                    backupAccess
+                }
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .listRowSeparator(.hidden)
+            }
             if filters.count > 1 {
                 Menu {
                     ForEach(filters) { option in
@@ -751,6 +792,11 @@ private struct ReviewTrackRows: View {
                                     identifier: "originalArtworkPreview")
                     ComparisonCover(artwork: item.draftArtwork, label: L10n.text("After saving", "保存后"),
                                     identifier: "draftArtworkPreview")
+                }
+                if let source = item.draftArtworkSource {
+                    Text(source.label)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("reviewCoverSource_\(item.id)")
                 }
             }
             if let lyricsDiff = item.lyricsDiff {

@@ -5,7 +5,7 @@ extension EnvironmentValues {
     @Entry var saveSummaryHidesLibraryBar = false
 }
 
-/// Delay only the indicator. The library and guide tasks start immediately.
+/// Delay only the indicator. The library starts loading immediately.
 struct StartupProgress<Content: View>: View {
     let delay: Duration
     @ViewBuilder let content: () -> Content
@@ -62,8 +62,8 @@ struct MainTabView: View {
                 }
                 .accessibilityIdentifier("libraryLoadErrorState")
             case .directory, .ready:
-                if let load = model.onboarding {
-                    OnboardingView(load: load, finish: model.finishOnboarding)
+                if model.showingOnboarding {
+                    OnboardingView(finish: model.finishOnboarding)
                 } else {
                     tabs
                 }

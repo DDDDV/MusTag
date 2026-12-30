@@ -1,6 +1,4 @@
 name: MusTag
-fileGroups:
-  - Config/Adapty.xcconfig
 options:
   bundleIdPrefix: app.mustag
   deploymentTarget:
@@ -176,9 +174,6 @@ targets:
   MusTag:
     type: application
     platform: iOS
-    configFiles:
-      Debug: Config/Adapty.xcconfig
-      Release: Config/Adapty.xcconfig
     sources:
       - path: Sources
         excludes: ["Resources"]
@@ -218,9 +213,6 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleDisplayName: MusTag
-        AdaptyPublicSDKKey: $(ADAPTY_PUBLIC_SDK_KEY)
-        AdaptyPlacementID: $(ADAPTY_PLACEMENT_ID)
-        AdaptyAccessLevelID: $(ADAPTY_ACCESS_LEVEL_ID)
         LSRequiresIPhoneOS: true
         UILaunchScreen: {}
         UIApplicationSupportsIndirectInputEvents: true
@@ -262,7 +254,7 @@ targets:
         NSBonjourServices: ["_mustag-check._tcp", "_smb._tcp", "_webdav._tcp", "_webdavs._tcp", "_ftp._tcp", "_http._tcp", "_https._tcp"]
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
-        NSAppleMusicUsageDescription: MusTag uses Apple Music to look up album, release date, track and disc details for songs recognized by Shazam.
+        NSAppleMusicUsageDescription: MusTag uses the song ID from Shazam to look up album details and cover art for your tag draft. You can still identify songs without access.
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         "UISupportedInterfaceOrientations~ipad": [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
     dependencies:
@@ -275,10 +267,6 @@ targets:
       - target: TagLib
       - target: Chromaprint
       - package: SMBClient
-      - package: AdaptySDK-iOS
-        product: Adapty
-      - package: AdaptySDK-iOS
-        product: AdaptyUI
       - sdk: StoreKit.framework
       - sdk: Accelerate.framework
       - sdk: AVFoundation.framework
@@ -315,9 +303,6 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         PRODUCT_BUNDLE_IDENTIFIER: app.mustag.uitests
 packages:
-  AdaptySDK-iOS:
-    url: https://github.com/adaptyteam/AdaptySDK-iOS.git
-    exactVersion: 4.8.0
   SMBClient:
     path: Vendor/SMBClient
 schemes:

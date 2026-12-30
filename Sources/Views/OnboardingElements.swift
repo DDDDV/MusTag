@@ -1,31 +1,4 @@
-import AdaptyUIBuilder
 import SwiftUI
-
-// One resolver per flow. Remember what actually appeared, including Back and permission callbacks.
-// Builder owns navigation and supplies the localized text and a fallback for each element.
-@MainActor
-final class OnboardingElements: AdaptyUICustomElementsResolver {
-    private var lastCard: GuideCard?
-    private var lastStep: GuideStep?
-
-    func view(forType type: String, id: String, context: AdaptyUICustomElementContext) -> AnyView? {
-        guard let step = GuideStep(rawValue: id) else { return nil }
-        switch type {
-        case "mustag_guide":
-            guard let title = context.attributedString("title"),
-                  let detail = context.attributedString("detail"),
-                  !title.characters.isEmpty, !detail.characters.isEmpty else { return nil }
-            let card = GuideCard(step: step, title: String(title.characters), detail: String(detail.characters))
-            return AnyView(OnboardingGuide(card: card, previous: lastCard)
-                .onAppear { self.lastCard = card })
-        case "mustag_steps":
-            return AnyView(GuideIndicator(step: step, previous: lastStep)
-                .onAppear { self.lastStep = step })
-        default:
-            return nil
-        }
-    }
-}
 
 enum GuideStep: String, CaseIterable {
     case identify, album, transfer
@@ -48,14 +21,26 @@ struct GuideCard {
     let title: String
     let detail: String
 
-    static var first: Self {
-        Self(step: .identify, title: L10n.text("Start with one song", "从一首歌开始"),
-             detail: L10n.text("Import a song and let MusTag find the title, artist and cover art for free.",
-                               "导入一首歌，MusTag 会免费识别歌名、艺术家和专辑封面。"))
+    init(step: GuideStep) {
+        self.step = step
+        switch step {
+        case .identify:
+            title = L10n.text("Start with one song", "从一首歌开始")
+            detail = L10n.text("Import a song and let MusTag find the title, artist and cover art for free.",
+                               "导入一首歌，MusTag 会免费识别歌名、艺术家和专辑封面。")
+        case .album:
+            title = L10n.text("Fill in album details", "补全专辑信息")
+            detail = L10n.text("Allow Apple Music access to add the album, year and track number. Song recognition works without it.",
+                               "允许访问 Apple Music，自动补全专辑、发行年份和曲序。不开启也能识别歌曲。")
+        case .transfer:
+            title = L10n.text("Transfer over Wi-Fi", "通过 Wi-Fi 传歌")
+            detail = L10n.text("Allow local network access to find a NAS or receive songs from a computer on the same Wi-Fi.",
+                               "允许访问本地网络，就能查找 NAS，或接收同一 Wi-Fi 下电脑传来的歌曲。")
+        }
     }
 }
 
-private extension Color {
+extension Color {
     static let guideAccent = Color(uiColor: UIColor { traits in
         traits.userInterfaceStyle == .dark
             ? UIColor(red: 1, green: 0.333, blue: 0.459, alpha: 1)
@@ -63,19 +48,17 @@ private extension Color {
     })
 }
 
-// Adapty's iOS scroll view centers content across the full viewport, behind
-// its pinned footer. The cover and the custom element need the same clearance.
 struct GuideLayout {
     let height: CGFloat
     let header: CGFloat = 50
     let bottomGap: CGFloat = 2
-    private let footer: CGFloat = 114  // insets, dots, gap and the 56 pt button
+    let footer: CGFloat = 114  // insets, dots, gap and the 56 pt button
     private var contentHeight: CGFloat { height - header - bottomGap - footer - 16 }
 
     // Allow for the title, a four-line description and the gap below the symbol.
     var symbolSize: CGFloat { min(164, max(96, contentHeight - 174)) }
     // On tall surfaces center the guide between navigation and the action.
-    var footerClearance: CGFloat { footer - min(header, max(0, contentHeight - 338)) }
+    var topGap: CGFloat { min(header, max(0, contentHeight - 338)) }
 }
 
 extension EnvironmentValues {
@@ -114,7 +97,7 @@ struct OnboardingGuide: View {
             .clipped()
         }
         .fixedSize(horizontal: false, vertical: true)
-        .padding(.bottom, layout.footerClearance)
+        .padding(.top, layout.topGap)
         .onAppear {
             guard source != nil else { return }
             withAnimation(.linear(duration: 0.72), completionCriteria: .removed) {
@@ -191,7 +174,7 @@ private struct GuideSymbol: View, Animatable {
     }
 }
 
-private struct GuideIndicator: View {
+struct GuideIndicator: View {
     let step: GuideStep
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var active: GuideStep

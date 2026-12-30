@@ -9,7 +9,7 @@ private enum SettingsDestination: Hashable {
 private extension ProStore.DebugMode {
     var title: String {
         switch self {
-        case .adapty: L10n.text("Follow Adapty", "跟随 Adapty")
+        case .storeKit: L10n.text("Follow StoreKit", "跟随 StoreKit")
         case .free: L10n.text("Force Free", "强制免费版")
         case .pro: L10n.text("Force Pro", "强制 Pro 版")
         }
@@ -19,7 +19,7 @@ private extension ProStore.DebugMode {
 
 struct SettingsIcon: View {
     enum Kind {
-        case pro, scope, rules, lyrics, filename, undo, storage, version, licenses, help
+        case pro, scope, rules, lyrics, filename, undo, storage, privacy, terms, version, licenses, help
         #if DEBUG
         case debug
         #endif
@@ -36,6 +36,8 @@ struct SettingsIcon: View {
             case .filename: ("character.cursor.ibeam", .yellow, .orange)
             case .undo: ("clock.arrow.circlepath", .mint, Color(red: 0.01, green: 0.63, blue: 0.51))
             case .storage: ("internaldrive.fill", Color(white: 0.68), Color(white: 0.37))
+            case .privacy: ("hand.raised.fill", .cyan, .blue)
+            case .terms: ("doc.plaintext.fill", .purple, .indigo)
             case .version: ("info.circle", .cyan, .blue)
             case .licenses: ("doc.text.fill", Color(white: 0.68), Color(white: 0.37))
             case .help: ("questionmark", .cyan, .blue)
@@ -115,7 +117,7 @@ struct SettingsView: View {
     @EnvironmentObject private var pro: ProStore
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var scenePhase
-    @State private var paywall: ProPaywall?
+    @State private var paywall: LifetimeOffer?
     @State private var openingPro = false
     @State private var showProProgress = false
     @State private var key = ""
@@ -163,8 +165,8 @@ struct SettingsView: View {
                     Text(L10n.text("Music recognition", "歌曲识别")).groupedPageHeading()
                 } footer: {
                     if model.recognitionProvider == .shazamKit {
-                        Text(L10n.text("ShazamKit sends audio signatures to Apple without uploading audio or using the microphone. Allow music access to fill in album, date, track and disc details from Apple Music. Review tags and covers before saving.",
-                                       "仅向 Apple 发送音频签名，无需麦克风，不上传原音频。授权后可通过 Apple Music 补全专辑、发行日期、曲序和碟号。标签和封面需预览确认后保存。"))
+                        Text(L10n.text("ShazamKit sends Apple an audio signature, without uploading the recording or using the microphone. Music access is optional. Choose whether to look up Apple Music details or download covers in Match write rules.",
+                                       "ShazamKit 向 Apple 发送音频签名，无需麦克风，也不上传原音频。音乐访问权限可选。在“匹配写入规则”中可分别设置 Apple Music 补全和封面下载。"))
                     }
                 }
 
@@ -248,13 +250,23 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    SettingsRow(icon: .version, title: L10n.text("Version", "版本"), value: "0.1.0")
+                    LabeledContent {
+                        Text("0.1.0")
+                    } label: {
+                        SettingsRow(icon: .version, title: L10n.text("Version", "版本"))
+                    }
                     NavigationLink(value: SettingsDestination.licenses) {
                         SettingsRow(icon: .licenses, title: L10n.text("Open-source licenses", "开源许可"))
                     }
                     .accessibilityIdentifier("licensesButton")
                 } footer: {
                     Text(L10n.text("Personal preview · \(AudioFormats.summary)", "个人预览版 · \(AudioFormats.summary)"))
+                }
+
+                Section {
+                    websiteLink(.privacy, icon: .privacy)
+                    websiteLink(.terms, icon: .terms)
+                    websiteLink(.support, icon: .help)
                 }
             }
             .listStyle(.insetGrouped)
@@ -316,15 +328,31 @@ struct SettingsView: View {
         }
     }
 
+    private func websiteLink(_ page: MusTagWebPage, icon: SettingsIcon.Kind) -> some View {
+        Link(destination: page.url()) {
+            HStack {
+                SettingsRow(icon: icon, title: page.title)
+                Spacer(minLength: 0)
+                Image(systemName: "arrow.up.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("\(page.rawValue)Link")
+    }
+
     #if DEBUG
     private var debugProSection: some View {
         Section {
             if pro.isEnabled { proButton }
             debugProMenu
         } footer: {
-            if pro.debugMode != .adapty {
-                Text(L10n.text("This setting only affects this device. Select Follow Adapty to verify a purchase or restore.",
-                               "仅影响本机。要验证购买或恢复结果，请选「跟随 Adapty」。"))
+            if pro.debugMode != .storeKit {
+                Text(L10n.text("This setting only affects this device. Select Follow StoreKit to verify a purchase or restore.",
+                               "仅影响本机。要验证购买或恢复结果，请选「跟随 StoreKit」。"))
             }
         }
     }
@@ -341,7 +369,7 @@ struct SettingsView: View {
         } label: {
             if typeSize.isAccessibilitySize {
                 Image(systemName: "ladybug.fill")
-                    .foregroundStyle(pro.debugMode == .adapty ? Color.secondary : .orange)
+                    .foregroundStyle(pro.debugMode == .storeKit ? Color.secondary : .orange)
             } else {
                 HStack {
                     SettingsRow(icon: .debug, title: title, value: pro.debugMode.title)
@@ -642,6 +670,19 @@ private struct MatchingRulesView: View {
                                    "保护专辑与发行信息时，只要其中一项冲突，就整组保留原专辑、专辑艺术家、发行日期、曲序和碟号，包括空值。保护歌词时，默认仍允许用同步歌词升级已有的纯文本歌词。"))
                 }
             }
+            Section {
+                Toggle(L10n.text("Look up Apple Music details", "查询 Apple Music 发行信息"),
+                       isOn: $model.metadataApplicationPolicy.lookUpAppleMusic)
+                    .accessibilityIdentifier("lookUpAppleMusic")
+                Toggle(L10n.text("Download matched covers", "下载匹配封面"),
+                       isOn: $model.metadataApplicationPolicy.downloadMatchedCovers)
+                    .accessibilityIdentifier("downloadMatchedCovers")
+            } header: {
+                Text(L10n.text("Shazam matches", "Shazam 匹配"))
+            } footer: {
+                Text(L10n.text("With music access, MusTag can look up the album, release date, track and disc by song ID. Covers can come from Apple Music or Shazam. Turn off both to use just the Shazam tags. Existing drafts stay as they are.",
+                               "允许访问音乐后，可按歌曲标识查询专辑、日期、曲序和碟号。封面来自 Apple Music 或 Shazam。两项均关闭时只采用 Shazam 的基础标签，不影响现有草稿。"))
+            }
         }
         .disabled(model.isWorking)
         .navigationTitle(L10n.text("Match write rules", "匹配写入规则"))
@@ -663,8 +704,6 @@ private struct LicenseView: View {
                         .accessibilityIdentifier("license-" + name)
                 }
                 NavigationLink("SMBClient · MIT", value: SettingsDestination.license("SMBClient"))
-                NavigationLink("Adapty · MIT", value: SettingsDestination.license("Adapty"))
-                    .accessibilityIdentifier("license-Adapty")
             }
             Section {
                 Link("ShazamKit", destination: URL(string: "https://developer.apple.com/shazamkit/")!)

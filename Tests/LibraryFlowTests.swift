@@ -16,6 +16,13 @@ final class LibraryFlowTests: XCTestCase {
         if let root { try? FileManager.default.removeItem(at: root) }
     }
 
+    func testSettingsWebPagesUseLocalizedRoutes() {
+        for (page, path) in [(MusTagWebPage.privacy, "privacy"), (.terms, "terms"), (.support, "support")] {
+            XCTAssertEqual(page.url(isChinese: true).absoluteString, "https://mustag.pages.dev/\(path)")
+            XCTAssertEqual(page.url(isChinese: false).absoluteString, "https://mustag.pages.dev/en/\(path)")
+        }
+    }
+
     @MainActor
     func testOnboardingSymbolsAreAvailable() throws {
         for step in GuideStep.allCases {
@@ -31,27 +38,24 @@ final class LibraryFlowTests: XCTestCase {
         let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { preferences.removePersistentDomain(forName: suite) }
         let store = AudioFileStore(codec: NativeMetadataCodec(), storageDirectory: root.appendingPathComponent("State"))
-        let pro = ProStore(client: ProClient(access: { false }, observe: { _ in },
-                                             paywall: { _ in throw URLError(.notConnectedToInternet) }, restore: { false },
-                                             onboarding: { _ in throw URLError(.notConnectedToInternet) }))
-        let first = AppModel(pro: pro, fileStore: store, preferences: preferences)
-        XCTAssertNil(first.onboarding)
+        let first = AppModel(fileStore: store, preferences: preferences)
+        XCTAssertFalse(first.showingOnboarding)
         await first.load()
-        XCTAssertNotNil(first.onboarding)
+        XCTAssertTrue(first.showingOnboarding)
         first.finishOnboarding()
-        XCTAssertNil(first.onboarding)
-        let relaunch = AppModel(pro: pro, fileStore: store, preferences: preferences)
+        XCTAssertFalse(first.showingOnboarding)
+        let relaunch = AppModel(fileStore: store, preferences: preferences)
         await relaunch.load()
-        XCTAssertNil(relaunch.onboarding)
+        XCTAssertFalse(relaunch.showingOnboarding)
 
         preferences.removePersistentDomain(forName: suite)
-        let unconfigured = AppModel(fileStore: store, preferences: preferences)
-        await unconfigured.load()
-        XCTAssertNil(unconfigured.onboarding)
+        let freshInstall = AppModel(fileStore: store, preferences: preferences)
+        await freshInstall.load()
+        XCTAssertTrue(freshInstall.showingOnboarding)
         try await store.persistLibrary(AudioLibrary(documents: [], folders: []))
-        let emptied = AppModel(pro: pro, fileStore: store, preferences: preferences)
+        let emptied = AppModel(fileStore: store, preferences: preferences)
         await emptied.load()
-        XCTAssertNil(emptied.onboarding)
+        XCTAssertFalse(emptied.showingOnboarding)
     }
 
     func testLibrarySearchMatchesDraftTagsAndPathsAcrossFolders() async throws {
@@ -870,7 +874,7 @@ final class LibraryFlowTests: XCTestCase {
         XCTAssertFalse(model.restore(backup))
         XCTAssertEqual(pro.requestedFeature, .restore)
         XCTAssertEqual(try Data(contentsOf: first.url), saved)
-        pro.restoreFinished(hasAccess: true)
+        pro.apply(true)
         XCTAssertFalse(model.isWorking, "Unlocking must not restore a file without confirmation")
         XCTAssertTrue(model.restore(backup))
         try await waitUntilIdle(model)
@@ -893,7 +897,7 @@ final class LibraryFlowTests: XCTestCase {
         model.updateDraft(AudioTags(title: "Concert"), for: first.id)
         let plan = try await model.plannedFilenames(model.documents.compactMap(FilenameRenameInput.init), policy: .title)
         XCTAssertNotNil(plan[first.id])
-        pro.restoreFinished(hasAccess: false)
+        pro.apply(false)
         XCTAssertEqual(model.saveFilenamePolicy, .keepOriginal)
         model.saveFilenamePolicy = .trackTitle
         XCTAssertEqual(pro.requestedFeature, .rename)
@@ -902,7 +906,7 @@ final class LibraryFlowTests: XCTestCase {
         try await waitUntilIdle(model)
         XCTAssertEqual(model.document(first.id)?.fileName, first.fileName)
         XCTAssertEqual(model.document(first.id)?.original.title, "Concert")
-        pro.restoreFinished(hasAccess: true)
+        pro.apply(true)
         XCTAssertEqual(model.saveFilenamePolicy, .title)
     }
 

@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct TrackEditorView: View {
     @Environment(\.taskHidesBatchActions) private var taskHidesBatchActions
@@ -9,6 +10,7 @@ struct TrackEditorView: View {
     @Environment(\.dismiss) private var dismiss
     let documentID: UUID
     @State private var showsReview = false
+    @State private var choosingCover = false
     @State private var showsDiscard = false
     @State private var showsLyricsEditor = false
     @State private var showsLyricsSearch = false
@@ -69,7 +71,7 @@ struct TrackEditorView: View {
                                     Text(L10n.text("Fingerprint matches are sorted by similarity. Tied matches or matches below 90% need manual selection. AcoustID supplies the available title and artist; other fields keep their original values.", "指纹候选按相似度从高到低排列。最高分并列或低于 90% 时需手动选择。AcoustID 提供可用的歌名和艺术家，其余字段保留原文件内容。"))
                                 }
                                 if candidates.contains(where: { $0.source == .shazamKit }) {
-                                    Text(L10n.text("Each result combines the Shazam match with available Apple Music details. Check the release edition before saving.", "每个候选包含 Shazam 识别结果和可用的 Apple Music 补全信息。保存前请核对发行版本。"))
+                                    Text(L10n.text("Shazam identifies the recording. Apple Music can supply release details. Check the edition before saving.", "Shazam 识别录音，Apple Music 可补充发行信息。保存前请核对版本。"))
                                 }
                                 Text(L10n.text("Matches follow your match write rules in Settings. Review draft changes before saving.", "候选按设置中的匹配写入规则填入草稿。预览确认后保存。"))
                             }
@@ -177,6 +179,12 @@ struct TrackEditorView: View {
                     Button(L10n.text("Discard changes", "撤销修改"), role: .destructive) { model.discardChanges(for: documentID) }
                 }
                 .sheet(isPresented: $showsReview) { ReviewSheet(documentIDs: [documentID]) }
+                .fileImporter(isPresented: $choosingCover, allowedContentTypes: [.jpeg, .png]) { result in
+                    switch result {
+                    case .success(let url): model.importCover(from: url, for: documentID)
+                    case .failure(let error): model.notice = error.localizedDescription
+                    }
+                }
                 .sheet(isPresented: $showsLyricsEditor) {
                     LyricsEditorSheet(documentID: documentID, initialReference: document.draftLyrics)
                 }
@@ -244,6 +252,10 @@ struct TrackEditorView: View {
                              ? L10n.text("New cover · not saved", "新封面 · 尚未保存")
                              : L10n.text("Current cover", "当前封面"))
                             .font(.body.weight(.medium))
+                        if document.hasArtworkChanges, let source = document.draftArtworkSource {
+                            Text(source.label).font(.subheadline).foregroundStyle(.secondary)
+                                .accessibilityIdentifier("draftCoverSource")
+                        }
                         Text(ByteCountFormatter.string(fromByteCount: Int64(artwork.byteCount), countStyle: .file))
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
@@ -257,6 +269,13 @@ struct TrackEditorView: View {
                 }
                 .foregroundStyle(.secondary)
             }
+            Button {
+                focusedField = nil
+                choosingCover = true
+            } label: {
+                Label(L10n.text("Choose cover from Files", "从“文件”选择封面"), systemImage: "folder")
+            }
+            .accessibilityIdentifier("chooseCoverFromFiles")
             if document.hasArtworkChanges {
                 Button {
                     model.resetArtwork(for: documentID)
@@ -270,9 +289,8 @@ struct TrackEditorView: View {
         } header: {
             Text(L10n.text("Cover", "封面")).groupedPageHeading()
         } footer: {
-            Text(document.draftArtwork == nil
-                 ? L10n.text("Choose a match with artwork to download its cover.", "选择带封面的匹配结果后，会自动下载封面。")
-                 : L10n.text("Tap the cover to preview it. A new cover is embedded only after you review and save.", "轻点封面可放大预览。新封面在确认保存后才会写入文件。"))
+            Text(L10n.text("Choose a JPEG or PNG you have permission to use, up to 8 MB. Matching keeps the cover you choose until you save or revert it.",
+                           "请选择有权使用的 JPEG 或 PNG 图片，最大 8 MB。保存或撤销前，重新匹配会保留你选的封面。"))
         }
     }
 

@@ -18,13 +18,13 @@ enum LibraryLoadState: Equatable {
 @MainActor
 final class AppModel: ObservableObject {
     let pro: ProStore
-    @Published private(set) var onboarding: OnboardingLoader?
+    @Published private(set) var showingOnboarding = false
     private static let onboardingKey = "didFinishOnboarding"
 
     func finishOnboarding() {
-        guard onboarding != nil else { return }
+        guard showingOnboarding else { return }
         scopedPreferences?.set(true, forKey: Self.onboardingKey)
-        onboarding = nil
+        showingOnboarding = false
     }
 
     // An unread library must never be presented as an empty library.
@@ -486,7 +486,7 @@ final class AppModel: ObservableObject {
             // has an index too, and deleting the last song must not restart the guide.
             if startup.directory == nil, documents.isEmpty, folders.isEmpty, maintenanceWarning == nil,
                scopedPreferences?.bool(forKey: Self.onboardingKey) == false {
-                onboarding = pro.onboarding
+                showingOnboarding = !Self.isUITesting || ProcessInfo.processInfo.arguments.contains("--ui-testing-onboarding")
             }
             libraryLoadState = .ready
             if checked.changed {
@@ -713,7 +713,9 @@ final class AppModel: ObservableObject {
                       useAllMatchedInfo: Bool = false) {
         guard !isWorking, let document = document(id) else { return }
         guard begin(.readingMatch, total: 1) else { return }
-        let policy = useAllMatchedInfo ? MetadataApplicationPolicy() : metadataApplicationPolicy
+        var policy = metadataApplicationPolicy
+        // An explicit tag override must not re-enable network requests.
+        if useAllMatchedInfo { policy.mode = .preferMatch }
         currentFile = document.fileName
         activeTaskItems = [ActiveTaskItem(id: id.uuidString, fileName: currentFile, phase: .readingMatch)]
         runOperation { [self] in
@@ -743,10 +745,13 @@ final class AppModel: ObservableObject {
         setRecognitionPhase(.readingMatch, for: document.id)
         try Task.checkCancellation()
         let (tags, retainedFields) = policy.apply(candidate.tags, to: document.original)
-        var artwork = document.originalArtwork
+        let keepPickedCover = document.hasArtworkChanges && document.draftArtworkSource == .files
+        var artwork = keepPickedCover ? document.draftArtwork : document.originalArtwork
+        var artworkSource: DraftArtworkSource? = keepPickedCover ? .files : nil
         var retainedArtwork = false
         var coverNotice: String?
-        if candidate.artworkURL != nil || candidate.source == .shazamKit {
+        if !keepPickedCover, policy.downloadMatchedCovers,
+           candidate.artworkURL != nil || candidate.source == .shazamKit {
             setRecognitionPhase(.downloadingCover, for: document.id)
             do {
                 let downloaded: AudioArtwork?
@@ -761,6 +766,10 @@ final class AppModel: ObservableObject {
                             || original.digest != ArtworkReference(downloaded).digest
                     } else {
                         artwork = try await fileStore.storeArtwork(downloaded)
+                        if artwork != document.originalArtwork {
+                            artworkSource = candidate.appleMusicMetadata?.artworkURL == candidate.artworkURL
+                                ? .appleMusic : .shazam
+                        }
                     }
                 } else {
                     coverNotice = L10n.text(
@@ -832,6 +841,7 @@ final class AppModel: ObservableObject {
         if let index = documents.firstIndex(where: { $0.id == document.id }) {
             documents[index].draft = tags
             documents[index].draftArtwork = artwork
+            documents[index].draftArtworkSource = artworkSource
             documents[index].draftLyrics = lyricsRef
             documents[index].draftScrapeStatus = .matched
             if candidate.source == .shazamKit {
@@ -868,6 +878,7 @@ final class AppModel: ObservableObject {
             let id = documents[index].id
             documents[index].draft = documents[index].original
             documents[index].draftArtwork = documents[index].originalArtwork
+            documents[index].draftArtworkSource = nil
             documents[index].draftLyrics = documents[index].originalLyrics
             documents[index].draftShazamAttribution = documents[index].originalShazamAttribution
             documents[index].draftScrapeStatus = documents[index].effectiveOriginalScrapeStatus
@@ -897,15 +908,42 @@ final class AppModel: ObservableObject {
         schedulePersistence()
     }
 
+    func importCover(from url: URL, for id: UUID) {
+        guard !isWorking, document(id) != nil, begin(.importing, total: 1) else { return }
+        currentFile = url.lastPathComponent
+        runOperation { [self] in
+            defer { finish() }
+            do {
+                let cover = try await coverArt.localCover(url: url)
+                try Task.checkCancellation()
+                let reference = try await fileStore.storeArtwork(cover)
+                try Task.checkCancellation()
+                if let index = documents.firstIndex(where: { $0.id == id }) {
+                    setDraftArtwork(reference, source: .files, at: index)
+                    completedCount = 1
+                }
+            } catch is CancellationError { }
+            catch { notice = error.localizedDescription }
+            await persistNow()
+        }
+    }
+
     func resetArtwork(for id: UUID) {
         guard !isWorking, let index = documents.firstIndex(where: { $0.id == id }) else { return }
-        documents[index].draftArtwork = documents[index].originalArtwork
+        setDraftArtwork(documents[index].originalArtwork, source: nil, at: index)
+        schedulePersistence()
+    }
+
+    private func setDraftArtwork(_ artwork: ArtworkReference?, source: DraftArtworkSource?, at index: Int) {
+        let id = documents[index].id
+        documents[index].draftArtwork = artwork
+        documents[index].draftArtworkSource = documents[index].hasArtworkChanges ? source : nil
+        appliedCandidates.removeValue(forKey: id)
         if !documents[index].hasChanges {
             documents[index].draftShazamAttribution = documents[index].originalShazamAttribution
             documents[index].draftScrapeStatus = documents[index].effectiveOriginalScrapeStatus
             finishBatchReview(for: id)
         }
-        schedulePersistence()
     }
 
     func updateDraftLyrics(_ lyrics: AudioLyrics?, for id: UUID) async throws {
@@ -1502,7 +1540,8 @@ final class AppModel: ObservableObject {
             let url = try await fileStore.recognitionURL(item)
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            let matches = try await recognition.identify(url: url, apiKey: key, provider: provider)
+            let matches = try await recognition.identify(url: url, apiKey: key, provider: provider,
+                                                         lookUpAppleMusic: policy.lookUpAppleMusic)
             try Task.checkCancellation()
             candidates[item.id] = matches
             guard automaticallyApply else {

@@ -2,12 +2,6 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>AdaptyAccessLevelID</key>
-	<string>$(ADAPTY_ACCESS_LEVEL_ID)</string>
-	<key>AdaptyPlacementID</key>
-	<string>$(ADAPTY_PLACEMENT_ID)</string>
-	<key>AdaptyPublicSDKKey</key>
-	<string>$(ADAPTY_PUBLIC_SDK_KEY)</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
@@ -36,7 +30,7 @@
 		<true/>
 	</dict>
 	<key>NSAppleMusicUsageDescription</key>
-	<string>MusTag uses Apple Music to look up album, release date, track and disc details for songs recognized by Shazam.</string>
+	<string>MusTag uses the song ID from Shazam to look up album details and cover art for your tag draft. You can still identify songs without access.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_mustag-check._tcp</string>

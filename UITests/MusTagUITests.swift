@@ -1,3 +1,4 @@
+import StoreKitTest
 import XCTest
 
 final class MusTagUITests: XCTestCase {
@@ -11,27 +12,47 @@ final class MusTagUITests: XCTestCase {
         app.launch()
     }
 
-    func testOnboardingLoadingHasNoSkipButtonAndTimesOutWithoutBlockingImport() {
-        app.launchArguments.append("--ui-testing-delay-onboarding")
+    func testOnboardingNavigationAndCompletion() {
+        app.launchArguments.append("--ui-testing-onboarding")
         app.launchEnvironment["MUSTAG_UI_TEST_LIBRARY_ID"] = UUID().uuidString
         app.launch()
-        let heading = app.staticTexts["Start with one song"]
-        let skip = app.buttons.matching(NSPredicate(format: "label == %@", "Skip")).firstMatch
-        XCTAssertTrue(heading.waitForExistence(timeout: 5))
-        XCTAssertFalse(skip.exists)
-        XCTAssertFalse(app.staticTexts["Loading guide…"].exists)
+        let next = app.buttons["onboardingNext"]
+        let back = app.buttons["onboardingBack"]
+        let first = app.staticTexts["Start with one song"]
+        let album = app.staticTexts["Fill in album details"]
+        let transfer = app.staticTexts["Transfer over Wi-Fi"]
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Skip"].exists)
+        XCTAssertFalse(back.exists)
         XCTAssertFalse(app.buttons["addAudioButton"].exists)
-
-        let progress = app.descendants(matching: .any)["onboardingProgress"]
-        XCTAssertTrue(progress.waitForExistence(timeout: 3))
-        XCTAssertFalse(skip.exists)
-        capture("slow-onboarding")
-        XCTAssertTrue(app.buttons["addAudioButton"].waitForExistence(timeout: 10))
+        XCTAssertTrue(next.isHittable)
+        capture("guide-first")
+        app.swipeRight()
+        XCTAssertTrue(first.exists)
+        app.swipeLeft()
+        XCTAssertTrue(album.waitForExistence(timeout: 3))
+        back.tap()
+        XCTAssertTrue(first.waitForExistence(timeout: 3))
+        next.tap()
+        XCTAssertTrue(album.waitForExistence(timeout: 3))
+        capture("guide-album")
+        let alert = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
+        app.swipeLeft()
+        if alert.waitForExistence(timeout: 2) { alert.buttons.firstMatch.tap() }
+        XCTAssertTrue(transfer.waitForExistence(timeout: 6))
+        XCTAssertEqual(next.label, "Get started")
+        capture("guide-transfer")
+        app.swipeRight()
+        XCTAssertTrue(album.waitForExistence(timeout: 3))
+        next.tap()
+        XCTAssertTrue(transfer.waitForExistence(timeout: 5))
+        next.tap()
+        if alert.waitForExistence(timeout: 2) { alert.buttons.firstMatch.tap() }
+        XCTAssertTrue(app.buttons["addAudioButton"].waitForExistence(timeout: 8))
         app.terminate()
         app.launch()
         XCTAssertTrue(app.buttons["addAudioButton"].waitForExistence(timeout: 5))
-        XCTAssertFalse(heading.exists)
-        XCTAssertFalse(skip.exists)
+        XCTAssertFalse(first.exists)
     }
 
     func testColdLaunchRestoresPersistedLibraryWithoutShowingWelcome() {
@@ -206,7 +227,7 @@ final class MusTagUITests: XCTestCase {
         app.buttons["Force Free"].tap()
         XCTAssertEqual(app.buttons["proSettingsButton"].value as? String, "Unlock")
         modes.tap()
-        app.buttons["Follow Adapty"].tap()
+        app.buttons["Follow StoreKit"].tap()
         #endif
         continueAfterFailure = true
         try app.performAccessibilityAudit(for: .textClipped)
@@ -217,6 +238,13 @@ final class MusTagUITests: XCTestCase {
         try app.performAccessibilityAudit(for: .textClipped)
         app.swipeUp()
         capture("settings-storage-ax")
+        try app.performAccessibilityAudit(for: .textClipped)
+        let support = app.links["supportLink"]
+        let tabBar = app.tabBars.firstMatch
+        for _ in 0..<3 where !support.isHittable || support.frame.maxY > tabBar.frame.minY { app.swipeUp() }
+        XCTAssertTrue(support.isHittable)
+        XCTAssertLessThanOrEqual(support.frame.maxY, tabBar.frame.minY)
+        capture("settings-links-ax")
         try app.performAccessibilityAudit(for: .textClipped)
     }
 
@@ -1344,6 +1372,28 @@ final class MusTagUITests: XCTestCase {
         }
     }
 
+    func testFreeBatchReviewKeepsRightsAndBackupInformationReachableAtAccessibilitySize() {
+        app.terminate()
+        app.launchEnvironment["MUSTAG_UI_TEST_PRO"] = "0"
+        app.launchArguments += ["--ui-testing-review-batch", "-UIPreferredContentSizeCategoryName",
+                                "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        let review = app.buttons["reviewButton"]
+        XCTAssertTrue(review.waitForExistence(timeout: 15))
+        review.tap()
+        let rights = app.staticTexts["reviewContentRights"]
+        XCTAssertTrue(rights.waitForExistence(timeout: 5))
+        XCTAssertTrue(rights.isHittable)
+        let list = app.collectionViews["reviewList"]
+        let backup = app.staticTexts["reviewBackupAccess"]
+        for _ in 0..<4 where !backup.isHittable { list.swipeUp(velocity: .slow) }
+        XCTAssertTrue(backup.isHittable)
+        let save = app.buttons["confirmSaveButton"]
+        XCTAssertTrue(save.isHittable)
+        XCTAssertEqual(save.label, "Batch save · Pro")
+        capture("free-review-ax")
+    }
+
     func testBatchReviewControlsAtAccessibilitySize() {
         app.terminate()
         app.launchArguments += ["--ui-testing-review-batch", "-UIPreferredContentSizeCategoryName",
@@ -1352,6 +1402,7 @@ final class MusTagUITests: XCTestCase {
         let review = app.buttons["reviewButton"]
         XCTAssertTrue(review.waitForExistence(timeout: 15))
         review.tap()
+        XCTAssertTrue(app.staticTexts["reviewContentRights"].waitForExistence(timeout: 5))
         capture("review-ax-batch")
         let search = app.descendants(matching: .any)["reviewSearchField"]
         XCTAssertTrue(search.isHittable)
@@ -1366,8 +1417,8 @@ final class MusTagUITests: XCTestCase {
         let cover = app.buttons["draftArtworkPreview"]
         let list = app.collectionViews["reviewList"]
         for _ in 0..<5 where !cover.isHittable { list.swipeUp(velocity: .slow) }
-        XCTAssertTrue(cover.isHittable)
         capture("review-ax-batch-cover")
+        XCTAssertTrue(cover.isHittable)
     }
 
     func testEnglishBackupInformationAtAccessibilitySizeIsReadable() throws {
@@ -1899,6 +1950,7 @@ final class MusTagUITests: XCTestCase {
         let buy = app.buttons["proPurchase"]
         XCTAssertTrue(buy.waitForExistence(timeout: 5))
         XCTAssertEqual(app.staticTexts["proFeatureTitle"].label, "一次整理多首歌曲")
+        checkProPolicyLinks(privacy: "隐私政策", terms: "用户条款")
         capture("pro-unlock-zh")
         buy.tap()
         XCTAssertTrue(buy.waitForNonExistence(timeout: 5))
@@ -2056,10 +2108,87 @@ final class MusTagUITests: XCTestCase {
         app.buttons["强制 Pro 版"].tap()
         XCTAssertEqual(row.value as? String, "永久版")
         picker.tap()
-        app.buttons["跟随 Adapty"].tap()
+        app.buttons["跟随 StoreKit"].tap()
         XCTAssertEqual(row.value as? String, "永久版")
     }
     #endif
+
+    private func checkProPolicyLinks(privacy: String, terms: String) {
+        for (id, title) in [("pro-privacyLink", privacy), ("pro-termsLink", terms)] {
+            let link = app.links[id]
+            XCTAssertTrue(link.isHittable, id)
+            XCTAssertEqual(link.label, title)
+        }
+    }
+
+    func testStoreKitLifetimePurchaseRelaunchRestoreAndRefund() throws {
+        let configuration = """
+        {
+          "identifier": "84315110-62C8-47D4-8A12-6422FEF862C0",
+          "products": [{
+            "displayPrice": "3.21", "familyShareable": false, "internalID": "6852336944",
+            "localizations": [{"description": "Lifetime access", "displayName": "MusTag Pro Test", "locale": "en_US"}],
+            "productID": "app.mustag.pro.lifetime", "referenceName": "MusTag Pro Test", "type": "NonConsumable"
+          }],
+          "settings": {"_locale": "en_US", "_storefront": "USA"},
+          "nonRenewingSubscriptions": [], "subscriptionGroups": [], "version": {"major": 3, "minor": 0}
+        }
+        """
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".storekit")
+        try configuration.write(to: url, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let session = try SKTestSession(contentsOf: url)
+        session.resetToDefaultState()
+        session.clearTransactions()
+        session.disableDialogs = true
+        defer {
+            app.terminate()
+            session.clearTransactions()
+            session.resetToDefaultState()
+        }
+        app.launchArguments.append("--ui-testing-storekit")
+        let active = app.descendants(matching: .any)["proActive"].firstMatch
+        let buy = app.buttons["proPurchase"]
+        func openPro() {
+            app.launch()
+            app.buttons["Settings"].firstMatch.tap()
+            app.buttons["proSettingsButton"].tap()
+        }
+        openPro()
+        XCTAssertTrue(buy.waitForExistence(timeout: 10))
+        XCTAssertTrue(buy.label.contains("$3.21"), "Only purchase the local StoreKit test product")
+        capture("storekit-offer")
+        buy.tap()
+        XCTAssertTrue(active.waitForExistence(timeout: 10))
+        let transaction = try XCTUnwrap(session.allTransactions().first)
+        XCTAssertEqual(transaction.productIdentifier, "app.mustag.pro.lifetime")
+        app.terminate()
+        openPro()
+        XCTAssertTrue(active.waitForExistence(timeout: 10))
+        XCTAssertFalse(buy.exists)
+        app.buttons["proRestore"].tap()
+        let notice = app.staticTexts["proNotice"]
+        XCTAssertTrue(notice.waitForExistence(timeout: 10))
+        XCTAssertEqual(notice.label, "Lifetime purchase restored.")
+        capture("storekit-restored")
+        try session.refundTransaction(identifier: transaction.identifier)
+        XCTAssertTrue(active.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(buy.waitForExistence(timeout: 10))
+        XCTAssertTrue(buy.isHittable)
+
+        session.askToBuyEnabled = true
+        XCTAssertTrue(buy.label.contains("$3.21"))
+        buy.tap()
+        XCTAssertTrue(notice.waitForExistence(timeout: 10))
+        XCTAssertEqual(notice.label, "Awaiting approval. Your status will update after confirmation.")
+        XCTAssertFalse(active.exists)
+        XCTAssertFalse(buy.exists)
+        capture("storekit-pending")
+        let pending = try XCTUnwrap(session.allTransactions().first { $0.identifier != transaction.identifier })
+        try session.approveAskToBuyTransaction(identifier: pending.identifier)
+        XCTAssertTrue(active.waitForExistence(timeout: 10))
+        XCTAssertFalse(notice.exists)
+    }
 
     func testLifetimeProStatusAndRestore() {
         app.launchEnvironment["MUSTAG_UI_TEST_PRO"] = "0"
@@ -2071,6 +2200,8 @@ final class MusTagUITests: XCTestCase {
         let purchase = app.buttons["proPurchase"]
         XCTAssertTrue(purchase.waitForExistence(timeout: 5))
         XCTAssertTrue(purchase.label.contains("$4.99"))
+        checkProPolicyLinks(privacy: "Privacy policy", terms: "Terms of use")
+        capture("pro-unlock-en")
         let restore = app.buttons["proRestore"]
         restore.tap()
         let notice = app.staticTexts["proNotice"]
@@ -2085,6 +2216,31 @@ final class MusTagUITests: XCTestCase {
         XCTAssertEqual(row.value as? String, "Lifetime")
         app.tabBars.buttons["Home"].tap()
         XCTAssertTrue(app.buttons["addAudioButton"].firstMatch.waitForExistence(timeout: 3))
+    }
+
+    func testLocalizedSettingsLinks() throws {
+        let appearance = XCUIDevice.shared.appearance
+        defer { XCUIDevice.shared.appearance = appearance }
+
+        for chinese in [false, true] {
+            XCUIDevice.shared.appearance = chinese ? .light : .dark
+            if chinese {
+                app.launchArguments = ["--ui-testing", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+                app.launch()
+            }
+            app.tabBars.buttons[chinese ? "设置" : "Settings"].tap()
+            let links = [("privacyLink", chinese ? "隐私政策" : "Privacy policy"),
+                         ("termsLink", chinese ? "用户条款" : "Terms of use"),
+                         ("supportLink", chinese ? "技术支持" : "Technical support")]
+            for (id, title) in links {
+                let link = app.links[id]
+                for _ in 0..<3 where !link.isHittable { app.swipeUp() }
+                XCTAssertTrue(link.isHittable, id)
+                XCTAssertEqual(link.label, title)
+            }
+            capture(chinese ? "settings-links-zh" : "settings-links-en")
+            try app.performAccessibilityAudit(for: .textClipped)
+        }
     }
 
     func testLicensesAreReadableOffline() {
@@ -2106,13 +2262,11 @@ final class MusTagUITests: XCTestCase {
             XCTAssertTrue(text.label.localizedCaseInsensitiveContains("Redistribution and use"), name)
         }
         app.navigationBars.buttons.element(boundBy: 0).tap()
-        let adapty = app.buttons["license-Adapty"]
-        if !adapty.isHittable { app.swipeUp() }
-        adapty.tap()
+        let smb = app.buttons["SMBClient · MIT"]
+        if !smb.isHittable { app.swipeUp() }
+        smb.tap()
         XCTAssertTrue(text.waitForExistence(timeout: 3))
         XCTAssertTrue(text.label.contains("MIT License"))
-        XCTAssertTrue(text.label.contains("Adapty Tech Inc."))
-        XCTAssertTrue(text.label.contains("simdjson"))
     }
 
     func testFilenameSettingPersistsAndUndoRestoresOriginalName() throws {
@@ -2469,6 +2623,56 @@ final class MusTagUITests: XCTestCase {
         XCTAssertTrue(review.waitForExistence(timeout: 3))
         XCTAssertTrue(review.isEnabled)
         capture("editor-large-edit")
+        let choose = app.buttons["chooseCoverFromFiles"]
+        reveal(choose)
+        XCTAssertTrue(choose.isHittable)
+        capture("editor-large-cover")
+        choose.tap()
+        let cancel = app.buttons["Cancel"].firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 8))
+        cancel.tap()
+        XCTAssertTrue(choose.waitForExistence(timeout: 5))
+        XCTAssertTrue(review.isEnabled)
+    }
+
+    func testShazamChoicesKeepRecognitionAndLetUsersReviewTheCoverSource() {
+        app.terminate()
+        app.launchArguments = ["--ui-testing", "--ui-testing-with-audio", "--ui-testing-shazam",
+                               "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        let audio = app.buttons["audioRow_UI Test.m4a"]
+        XCTAssertTrue(audio.waitForExistence(timeout: 10))
+        app.tabBars.buttons["设置"].tap()
+        let rules = app.buttons["matchingRulesButton"]
+        reveal(rules)
+        rules.tap()
+        let details = app.switches["lookUpAppleMusic"], covers = app.switches["downloadMatchedCovers"]
+        XCTAssertTrue(details.waitForExistence(timeout: 5))
+        reveal(covers)
+        XCTAssertEqual(details.value as? String, "1")
+        XCTAssertEqual(covers.value as? String, "1")
+        capture("shazam-choices-zh")
+        details.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        expectation(for: NSPredicate(format: "value == %@", "0"), evaluatedWith: details)
+        waitForExpectations(timeout: 3)
+        app.tabBars.buttons["首页"].tap()
+        app.buttons["identifyButton"].tap()
+        checkMatchCard(nil)
+        app.buttons["reviewButton"].tap()
+        XCTAssertTrue(app.staticTexts["reviewContentRights"].waitForExistence(timeout: 5))
+        let source = app.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH 'reviewCoverSource_'")).firstMatch
+        XCTAssertEqual(source.label, "来自 Shazam 的封面")
+        capture("shazam-review-zh")
+        app.buttons["取消"].tap()
+        audio.tap()
+        let choose = app.buttons["chooseCoverFromFiles"]
+        reveal(choose)
+        XCTAssertTrue(choose.isHittable)
+        XCTAssertEqual(app.staticTexts["draftCoverSource"].label, "来自 Shazam 的封面")
+        capture("shazam-cover-zh")
+        app.buttons["resetArtworkButton"].tap()
+        XCTAssertTrue(app.staticTexts["draftCoverSource"].waitForNonExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["trackReviewButton"].isEnabled)
     }
 
     func testShazamRecognizesWithoutKeyAndKeepsResultsInDraftUntilSaved() {
@@ -2492,6 +2696,9 @@ final class MusTagUITests: XCTestCase {
         XCTAssertTrue(app.buttons["confirmSaveButton"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Original title"].exists)
         XCTAssertTrue(app.staticTexts["Shazam matched title"].exists)
+        XCTAssertTrue(app.staticTexts["reviewContentRights"].exists)
+        XCTAssertTrue(app.staticTexts["Cover from Apple Music"].exists)
+        capture("apple-music-review-en")
         let reviewLink = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier BEGINSWITH %@", "reviewDraftAppleMusicLink_")).firstMatch
         XCTAssertTrue(reviewLink.exists)

@@ -1,4 +1,3 @@
-import AdaptyUI
 import Combine
 import MusicKit
 import Network
@@ -6,7 +5,8 @@ import UIKit
 
 /// Only the onboarding flow receives this handler. Page navigation waits for its response.
 @MainActor
-final class OnboardingPermissions: ObservableObject, AdaptySystemRequestsHandler {
+final class OnboardingPermissions: ObservableObject {
+    enum Permission { case music, localNetwork }
     enum Phase { case idle, requesting, granted }
     @Published private(set) var phase: Phase = .idle
 
@@ -22,9 +22,9 @@ final class OnboardingPermissions: ObservableObject, AdaptySystemRequestsHandler
         self.checkNetwork = checkNetwork
     }
 
-    func handlePermission(_ permission: AdaptyPermission,
-                          withCustomArgs customArgs: [String: String]?) async -> AdaptyPermissionResult {
-        guard phase == .idle, !Task.isCancelled else { return .denied(nil) }
+    @discardableResult
+    func request(_ permission: Permission) async -> Bool {
+        guard phase == .idle, !Task.isCancelled else { return false }
         phase = .requesting
         defer { phase = .idle }
 
@@ -32,24 +32,20 @@ final class OnboardingPermissions: ObservableObject, AdaptySystemRequestsHandler
         case .music:
             var status = musicStatus()
             if status == .notDetermined { status = await requestMusic() }
-            guard status == .authorized else { return .denied(status == .restricted ? "restricted" : "denied") }
+            guard status == .authorized else { return false }
         case .localNetwork:
-            guard await checkNetwork() else { return .denied(nil) }
-        default:
-            return .denied("unsupported")
+            guard await checkNetwork() else { return false }
         }
 
         // The system sheet may still cover the button when the API returns.
         while UIApplication.shared.applicationState != .active, !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(100))
         }
-        guard !Task.isCancelled else { return .denied(nil) }
+        guard !Task.isCancelled else { return false }
         phase = .granted
         try? await Task.sleep(for: .milliseconds(950))
-        return .granted("granted")
+        return true
     }
-
-    func handleAppReviewRequest() async {}
 }
 
 private enum LocalNetworkCheck {

@@ -1,6 +1,3 @@
-import StoreKit
-import Adapty
-import AdaptyUI
 import MusicKit
 import XCTest
 @testable import MusTag
@@ -8,7 +5,7 @@ import XCTest
 extension ProStore {
     static var unlockedForTests: ProStore {
         let store = ProStore(client: nil)
-        store.purchaseFinished(.completed(hasAccess: true))
+        store.apply(true)
         return store
     }
 }
@@ -31,13 +28,13 @@ final class ProStoreTests: XCTestCase {
         let observation = handler.$phase.sink { phases.append($0) }
         defer { observation.cancel() }
         XCTAssertTrue(calls.isEmpty)
-        guard case .granted = await handler.handlePermission(.music, withCustomArgs: nil) else {
+        guard await handler.request(.music) else {
             return XCTFail("Expected successful music authorization")
         }
         XCTAssertEqual(calls, ["music"])
         XCTAssertEqual(phases, [.idle, .requesting, .granted, .idle])
         phases.removeAll()
-        guard case .granted = await handler.handlePermission(.localNetwork, withCustomArgs: nil) else {
+        guard await handler.request(.localNetwork) else {
             return XCTFail("Expected confirmed network access")
         }
         XCTAssertEqual(calls, ["music", "network"])
@@ -59,15 +56,12 @@ final class ProStoreTests: XCTestCase {
         defer { observation.cancel() }
         for value in [MusicAuthorization.Status.notDetermined, .restricted, .denied] {
             status = value
-            guard case .denied = await handler.handlePermission(.music, withCustomArgs: nil) else {
+            guard await !handler.request(.music) else {
                 return XCTFail("Unexpected music authorization")
             }
         }
-        for permission in [AdaptyPermission.localNetwork, .microphone] {
-            guard case .denied = await handler.handlePermission(permission, withCustomArgs: nil) else {
-                return XCTFail("Unexpected permission grant")
-            }
-        }
+        let granted = await handler.request(.localNetwork)
+        XCTAssertFalse(granted)
         XCTAssertEqual(musicRequests, 1)
         XCTAssertEqual(networkChecks, 1)
         XCTAssertEqual(handler.phase, .idle)
@@ -76,24 +70,13 @@ final class ProStoreTests: XCTestCase {
     private func store(
         read: @escaping () async throws -> Bool = { false },
         observe: @escaping (@escaping @MainActor (Bool) -> Void) async -> Void = { _ in },
-        paywall: @escaping (ProFeature?) async throws -> ProPaywall = { _ in .fixture {} },
+        paywall: @escaping () async throws -> LifetimeOffer = { LifetimeOffer(price: "$1") { .completed() } },
         restore: @escaping () async throws -> Bool = { false }
     ) -> ProStore {
         ProStore(client: ProClient(access: read, observe: observe, paywall: paywall, restore: restore))
     }
 
-    func testInvalidSettingsAndTestsNeverStartTheSDK() async {
-        let key = "public_live_" + String(repeating: "a", count: 29)
-        var info = ["AdaptyPublicSDKKey": key, "AdaptyPlacementID": "default", "AdaptyAccessLevelID": "pro"]
-        XCTAssertEqual(ProSettings(info: info)?.placementID, "default")
-        XCTAssertEqual(ProSettings(info: info)?.accessLevelID, "pro")
-        for invalid in ["", "sk_private", "test_sample", "public_live_short", key + " ", "$(UNSET)"] {
-            info["AdaptyPublicSDKKey"] = invalid
-            XCTAssertNil(ProSettings(info: info))
-        }
-        info["AdaptyPublicSDKKey"] = key
-        info["AdaptyAccessLevelID"] = ""
-        XCTAssertNil(ProSettings(info: info))
+    func testUnitTestHostDoesNotOpenTheStore() async {
         let disabled = ProStore(client: .configured())
         _ = await disabled.loadPaywall()
         XCTAssertFalse(disabled.isEnabled)
@@ -107,7 +90,7 @@ final class ProStoreTests: XCTestCase {
         var calls = 0
         let offer = LifetimeOffer(price: "$1", purchase: {
             calls += 1
-            return .completed(hasAccess: true)
+            return .completed()
         })
         await pro.purchase(offer)
         XCTAssertEqual(calls, 0, "Unknown access must not start a purchase")
@@ -131,11 +114,11 @@ final class ProStoreTests: XCTestCase {
     func testDebugFreeUsesConfiguredPaywallAndKeepsConfirmedPurchase() async {
         var purchases = 0
         var restores = 0
-        let pro = store(read: { true }, paywall: { _ in
-            .testOffer(LifetimeOffer(price: "€6.99", purchase: {
+        let pro = store(read: { true }, paywall: {
+            LifetimeOffer(price: "€6.99") {
                 purchases += 1
-                return .completed(hasAccess: true)
-            }))
+                return .completed()
+            }
         }, restore: {
             restores += 1
             return true
@@ -148,7 +131,7 @@ final class ProStoreTests: XCTestCase {
         XCTAssertTrue(pro.canShowPaywall)
         pro.preparePaywall()
         await pro.refresh()
-        guard case let .testOffer(offer) = await pro.loadPaywall() else {
+        guard let offer = await pro.loadPaywall() else {
             return XCTFail("Forced free access must use the configured paywall")
         }
         XCTAssertEqual(offer.price, "€6.99")
@@ -160,16 +143,16 @@ final class ProStoreTests: XCTestCase {
         XCTAssertEqual(restores, 1)
         XCTAssertEqual(pro.notice, .restored)
         XCTAssertFalse(pro.isPro)
-        pro.debugMode = .adapty
+        pro.debugMode = .storeKit
         XCTAssertTrue(pro.isPro)
         XCTAssertFalse(pro.canShowPaywall)
     }
 
-    func testDebugModesFollowLatestProfileWhenOverrideEnds() async {
+    func testDebugModesFollowLatestEntitlementWhenOverrideEnds() async {
         var notify: (@MainActor (Bool) -> Void)?
         let pro = store(observe: { notify = $0 })
         await pro.observe()
-        XCTAssertEqual(pro.debugMode, .adapty)
+        XCTAssertEqual(pro.debugMode, .storeKit)
         XCTAssertFalse(pro.canShowPaywall)
         pro.debugMode = .pro
         XCTAssertTrue(pro.require(.rename))
@@ -179,13 +162,13 @@ final class ProStoreTests: XCTestCase {
         notify?(true)
         notify?(false)
         XCTAssertTrue(pro.isPro)
-        pro.debugMode = .adapty
+        pro.debugMode = .storeKit
         XCTAssertFalse(pro.isPro)
         XCTAssertTrue(pro.canShowPaywall)
         pro.debugMode = .free
         notify?(true)
         XCTAssertFalse(pro.isPro)
-        pro.debugMode = .adapty
+        pro.debugMode = .storeKit
         XCTAssertTrue(pro.isPro)
     }
 
@@ -201,63 +184,37 @@ final class ProStoreTests: XCTestCase {
         second.loadDebugMode(from: preferences)
         XCTAssertTrue(second.isPro)
         XCTAssertNil(second.access)
-        second.debugMode = .adapty
+        second.debugMode = .storeKit
         first.loadDebugMode(from: preferences)
-        XCTAssertEqual(first.debugMode, .adapty)
+        XCTAssertEqual(first.debugMode, .storeKit)
         XCTAssertFalse(first.isPro)
     }
 
-    func testLifetimeRequiresActiveAccessAndMatchingStoreEnvironment() throws {
-        let id = "app.mustag.pro.lifetime"
-        var level: [String: Any] = [
-            "id": "pro", "is_active": true, "vendor_product_id": id, "store": "app_store",
-            "activated_at": 1, "is_lifetime": true, "will_renew": false,
-            "is_in_grace_period": false, "is_refund": false
-        ]
-        var purchase = level
-        purchase["vendor_transaction_id"] = "1"
-        purchase["vendor_original_transaction_id"] = "1"
-        purchase["is_sandbox"] = true
-        func hasAccess(_ levelID: String = "pro", environment: AppStore.Environment = .sandbox) throws -> Bool {
-            let data = try JSONSerialization.data(withJSONObject: [
-                "profile_id": "profile", "segment_hash": "test",
-                "paid_access_levels": ["pro": level], "subscriptions": [id: purchase]
-            ])
-            return try JSONDecoder().decode(AdaptyProfile.self, from: data).hasLifetimeAccess(levelID, environment: environment)
+    func testPurchaseDeliversBeforeFinishingAndBlocksConcurrentPurchases() async {
+        let model = store()
+        await model.refresh()
+        var finished = false
+        let offer = LifetimeOffer(price: "$1") {
+            .completed {
+                XCTAssertTrue(model.isPro)
+                XCTAssertEqual(model.action, .purchasing)
+                await model.purchase(LifetimeOffer(price: "$1") {
+                    XCTFail("Already delivered")
+                    return .failed
+                })
+                finished = true
+            }
         }
-        XCTAssertTrue(try hasAccess())
-        XCTAssertFalse(try hasAccess("other"))
-        XCTAssertFalse(try hasAccess(environment: .production))
-        XCTAssertFalse(try hasAccess(environment: .xcode))
-        purchase["is_sandbox"] = false
-        XCTAssertTrue(try hasAccess(environment: .production))
-        XCTAssertFalse(try hasAccess())
-        purchase["is_sandbox"] = true
-        let invalidLevel: [String: Any] = [
-            "is_active": false, "is_lifetime": false, "is_refund": true,
-            "store": "adapty", "expires_at": 100, "vendor_product_id": "other"
-        ]
-        for (key, value) in invalidLevel {
-            let previous = level.updateValue(value, forKey: key)
-            XCTAssertFalse(try hasAccess(), key)
-            level[key] = previous
-        }
-        let invalidPurchase: [String: Any] = [
-            "is_sandbox": false, "is_refund": true, "is_active": false, "is_lifetime": false,
-            "store": "adapty", "vendor_product_id": "other"
-        ]
-        for (key, value) in invalidPurchase {
-            let previous = purchase.updateValue(value, forKey: key)
-            XCTAssertFalse(try hasAccess(), key)
-            purchase[key] = previous
-        }
+        await model.purchase(offer)
+        XCTAssertTrue(finished)
+        XCTAssertNil(model.action)
     }
 
     func testPreparationIsSilentAndConsumedOnlyOnce() async {
         var count = 0
-        let model = store(paywall: { _ in
+        let model = store(paywall: {
             count += 1
-            return .fixture {}
+            return LifetimeOffer(price: "$1") { .completed() }
         })
         await model.refresh()
         model.preparePaywall()
@@ -272,32 +229,26 @@ final class ProStoreTests: XCTestCase {
         XCTAssertEqual(count, 2)
     }
 
-    func testFeatureEntryDoesNotConsumeSettingsFlow() async {
-        var entries: [ProFeature?] = []
-        let model = store(paywall: { feature in
-            entries.append(feature)
-            return .fixture {}
-        })
-        await model.refresh()
-        model.preparePaywall()
+    func testAllFeatureEntriesUseTheLifetimeOffer() async {
+        let model = store()
         for feature in [ProFeature.batchEdit, .batchSave, .batchShare, .rename, .restore] {
-            _ = await model.loadPaywall(for: feature)
+            XCTAssertFalse(model.require(feature))
+            XCTAssertEqual(model.requestedFeature, feature)
+            let offer = await model.loadPaywall()
+            XCTAssertEqual(offer?.price, "$1")
         }
-        _ = await model.loadPaywall()
-        XCTAssertEqual(entries.compactMap { $0 }, [.batchEdit, .batchSave, .batchShare, .rename, .restore])
-        XCTAssertEqual(entries.filter { $0 == nil }.count, 1)
     }
 
     func testFailedPreparationDoesNotPoisonTheNextOpen() async {
         let started = expectation(description: "Background load")
         var count = 0
-        let model = store(paywall: { _ in
+        let model = store(paywall: {
             count += 1
             if count == 1 {
                 started.fulfill()
                 throw Failure.offline
             }
-            return .fixture {}
+            return LifetimeOffer(price: "$1") { .completed() }
         })
         await model.refresh()
         model.preparePaywall()
@@ -312,10 +263,10 @@ final class ProStoreTests: XCTestCase {
         var hasAccess = false
         var count = 0
         let started = expectation(description: "Prepared for the first visit")
-        let model = store(read: { hasAccess }, paywall: { _ in
+        let model = store(read: { hasAccess }, paywall: {
             count += 1
             if count == 1 { started.fulfill() }
-            return .fixture {}
+            return LifetimeOffer(price: "$1") { .completed() }
         })
         await model.refresh()
         model.preparePaywall()
@@ -334,17 +285,16 @@ final class ProStoreTests: XCTestCase {
 
     func testOnlyOnePaywallLoadAndNoRepurchase() async {
         var count = 0
-        let model = store(paywall: { _ in
+        let model = store(paywall: {
             count += 1
             await Task.yield()
-            return .fixture {}
+            return LifetimeOffer(price: "$1") { .completed() }
         })
         async let first = model.loadPaywall()
         async let second = model.loadPaywall()
         _ = await (first, second)
         XCTAssertTrue(model.canShowPaywall)
-        model.purchaseStarted()
-        model.purchaseFinished(.completed(hasAccess: true))
+        await model.purchase(LifetimeOffer(price: "$1") { .completed() })
         _ = await model.loadPaywall()
         XCTAssertTrue(model.isPro)
         XCTAssertFalse(model.canShowPaywall)
@@ -354,24 +304,20 @@ final class ProStoreTests: XCTestCase {
     func testCancellationFailurePendingAndMissingEntitlement() async {
         let model = store()
         _ = await model.loadPaywall()
-        model.purchaseStarted()
-        model.purchaseFinished(.cancelled)
+        await model.purchase(LifetimeOffer(price: "$1") { .cancelled })
         XCTAssertNil(model.notice)
         XCTAssertTrue(model.canShowPaywall)
-        model.purchaseStarted()
-        model.purchaseFinished(.failed)
+        await model.purchase(LifetimeOffer(price: "$1") { .failed })
         XCTAssertEqual(model.notice, .purchaseFailed)
         XCTAssertTrue(model.canShowPaywall)
-        model.purchaseStarted()
-        model.purchaseFinished(.pending)
+        await model.purchase(LifetimeOffer(price: "$1") { .pending })
         XCTAssertEqual(model.notice, .pending)
         XCTAssertFalse(model.canShowPaywall)
         await model.restore()
         XCTAssertFalse(model.canShowPaywall)
         let missing = store()
         _ = await missing.loadPaywall()
-        missing.purchaseStarted()
-        missing.purchaseFinished(.completed(hasAccess: false))
+        await missing.purchase(LifetimeOffer(price: "$1") { .unconfirmed })
         XCTAssertFalse(missing.isPro)
         XCTAssertFalse(missing.canShowPaywall)
         XCTAssertEqual(missing.notice, .unconfirmed)
@@ -382,8 +328,7 @@ final class ProStoreTests: XCTestCase {
         let model = store(observe: { notify = $0 }, restore: { throw Failure.offline })
         await model.observe()
         _ = await model.loadPaywall()
-        model.purchaseStarted()
-        model.purchaseFinished(.pending)
+        await model.purchase(LifetimeOffer(price: "$1") { .pending })
         await model.restore()
         XCTAssertFalse(model.canShowPaywall)
         notify?(true)
@@ -399,7 +344,7 @@ final class ProStoreTests: XCTestCase {
         let model = store(read: {
             await whileReading?()
             return false
-        }, paywall: { _ in throw Failure.offline }, restore: { true })
+        }, paywall: { throw Failure.offline }, restore: { true })
         _ = await model.loadPaywall()
         XCTAssertEqual(model.notice, .unavailable)
         whileReading = { await model.restore() }
@@ -412,21 +357,21 @@ final class ProStoreTests: XCTestCase {
         XCTAssertNil(model.notice)
     }
 
-    func testPlacementErrorKeepsRestoreAvailable() async {
-        let model = store(paywall: { _ in throw ProPaywallError.missingPlacement("settings") }, restore: { true })
+    func testInvalidProductKeepsRestoreAvailable() async {
+        let model = store(paywall: { throw ProPaywallError.invalidProduct }, restore: { true })
         _ = await model.loadPaywall()
-        XCTAssertEqual(model.notice, .configuration(.missingPlacement("settings")))
+        XCTAssertEqual(model.notice, .configuration(.invalidProduct))
         XCTAssertNil(model.action)
         await model.restore()
         XCTAssertTrue(model.isPro)
         XCTAssertEqual(model.notice, .restored)
     }
 
-    func testProfileChangeDuringLoadSuppressesPaywall() async {
+    func testEntitlementChangeDuringLoadSuppressesPaywall() async {
         var notify: (@MainActor (Bool) -> Void)?
-        let model = store(observe: { notify = $0 }, paywall: { _ in
+        let model = store(observe: { notify = $0 }, paywall: {
             notify?(true)
-            return .fixture {}
+            return LifetimeOffer(price: "$1") { .completed() }
         })
         await model.observe()
         let result = await model.loadPaywall()
@@ -455,9 +400,9 @@ final class ProStoreTests: XCTestCase {
         let model = store(read: {
             if offline { throw Failure.offline }
             return false
-        }, paywall: { _ in
+        }, paywall: {
             calls += 1
-            return .fixture {}
+            return LifetimeOffer(price: "$1") { .completed() }
         })
         _ = await model.loadPaywall()
         XCTAssertEqual(calls, 0)
@@ -466,8 +411,7 @@ final class ProStoreTests: XCTestCase {
         _ = await model.loadPaywall()
         XCTAssertEqual(calls, 1)
         XCTAssertTrue(model.canShowPaywall)
-        model.paywallFailed()
-        XCTAssertEqual(model.notice, .unavailable)
+        XCTAssertNil(model.notice)
         await model.restore()
         XCTAssertEqual(model.notice, .nothingToRestore)
     }

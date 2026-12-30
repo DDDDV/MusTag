@@ -43,7 +43,8 @@ actor MusicRecognitionService {
         self.appleMusicProvider = appleMusicProvider
     }
 
-    func identify(url: URL, apiKey: String, provider: RecognitionProvider = .acoustID) async throws -> [MetadataCandidate] {
+    func identify(url: URL, apiKey: String, provider: RecognitionProvider = .acoustID,
+                  lookUpAppleMusic: Bool = true) async throws -> [MetadataCandidate] {
         let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         if provider == .acoustID, key.isEmpty {
             throw MusTagError.message(L10n.text("Add your AcoustID application API key in Settings to identify audio.",
@@ -55,8 +56,10 @@ actor MusicRecognitionService {
         if provider == .shazamKit {
             let matches = try await shazamProvider(staged)
             try Task.checkCancellation()
+            let baseMatches = Self.uniqueCandidates(matches.compactMap(Self.shazamCandidate))
+            guard lookUpAppleMusic else { return baseMatches }
             var candidates: [MetadataCandidate] = []
-            for base in Self.uniqueCandidates(matches.compactMap(Self.shazamCandidate)) {
+            for base in baseMatches {
                 try Task.checkCancellation()
                 candidates += try await supplementShazam(base)
             }

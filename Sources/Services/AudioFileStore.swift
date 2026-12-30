@@ -402,6 +402,7 @@ actor AudioFileStore {
         updated.draft = verified.tags
         updated.originalArtwork = verifiedCover
         updated.draftArtwork = verifiedCover
+        updated.draftArtworkSource = nil
         updated.lyricsIndexed = true
         updated.originalLyrics = verifiedLyrics
         updated.draftLyrics = verifiedLyrics

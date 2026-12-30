@@ -2,7 +2,7 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-/// Downloads the artwork returned by ShazamKit or its associated Apple Music item.
+/// Validates covers selected in Files or returned by a recognition service.
 actor CoverArtService {
     private let session: URLSession
     private static let maximumBytes = 8 * 1024 * 1024
@@ -24,6 +24,32 @@ actor CoverArtService {
     func shazamCover(url: URL) async throws -> AudioArtwork? {
         try Task.checkCancellation()
         return try await download(url, provider: .shazam)
+    }
+
+    func localCover(url: URL) throws -> AudioArtwork {
+        try Task.checkCancellation()
+        guard url.isFileURL else { throw Self.invalidResponse(provider: nil) }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        var coordinationError: NSError?
+        var result: Result<AudioArtwork, Error>?
+        NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordinationError) { file in
+            result = Result {
+                try Task.checkCancellation()
+                let handle = try FileHandle(forReadingFrom: file)
+                defer { try? handle.close() }
+                var data = Data()
+                while let part = try handle.read(upToCount: Self.maximumBytes + 1 - data.count), !part.isEmpty {
+                    try Task.checkCancellation()
+                    data.append(part)
+                    guard data.count <= Self.maximumBytes else { throw Self.tooLarge() }
+                }
+                return try Self.artwork(from: data, provider: nil)
+            }
+        }
+        if let coordinationError { throw coordinationError }
+        guard let result else { throw Self.invalidResponse(provider: nil) }
+        return try result.get()
     }
 
     private func download(_ url: URL, provider: CoverArtProvider = .shazam) async throws -> AudioArtwork? {
@@ -122,7 +148,7 @@ actor CoverArtService {
         return .message("\(reason) (\(host) · NSURLErrorDomain \(error.code.rawValue))")
     }
 
-    private static func artwork(from data: Data, provider: CoverArtProvider) throws -> AudioArtwork {
+    private static func artwork(from data: Data, provider: CoverArtProvider?) throws -> AudioArtwork {
         guard !data.isEmpty,
               let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               CGImageSourceGetStatus(source) == .statusComplete,
@@ -149,13 +175,17 @@ actor CoverArtService {
         return AudioArtwork(data: data, mimeType: type == UTType.jpeg.identifier ? "image/jpeg" : "image/png")
     }
 
-    private static func invalidResponse(provider: CoverArtProvider) -> MusTagError {
-        .message(L10n.text("\(provider.name) returned an invalid or unsupported cover image or URL.",
+    private static func invalidResponse(provider: CoverArtProvider?) -> MusTagError {
+        guard let provider else {
+            return .message(L10n.text("Choose a valid JPEG or PNG image up to 40 megapixels.",
+                                      "请选择有效的 JPEG 或 PNG 图片，最多 4000 万像素。"))
+        }
+        return .message(L10n.text("\(provider.name) returned an invalid or unsupported cover image or URL.",
                            "\(provider.name) 返回的封面图片或链接无效或不受支持。"))
     }
 
     private static func tooLarge() -> MusTagError {
-        .message(L10n.text("The cover exceeds the 8 MB download limit.", "封面超过 8 MB 下载限制。"))
+        .message(L10n.text("The cover exceeds the 8 MB size limit.", "封面超过 8 MB 大小限制。"))
     }
 }
 
