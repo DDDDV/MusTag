@@ -95,8 +95,7 @@ final class ProStoreTests: XCTestCase {
         await pro.purchase(offer)
         XCTAssertEqual(calls, 0, "Unknown access must not start a purchase")
         await pro.refresh()
-        let pending = LifetimeOffer(price: "$1", purchase: { .pending })
-        await pro.purchase(pending)
+        await pro.purchase(LifetimeOffer(price: "$1") { .unconfirmed })
         await pro.purchase(offer)
         XCTAssertFalse(pro.require(.rename))
         XCTAssertEqual(calls, 0)
@@ -301,7 +300,7 @@ final class ProStoreTests: XCTestCase {
         XCTAssertEqual(count, 1)
     }
 
-    func testCancellationFailurePendingAndMissingEntitlement() async {
+    func testCancellationFailureAndUnverifiedPurchase() async {
         let model = store()
         _ = await model.loadPaywall()
         await model.purchase(LifetimeOffer(price: "$1") { .cancelled })
@@ -310,17 +309,63 @@ final class ProStoreTests: XCTestCase {
         await model.purchase(LifetimeOffer(price: "$1") { .failed })
         XCTAssertEqual(model.notice, .purchaseFailed)
         XCTAssertTrue(model.canShowPaywall)
-        await model.purchase(LifetimeOffer(price: "$1") { .pending })
-        XCTAssertEqual(model.notice, .pending)
-        XCTAssertFalse(model.canShowPaywall)
-        await model.restore()
-        XCTAssertFalse(model.canShowPaywall)
         let missing = store()
         _ = await missing.loadPaywall()
         await missing.purchase(LifetimeOffer(price: "$1") { .unconfirmed })
         XCTAssertFalse(missing.isPro)
         XCTAssertFalse(missing.canShowPaywall)
         XCTAssertEqual(missing.notice, .unconfirmed)
+        await missing.restore()
+        XCTAssertFalse(missing.isPro)
+        XCTAssertFalse(missing.canShowPaywall)
+    }
+
+    func testAskToBuyCanRetryWithoutDeclineNotification() async {
+        var requests = 0
+        let model = store(paywall: {
+            LifetimeOffer(price: "$1") {
+                requests += 1
+                return requests == 1 ? .pending : .completed()
+            }
+        })
+        guard let offer = await model.loadPaywall() else { return XCTFail("Missing initial offer") }
+        await model.purchase(offer)
+        XCTAssertEqual(model.notice, .pending)
+        XCTAssertTrue(model.canShowPaywall)
+        XCTAssertFalse(model.require(.rename))
+
+        // StoreKit doesn't send a transaction when a parent declines.
+        await model.refresh()
+        await model.restore()
+        XCTAssertEqual(model.notice, .nothingToRestore)
+        XCTAssertTrue(model.canShowPaywall)
+        XCTAssertFalse(model.isPro)
+        XCTAssertEqual(requests, 1)
+        guard let retry = await model.loadPaywall() else { return XCTFail("Missing retry offer") }
+        XCTAssertNil(model.notice)
+        await model.purchase(retry)
+        XCTAssertEqual(requests, 2)
+        XCTAssertTrue(model.isPro)
+        XCTAssertFalse(model.canShowPaywall)
+    }
+
+    func testPendingResultDoesNotOverrideApprovalDuringRetry() async {
+        var notify: (@MainActor (Bool) -> Void)?
+        let model = store(observe: { notify = $0 })
+        await model.observe()
+        await model.refresh()
+        await model.purchase(LifetimeOffer(price: "$1") { .pending })
+        await model.purchase(LifetimeOffer(price: "$1") {
+            await model.purchase(LifetimeOffer(price: "$1") {
+                XCTFail("Concurrent purchase started")
+                return .failed
+            })
+            notify?(true)
+            return .pending
+        })
+        XCTAssertTrue(model.isPro)
+        XCTAssertNil(model.notice)
+        XCTAssertFalse(model.canShowPaywall)
     }
 
     func testDeferredPurchaseUpdatesFromStreamAndCanBeRevoked() async {
@@ -330,7 +375,9 @@ final class ProStoreTests: XCTestCase {
         _ = await model.loadPaywall()
         await model.purchase(LifetimeOffer(price: "$1") { .pending })
         await model.restore()
-        XCTAssertFalse(model.canShowPaywall)
+        XCTAssertEqual(model.notice, .restoreFailed)
+        XCTAssertFalse(model.isPro)
+        XCTAssertTrue(model.canShowPaywall)
         notify?(true)
         XCTAssertTrue(model.isPro)
         XCTAssertNil(model.notice)

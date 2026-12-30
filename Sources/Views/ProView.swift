@@ -324,7 +324,7 @@ private extension ProStore.Notice {
         case .purchaseFailed:
             L10n.text("Purchase failed. Try again or restore purchases.", "购买失败，请重试或恢复购买。")
         case .pending:
-            L10n.text("Awaiting approval. Your status will update after confirmation.", "正在等待批准，确认后会自动更新状态。")
+            L10n.text("Request sent. Pro unlocks after confirmation.", "购买请求已发送，确认后将自动解锁 Pro。")
         case .unconfirmed:
             L10n.text("Purchase received. Restore purchases to check your Pro status.", "已收到购买记录，尚未确认 Pro 权益。请尝试恢复购买。")
         case .nothingToRestore:

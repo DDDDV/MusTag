@@ -2125,7 +2125,7 @@ final class MusTagUITests: XCTestCase {
         }
     }
 
-    func testStoreKitLifetimePurchaseRelaunchRestoreAndRefund() throws {
+    private func startLifetimeStoreKitSession() throws -> SKTestSession {
         let configuration = """
         {
           "identifier": "84315110-62C8-47D4-8A12-6422FEF862C0",
@@ -2140,17 +2140,23 @@ final class MusTagUITests: XCTestCase {
         """
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".storekit")
         try configuration.write(to: url, atomically: true, encoding: .utf8)
-        defer { try? FileManager.default.removeItem(at: url) }
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
         let session = try SKTestSession(contentsOf: url)
         session.resetToDefaultState()
         session.clearTransactions()
         session.disableDialogs = true
-        defer {
-            app.terminate()
+        addTeardownBlock { [app] in
+            app?.terminate()
             session.clearTransactions()
             session.resetToDefaultState()
         }
+        app.launchEnvironment["MUSTAG_UI_TEST_PRO"] = "0"
         app.launchArguments.append("--ui-testing-storekit")
+        return session
+    }
+
+    func testStoreKitLifetimePurchaseRelaunchRestoreAndRefund() throws {
+        let session = try startLifetimeStoreKitSession()
         let active = app.descendants(matching: .any)["proActive"].firstMatch
         let buy = app.buttons["proPurchase"]
         func openPro() {
@@ -2184,14 +2190,65 @@ final class MusTagUITests: XCTestCase {
         XCTAssertTrue(buy.label.contains("$3.21"))
         buy.tap()
         XCTAssertTrue(notice.waitForExistence(timeout: 10))
-        XCTAssertEqual(notice.label, "Awaiting approval. Your status will update after confirmation.")
+        XCTAssertEqual(notice.label, "Request sent. Pro unlocks after confirmation.")
         XCTAssertFalse(active.exists)
-        XCTAssertFalse(buy.exists)
+        XCTAssertTrue(buy.isHittable && buy.isEnabled)
         capture("storekit-pending")
         let pending = try XCTUnwrap(session.allTransactions().first { $0.identifier != transaction.identifier })
         try session.approveAskToBuyTransaction(identifier: pending.identifier)
         XCTAssertTrue(active.waitForExistence(timeout: 10))
         XCTAssertFalse(notice.exists)
+        XCTAssertFalse(buy.exists)
+    }
+
+    func testStoreKitRetryAfterPendingRequestWithoutApprovalUpdate() throws {
+        app.launchArguments = ["--ui-testing", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        let session = try startLifetimeStoreKitSession()
+        session.askToBuyEnabled = true
+        app.launch()
+        app.buttons["设置"].firstMatch.tap()
+        let row = app.buttons["proSettingsButton"]
+        row.tap()
+        let buy = app.buttons["proPurchase"]
+        let notice = app.staticTexts["proNotice"]
+        let active = app.descendants(matching: .any)["proActive"].firstMatch
+        func requestPurchase() throws -> SKTestTransaction {
+            XCTAssertTrue(buy.waitForExistence(timeout: 10))
+            XCTAssertTrue(buy.label.contains("3.21"), "Only purchase the local StoreKit test product")
+            buy.tap()
+            XCTAssertTrue(notice.waitForExistence(timeout: 10))
+            XCTAssertEqual(notice.label, "购买请求已发送，确认后将自动解锁 Pro。")
+            XCTAssertFalse(active.exists)
+            XCTAssertTrue(buy.isEnabled && buy.isHittable)
+            XCTAssertEqual(session.allTransactions().count, 1)
+            let pending = try XCTUnwrap(session.allTransactions().first)
+            XCTAssertEqual(pending.productIdentifier, "app.mustag.pro.lifetime")
+            XCTAssertTrue(pending.pendingAskToBuyConfirmation)
+            return pending
+        }
+
+        let first = try requestPurchase()
+        capture("storekit-request-sent")
+        // Model a silent removal. Xcode's decline API can emit a verified purchase.
+        try session.deleteTransaction(identifier: first.identifier)
+        XCTAssertTrue(session.allTransactions().isEmpty)
+        app.buttons["proRestore"].tap()
+        XCTAssertTrue(notice.wait(for: \.label, toEqual: "未找到永久买断记录。", timeout: 10))
+        XCTAssertFalse(active.exists)
+        XCTAssertTrue(buy.isHittable && buy.isEnabled)
+        capture("storekit-retry-available")
+
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertEqual(row.value as? String, "解锁")
+        row.tap()
+        XCTAssertTrue(buy.waitForExistence(timeout: 10))
+        XCTAssertFalse(notice.exists)
+        let retry = try requestPurchase()
+        try session.approveAskToBuyTransaction(identifier: retry.identifier)
+        XCTAssertTrue(active.waitForExistence(timeout: 10))
+        XCTAssertFalse(buy.exists)
+        XCTAssertFalse(notice.exists)
+        capture("storekit-retry-approved")
     }
 
     func testLifetimeProStatusAndRestore() {

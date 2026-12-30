@@ -173,11 +173,13 @@ final class ProStore: ObservableObject {
         case .completed(let finish):
             apply(true)
             await finish()
-        case .unconfirmed, .pending:
+        case .pending:
+            // Ask to Buy declines have no callback. Keep the offer available for a manual retry.
+            if access != true { notice = .pending }
+        case .unconfirmed:
             guard access != true else { return }
             awaitingConfirmation = true
-            if case .pending = result { notice = .pending }
-            else { notice = .unconfirmed }
+            notice = .unconfirmed
         case .cancelled: break
         case .failed:
             if !isPro { notice = .purchaseFailed }
